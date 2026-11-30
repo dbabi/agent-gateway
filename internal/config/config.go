@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -137,10 +138,11 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 	if len(f.Listen) == 0 {
 		return nil, errors.New("config: listen: at least one listener is required")
 	}
-	if c.Listen, err = listeners("listen", f.Listen); err != nil {
+	seen := map[Listener]bool{}
+	if c.Listen, err = listeners("listen", f.Listen, seen); err != nil {
 		return nil, err
 	}
-	if c.ProxyListen, err = listeners("proxy_listen", f.ProxyListen); err != nil {
+	if c.ProxyListen, err = listeners("proxy_listen", f.ProxyListen, seen); err != nil {
 		return nil, err
 	}
 	c.SocketMode = 0o600
@@ -325,22 +327,30 @@ func loadKey(v string, u Upstream, getenv func(string) string) (string, error) {
 }
 
 // listeners parses listen addresses: "unix:<path>" or a loopback IP literal with a port. A host name (even
-// localhost) is refused: what it resolves to is not this file's to say.
-func listeners(field string, as []string) ([]Listener, error) {
+// localhost) is refused: what it resolves to is not this file's to say. Each comes out canonical, a path cleaned and an
+// address unmapped with no zone, and one already in seen, from either list, is refused: it could not bind twice (#65).
+func listeners(field string, as []string, seen map[Listener]bool) ([]Listener, error) {
 	var out []Listener
 	for _, a := range as {
+		var l Listener
+		ephemeral := false // port 0: each such listener gets a port of its own, so it is never a repeat
 		if p, ok := strings.CutPrefix(a, "unix:"); ok {
 			if p == "" || !strings.HasPrefix(p, "/") {
 				return nil, fmt.Errorf("config: %s: %q: a Unix socket needs an absolute path", field, a)
 			}
-			out = append(out, Listener{"unix", p})
-			continue
+			l = Listener{"unix", filepath.Clean(p)}
+		} else {
+			ap, err := netip.ParseAddrPort(a)
+			if err != nil || !ap.Addr().IsLoopback() {
+				return nil, fmt.Errorf("config: %s: %q: want unix:/path or a loopback address:port such as 127.0.0.1:18120", field, a)
+			}
+			l, ephemeral = Listener{"tcp", netip.AddrPortFrom(ap.Addr().Unmap().WithZone(""), ap.Port()).String()}, ap.Port() == 0
 		}
-		ap, err := netip.ParseAddrPort(a)
-		if err != nil || !ap.Addr().IsLoopback() {
-			return nil, fmt.Errorf("config: %s: %q: want unix:/path or a loopback address:port such as 127.0.0.1:18120", field, a)
+		if seen[l] && !ephemeral {
+			return nil, fmt.Errorf("config: %s: %q: %s is already a listener", field, a, l.Addr)
 		}
-		out = append(out, Listener{"tcp", ap.String()})
+		seen[l] = true
+		out = append(out, l)
 	}
 	return out, nil
 }

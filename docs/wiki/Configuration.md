@@ -18,7 +18,7 @@ This page lists every field, with its type, its default and the check that refus
 | Changing the config while the gateway runs | Not built. A change takes effect at the next start. Reload on `SIGHUP` is planned ([#17](https://github.com/dbabi/agent-gateway/issues/17)). |
 | A policy per session | Not built. One policy applies to every session. Planned ([#16](https://github.com/dbabi/agent-gateway/issues/16)). |
 | Sessions added while the gateway runs, with a time limit | Not built. Sessions live in the config file. Planned ([#15](https://github.com/dbabi/agent-gateway/issues/15)). |
-| Configs that pass `check` but cannot serve | Open bugs ([#65](https://github.com/dbabi/agent-gateway/issues/65), [#66](https://github.com/dbabi/agent-gateway/issues/66)). Each case is listed under its field below. |
+| Configs that pass `check` but cannot serve | Open bugs ([#66](https://github.com/dbabi/agent-gateway/issues/66)). Each case is listed under its field below. |
 
 ## Write and check a config
 
@@ -111,8 +111,13 @@ The check refuses every other entry:
 | `localhost:18120` | A host name. What a name resolves to is not the config's to decide. | The same error |
 | `127.0.0.1` | No port | The same error |
 | `unix:gw.sock` | A relative path | `config: listen: "unix:gw.sock": a Unix socket needs an absolute path` |
+| `127.0.0.1:18120` in `listen`, and `[::ffff:127.0.0.1]:18120` in `proxy_listen` | One listener named twice, in one list or across both. Two listeners can't bind one socket. | `config: proxy_listen: "[::ffff:127.0.0.1]:18120": 127.0.0.1:18120 is already a listener` |
 
 For an entry in `proxy_listen`, the error names `proxy_listen`.
+
+Each entry is compared in the form it binds: a path cleaned, so `unix:/run//gw.sock` is `/run/gw.sock`, and an address with its IPv4-mapped form unmapped and its zone dropped, so `[::ffff:127.0.0.1]:18120` is `127.0.0.1:18120`.
+Port 0, which takes a free port, is never a repeat: each such listener gets a port of its own.
+Two names of one file through a symlink are not compared. The second bind then stops `serve` with `is in use`.
 
 At `serve`:
 
@@ -124,7 +129,6 @@ At `serve`:
 
 Open bugs:
 
-- `check` accepts an entry used twice, in one list or across both. At `serve`, a repeated Unix path stops `serve` with `is in use`, and so does a repeated TCP address. Fix planned: [#65](https://github.com/dbabi/agent-gateway/issues/65).
 - `check` accepts a socket path too long to bind: more than 103 bytes on macOS, or more than 107 on Linux. `serve` then stops with `bind: invalid argument`. Fix planned: [#66](https://github.com/dbabi/agent-gateway/issues/66).
 - Two `serve`s started at the same moment on one stale socket can both find it stale. The second then replaces the first one's new socket. On macOS, a running gateway whose connection backlog is full refuses the dial, so its socket looks stale.
 

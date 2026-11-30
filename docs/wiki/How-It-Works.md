@@ -128,6 +128,7 @@ The server has no write timeout, which would cut a long stream. `readBody` lifts
 
 A listener is a Unix socket, or a loopback IP literal with a port.
 `config.Parse` refuses any other address, even `localhost`, and `bind` checks again.
+`config.Parse` also refuses a listener named twice, in one list or across both. It compares each in the form it binds: a path cleaned, an address unmapped and with no zone. Port 0 is never a repeat.
 `bind` creates a socket that only its owner can use, then sets `socket_mode` (default `0600`).
 `socket_mode` may open the socket to its group, never to others.
 A socket file already at the path is replaced only if a dial to it is refused, so no process serves it. If a listener answers, `bind` fails with `is in use`, and the running gateway keeps its socket.

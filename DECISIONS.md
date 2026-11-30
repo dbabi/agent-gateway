@@ -206,11 +206,11 @@ Each decision, and why. Newest last.
 34. **A socket file is replaced only if a dial to it is refused** (#52). `bind` removed any socket at its path, so a
     second `serve` with the same config took the running gateway's path, and when its TCP port was taken, its close
     unlinked the path: the first gateway ran on with no way in and no error. Now `bind` dials the file first. A
-    listener that answers is `is in use`, and so is a repeated path in one config (#65). Only a refused dial, or a file
-    gone meanwhile, lets it replace the file; any other dial error, such as `EACCES`, stops `serve`, since it can't
-    tell. `serve` binds every listener before it serves any. A lock file would also stop two `serve`s started at once
-    on one stale socket from both replacing it, and see through macOS refusing a dial when a live socket's backlog is
-    full, but a dial covers the second `serve` this was about.
+    listener that answers is `is in use`, and so was a repeated path in one config, until the config refused it (42).
+    Only a refused dial, or a file gone meanwhile, lets it replace the file; any other dial error, such as `EACCES`,
+    stops `serve`, since it can't tell. `serve` binds every listener before it serves any. A lock file would also stop
+    two `serve`s started at once on one stale socket from both replacing it, and see through macOS refusing a dial
+    when a live socket's backlog is full, but a dial covers the second `serve` this was about.
 35. **A full connection cap never holds up shutdown** (#53). `limited.Accept` waited for a free slot before it called
     `Accept`, and closing the listener did not wake it. `http.Server.Shutdown` waits for `Serve` to return before it
     closes idle connections or reads its context, so with every slot held, `SIGTERM` waited for a connection to close:
@@ -283,3 +283,11 @@ Each decision, and why. Newest last.
     it. `Fixed` (`unsafe_test_hosts`) is still looked up by the name as written. With Go's own resolver and a
     resolv.conf that has a search list, the bare name was asked under a search domain, and is not now
     (`results/egress/rooted-dns/`).
+42. **A listener named twice is refused** (#65). `listen` and `proxy_listen` were parsed apart, with no check for a
+    repeat, so `check` said `config ok` for a Unix path or a TCP address named twice, in one list or across both, and
+    `serve` then stopped at its bind: `is in use` (34), or `address already in use`. Now every listener of both lists
+    is compared in its canonical form, a path cleaned (`/tmp//./gw.sock` is `/tmp/gw.sock`) and an address unmapped,
+    with no zone (`[::ffff:127.0.0.1]:18120` is `127.0.0.1:18120`), and a repeat is refused with both forms named.
+    The canonical form is the one bound. Port 0 is never a repeat: each such listener gets a port of its own. Limit:
+    two names of one file through a symlink pass, and the second bind stops `serve` with `is in use`
+    (`results/config/dup-listeners/`).

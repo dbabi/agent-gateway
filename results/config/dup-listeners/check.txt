@@ -1,0 +1,50 @@
+# bash results/config/dup-listeners/check.sh ./agent-gateway   (after go build ./cmd/agent-gateway)
+# agent-gateway check, then serve, on configs that name one listener twice: a Unix path in listen and proxy_listen, a
+# TCP address in both, and the address with its IPv4-mapped alias in proxy_listen.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 55.88 43.80 31.25
+
+## before the fix: cmd/agent-gateway built at 7ba9f7f (main and #64). check says "config ok"; serve stops at bind.
+$ agent-gateway check -config gw.json   # listen ["unix:DIR/gw.sock"], proxy_listen ["unix:DIR/gw.sock"]
+WARNING upstreams.anthropic: no key set; its requests are refused
+config ok: 1 listeners, 1 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway serve -config gw.json
+WARNING upstreams.anthropic: no key set; its requests are refused
+agent-gateway: DIR/gw.sock is in use: another listener serves it
+exit 1
+$ agent-gateway check -config gw.json   # listen ["127.0.0.1:PORT"], proxy_listen ["127.0.0.1:PORT"]
+WARNING upstreams.anthropic: no key set; its requests are refused
+config ok: 1 listeners, 1 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway serve -config gw.json
+WARNING upstreams.anthropic: no key set; its requests are refused
+agent-gateway: listen tcp 127.0.0.1:PORT: bind: address already in use
+exit 1
+$ agent-gateway check -config gw.json   # listen ["127.0.0.1:PORT"], proxy_listen ["[::ffff:127.0.0.1]:PORT"]
+WARNING upstreams.anthropic: no key set; its requests are refused
+config ok: 1 listeners, 1 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway serve -config gw.json
+WARNING upstreams.anthropic: no key set; its requests are refused
+agent-gateway: listen tcp 127.0.0.1:PORT: bind: address already in use
+exit 1
+
+## after the fix (#65): check and serve both name the repeat
+$ agent-gateway check -config gw.json   # listen ["unix:DIR/gw.sock"], proxy_listen ["unix:DIR/gw.sock"]
+agent-gateway: config: proxy_listen: "unix:DIR/gw.sock": DIR/gw.sock is already a listener
+exit 1
+$ agent-gateway serve -config gw.json
+agent-gateway: config: proxy_listen: "unix:DIR/gw.sock": DIR/gw.sock is already a listener
+exit 1
+$ agent-gateway check -config gw.json   # listen ["127.0.0.1:PORT"], proxy_listen ["127.0.0.1:PORT"]
+agent-gateway: config: proxy_listen: "127.0.0.1:PORT": 127.0.0.1:PORT is already a listener
+exit 1
+$ agent-gateway serve -config gw.json
+agent-gateway: config: proxy_listen: "127.0.0.1:PORT": 127.0.0.1:PORT is already a listener
+exit 1
+$ agent-gateway check -config gw.json   # listen ["127.0.0.1:PORT"], proxy_listen ["[::ffff:127.0.0.1]:PORT"]
+agent-gateway: config: proxy_listen: "[::ffff:127.0.0.1]:PORT": 127.0.0.1:PORT is already a listener
+exit 1
+$ agent-gateway serve -config gw.json
+agent-gateway: config: proxy_listen: "[::ffff:127.0.0.1]:PORT": 127.0.0.1:PORT is already a listener
+exit 1

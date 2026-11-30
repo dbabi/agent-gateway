@@ -113,6 +113,36 @@ func TestParseRefuses(t *testing.T) {
 	}
 }
 
+// TestDuplicateListeners: a listener used twice, in one list or across both, is refused (#65). check said "config ok",
+// and serve then stopped at bind: a Unix path's second bind found the first listener live ("is in use"), and a TCP
+// address's failed with "address already in use". A path is compared cleaned, and an address with its IPv4-mapped form
+// unmapped and its zone dropped. Port 0 is never a repeat: each such listener gets a port of its own.
+func TestDuplicateListeners(t *testing.T) {
+	proxy := `"proxy_listen":["127.0.0.1:18121"]`
+	for _, k := range []struct{ proxyListen, want string }{
+		{`"unix:/tmp/gw.sock"`, `"unix:/tmp/gw.sock": /tmp/gw.sock is already a listener`},
+		{`"127.0.0.1:18120"`, `"127.0.0.1:18120": 127.0.0.1:18120 is already a listener`},
+		{`"[::ffff:127.0.0.1]:18120"`, `"[::ffff:127.0.0.1]:18120": 127.0.0.1:18120 is already a listener`},
+		{`"unix:/tmp//./gw.sock"`, `"unix:/tmp//./gw.sock": /tmp/gw.sock is already a listener`},
+		{`"[::1%lo0]:18120"`, `"[::1%lo0]:18120": [::1]:18120 is already a listener`},
+		{`"127.0.0.1:18121","127.0.0.1:18121"`, `"127.0.0.1:18121": 127.0.0.1:18121 is already a listener`},
+		{`"unix:/tmp/px:0","unix:/tmp/px:0"`, `"unix:/tmp/px:0": /tmp/px:0 is already a listener`}, // a path, not a port
+		{`"127.0.0.1:0","127.0.0.1:0","127.0.0.2:18120"`, ""},                                      // two ephemeral ports, and another address
+	} {
+		_, err := Parse([]byte(strings.Replace(base(), proxy, `"proxy_listen":[`+k.proxyListen+`]`, 1)), env)
+		t.Logf("proxy_listen [%s]: %v", k.proxyListen, err)
+		if k.want == "" && err != nil || k.want != "" && (err == nil || !strings.Contains(err.Error(), "config: proxy_listen: "+k.want)) {
+			t.Errorf("proxy_listen [%s]: %v, want %q", k.proxyListen, err, k.want)
+		}
+	}
+	// within listen
+	_, err := Parse([]byte(strings.Replace(base(), `"[::1]:18120"`, `"127.0.0.1:18120"`, 1)), env)
+	t.Logf("listen [unix:/tmp/gw.sock 127.0.0.1:18120 127.0.0.1:18120]: %v", err)
+	if err == nil || !strings.Contains(err.Error(), `config: listen: "127.0.0.1:18120": 127.0.0.1:18120 is already a listener`) {
+		t.Errorf("a repeat within listen: %v", err)
+	}
+}
+
 // A cap past its most is refused before it is converted (#51). Unchecked, max_reply_bytes 2^63-1 wrapped the reply
 // cap's +1 negative, so every buffered reply went out empty, and body_timeout_s 9300000000 overflowed time.Duration to
 // a negative timeout, which turned the body timeout off. Each cap's most is still taken, and converts exactly.
