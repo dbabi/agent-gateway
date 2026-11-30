@@ -13,3 +13,5 @@ request (agent -> gateway)                                       before         
 agent-gateway check    policy {"server_tools":["mcp"]}           config ok, exit 0              refused, exit 1
 
 Validate, the regression tests: go-test-before.txt fails (7 cases), go-test-after.txt passes.
+The policy copy on OpenAI (schema.go:646): go-test-mutants.txt. 5 mutants of that line pass the old TestPolicyOpens,
+and each fails the new one, which runs every OpenAI case again under mcp_servers.
