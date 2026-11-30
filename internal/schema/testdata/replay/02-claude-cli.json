@@ -1,5 +1,5 @@
 {
- "cli": "claude-cli 2.1.332",
+ "cli": "claude-cli 2.1.333",
  "path": "/v1/messages",
  "query": "beta=true",
  "beta": [

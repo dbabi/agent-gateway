@@ -7,7 +7,7 @@
 #   scripts/e2e-cli.sh -record    also rewrite internal/schema/testdata/replay from this run, if it passes
 #
 # The CLI versions below are the ones the replay corpus was recorded with (internal/schema TestReplayPins reads them).
-CLAUDE_VERSION=2.1.332
+CLAUDE_VERSION=2.1.333
 CODEX_VERSION=0.172.0
 set -euo pipefail
 
