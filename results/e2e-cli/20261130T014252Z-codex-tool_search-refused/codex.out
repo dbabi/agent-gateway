@@ -1,0 +1,21 @@
+Reading additional input from stdin...
+OpenAI Codex v0.172.0
+--------
+workdir: /private/tmp/agent-gateway-e2e.d9r4sE/home/work
+model: gpt-5.5
+provider: gw
+approval: never
+sandbox: read-only
+reasoning effort: none
+reasoning summaries: none
+session id: 01a22a1e-6bf1-7db3-a7b7-003f8fb0ca50
+--------
+user
+Say hi, then run: echo hi
+ERROR: Reconnecting... 1/5
+ERROR: Reconnecting... 2/5
+ERROR: Reconnecting... 3/5
+ERROR: Reconnecting... 4/5
+ERROR: Reconnecting... 5/5
+ERROR: unexpected status 403 Forbidden: agent-gateway server_tool at /tools/8/type, url: http://127.0.0.1:18120/openai/v1/responses
+ERROR: unexpected status 403 Forbidden: agent-gateway server_tool at /tools/8/type, url: http://127.0.0.1:18120/openai/v1/responses

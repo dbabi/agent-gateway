@@ -93,3 +93,25 @@ func TestPolicyBetas(t *testing.T) {
 		t.Errorf("OpenAI's assistants beta: %+v", r)
 	}
 }
+
+// Codex 0.172's client tool_search passes; a server-run one, or a server tool inside a search result, does not.
+func TestClientToolSearch(t *testing.T) {
+	resp := Endpoints["/openai/v1/responses"]
+	client := `{"type":"tool_search","execution":"client","description":"d","parameters":{"type":"object","properties":{"query":{"type":"string"}}}}`
+	for _, c := range []struct {
+		name, body string
+		pass       bool
+	}{
+		{"client tool_search", `{"model":"gpt-5.5","input":"x","tools":[` + client + `]}`, true},
+		{"server tool_search", `{"model":"gpt-5.5","input":"x","tools":[{"type":"tool_search"}]}`, false},
+		{"tool_search, execution server", `{"model":"gpt-5.5","input":"x","tools":[{"type":"tool_search","execution":"server"}]}`, false},
+		{"a client search turn replayed", `{"model":"gpt-5.5","input":[{"type":"tool_search_call","call_id":"c","execution":"client","arguments":{"query":"q"},"status":"completed"},
+			{"type":"tool_search_output","call_id":"c","execution":"client","status":"completed","tools":[{"type":"function","name":"f","parameters":{"type":"object","properties":{"url":{}}}}]}]}`, true},
+		{"a server tool in a search result", `{"model":"gpt-5.5","input":[{"type":"tool_search_output","call_id":"c","execution":"client","tools":[{"type":"web_search"}]}]}`, false},
+		{"a server search call replayed", `{"model":"gpt-5.5","input":[{"type":"tool_search_call","call_id":"c","execution":"server"}]}`, false},
+	} {
+		if _, r := Validate(resp, []byte(c.body), &Policy{}); (r == nil) != c.pass {
+			t.Errorf("%s: %+v, want pass=%v", c.name, r, c.pass)
+		}
+	}
+}
