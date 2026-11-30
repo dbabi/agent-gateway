@@ -1,0 +1,30 @@
+# go test -count=1 -run 'TestServerToolConfig' -v ./internal/schema/
+# after (review of #46): an allowed server tool's config may hold no function or tools key either, so no schema the URL
+# scan skips can sit in it, and each refusal of its config has a case. Fake ids only.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 22.43 26.65 29.93
+=== RUN   TestServerToolConfig
+    policy_test.go:450: a code_interpreter container id: refused, field at /tools/0/container, and nothing goes upstream
+    policy_test.go:450: code_interpreter container file_ids: refused, field at /tools/0/container/file_ids, and nothing goes upstream
+    policy_test.go:450: file_search vector_store_ids: refused, field at /tools/0/vector_store_ids, and nothing goes upstream
+    policy_test.go:450: a container id in a Codex namespace: refused, field at /tools/0/tools/0/container, and nothing goes upstream
+    policy_test.go:450: a container id in tool_choice.tools: refused, field at /tool_choice/tools/0/container, and nothing goes upstream
+    policy_test.go:450: a container id in an Anthropic server tool: refused, field at /tools/0/container, and nothing goes upstream
+    policy_test.go:450: a schema in a server tool: refused, field at /tools/0/parameters, and nothing goes upstream
+    policy_test.go:450: a code_interpreter container_id: refused, field at /tools/0/container_id, and nothing goes upstream
+    policy_test.go:450: code_interpreter file_ids: refused, field at /tools/0/file_ids, and nothing goes upstream
+    policy_test.go:450: files in an Anthropic server tool: refused, field at /tools/0/files, and nothing goes upstream
+    policy_test.go:450: an input_schema in an Anthropic server tool: refused, field at /tools/0/input_schema, and nothing goes upstream
+    policy_test.go:450: a function schema in a server tool: refused, field at /tools/0/function, and nothing goes upstream
+    policy_test.go:450: a tools list in a server tool: refused, field at /tools/0/tools, and nothing goes upstream
+    policy_test.go:450: a function schema in a Chat server tool: refused, field at /tools/0/function, and nothing goes upstream
+    policy_test.go:450: a function schema in an Anthropic server tool: refused, field at /tools/0/function, and nothing goes upstream
+    policy_test.go:450: a tools list in an Anthropic server tool: refused, field at /tools/0/tools, and nothing goes upstream
+    policy_test.go:450: a function schema in a namespace's server tool: refused, field at /tools/0/tools/0/function, and nothing goes upstream
+    policy_test.go:450: a function schema in an additional_tools item: refused, field at /input/0/tools/0/function, and nothing goes upstream
+    policy_test.go:450: a function schema in a search result: refused, field at /input/0/tools/0/function, and nothing goes upstream
+    policy_test.go:450: a function schema in an mcp_toolset: refused, field at /tools/0/function, and nothing goes upstream
+    policy_test.go:450: an mcp_toolset's pinned tool listing: refused, field at /tools/0/tools, and nothing goes upstream
+    policy_test.go:458: a new container passes, and the upstream gets {"input":"x","model":"gpt-5.5","store":false,"tools":[{"container":{"memory_limit":"4g","type":"auto"},"type":"code_interpreter"}]}
+--- PASS: TestServerToolConfig (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/schema	0.219s

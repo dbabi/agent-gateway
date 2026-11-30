@@ -228,7 +228,7 @@ Once the body is in, `readBody` lifts the read deadline, so a long reply is not 
 | The URL of an image or a document | `url_field` | 403 | `policy.url_images`, `policy.url_documents` |
 | Any other URL key, or a file id | `url_field` | 403 | nothing |
 | A server tool | `server_tool` | 403 | `policy.server_tools`, by family (`schema.Families`). An `mcp` tool: `policy.mcp_servers`, for Anthropic only |
-| In an allowed server tool's config: a container id (a `container` must be a new one, `{"type":"auto"}`), `file_ids` (in a `container` too), `files`, `container_id`, `vector_store_ids`, or a JSON schema (`parameters`, `input_schema`) | `field` | 403 | nothing |
+| In an allowed server tool's config: a container id (a `container` must be a new one, `{"type":"auto"}`), `file_ids` (in a `container` too), `files`, `container_id`, `vector_store_ids`, or a JSON schema or tools list (`parameters`, `input_schema`, `function`, `tools`), where the URL scan would skip a client tool's schema | `field` | 403 | nothing |
 | An unknown block, source or tool type | `block_type`, `source_type`, `tool_type` | 403 | nothing |
 | A model not on the allowlist | `model` | 403 | `policy.models` |
 | An output token limit above the model's | `max_tokens` | 403 | `policy.models` |

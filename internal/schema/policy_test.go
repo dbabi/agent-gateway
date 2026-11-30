@@ -382,12 +382,20 @@ func TestToolChoice(t *testing.T) {
 
 // #46: an allowed server tool's config names no vendor-side state, in any family and wherever a tools list holds it.
 // A code_interpreter container must be a new one, {"type":"auto"}, and no existing container, file or vector store
-// may be named: no policy field lists any. Nor may it carry a client tool's schema, which the URL scan would skip.
+// may be named: no policy field lists any. Nor may it carry a client tool's schema or a tools list, which the URL scan
+// would skip: it matches a schema's position by its shape (toolSchema), whatever the entry.
 func TestServerToolConfig(t *testing.T) {
 	msgs := Endpoints["/anthropic/v1/messages"]
 	resp := Endpoints["/openai/v1/responses"]
+	chat := Endpoints["/openai/v1/chat/completions"]
 	body := func(tool string) string { return `{"model":"gpt-5.5","input":"x","tools":[` + tool + `]}` }
+	anthropic := func(tool string) string {
+		return `{"model":"claude-opus-5-5","max_tokens":1,"messages":[],"tools":[` + tool + `]}`
+	}
+	item := func(it string) string { return `{"model":"gpt-5.5","input":[` + it + `]}` }
 	ci := &Policy{ServerTools: []string{"code_interpreter"}}
+	ws := &Policy{ServerTools: []string{"web_search"}}
+	fn := `{"type":"web_search","function":{"parameters":{"url":"https://x.example","file_id":"file_1"}}}` // a URL and a file id the scan skips
 	for _, c := range []struct {
 		name string
 		ep   Endpoint
@@ -408,7 +416,29 @@ func TestServerToolConfig(t *testing.T) {
 			"tools":[{"type":"code_execution_20250825","name":"code_execution","container":"container_1"}]}`, &Policy{ServerTools: []string{"code_execution"}},
 			"/tools/0/container"},
 		{"a schema in a server tool", resp, body(`{"type":"web_search","parameters":{"properties":{"url":{"default":"https://x.example"}}}}`),
-			&Policy{ServerTools: []string{"web_search"}}, "/tools/0/parameters"},
+			ws, "/tools/0/parameters"},
+		{"a code_interpreter container_id", resp, body(`{"type":"code_interpreter","container":{"type":"auto"},"container_id":"cntr_1"}`), ci,
+			"/tools/0/container_id"},
+		{"code_interpreter file_ids", resp, body(`{"type":"code_interpreter","container":{"type":"auto"},"file_ids":["file_1"]}`), ci, "/tools/0/file_ids"},
+		{"files in an Anthropic server tool", msgs, anthropic(`{"type":"code_execution_20250825","name":"code_execution","files":["file_1"]}`),
+			&Policy{ServerTools: []string{"code_execution"}}, "/tools/0/files"},
+		{"an input_schema in an Anthropic server tool", msgs, anthropic(`{"type":"web_search_20250305","name":"web_search","input_schema":{"url":"https://x.example"}}`),
+			ws, "/tools/0/input_schema"},
+		{"a function schema in a server tool", resp, body(fn), ws, "/tools/0/function"},
+		{"a tools list in a server tool", resp, body(`{"type":"web_search","tools":[{"parameters":{"url":"https://x.example"}}]}`), ws, "/tools/0/tools"},
+		{"a function schema in a Chat server tool", chat, `{"model":"gpt-5.4-mini","messages":[],"tools":[` + fn + `]}`, ws, "/tools/0/function"},
+		{"a function schema in an Anthropic server tool", msgs, anthropic(`{"type":"web_search_20250305","name":"web_search","function":{"parameters":{"url":"https://x.example"}}}`),
+			ws, "/tools/0/function"},
+		{"a tools list in an Anthropic server tool", msgs, anthropic(`{"type":"web_search_20250305","name":"web_search","tools":[{"input_schema":{"url":"https://x.example"}}]}`),
+			ws, "/tools/0/tools"},
+		{"a function schema in a namespace's server tool", resp, body(`{"type":"namespace","name":"n","tools":[` + fn + `]}`), ws, "/tools/0/tools/0/function"},
+		{"a function schema in an additional_tools item", resp, item(`{"type":"additional_tools","role":"developer","tools":[` + fn + `]}`), ws, "/input/0/tools/0/function"},
+		{"a function schema in a search result", resp, item(`{"type":"tool_search_output","call_id":"c","execution":"client","status":"completed","tools":[` + fn + `]}`),
+			ws, "/input/0/tools/0/function"},
+		{"a function schema in an mcp_toolset", msgs, `{"model":"claude-opus-5-5","max_tokens":1,"messages":[],"mcp_servers":[{"type":"url","url":"https://mcp.example/sse","name":"m"}],
+			"tools":[{"type":"mcp_toolset","mcp_server_name":"m","function":{"parameters":{"url":"https://x.example"}}}]}`, &Policy{MCPServers: true}, "/tools/0/function"},
+		{"an mcp_toolset's pinned tool listing", msgs, `{"model":"claude-opus-5-5","max_tokens":1,"messages":[],"mcp_servers":[{"type":"url","url":"https://mcp.example/sse","name":"m"}],
+			"tools":[{"type":"mcp_toolset","mcp_server_name":"m","tools":[{"name":"f","input_schema":{"url":"https://x.example"}}]}]}`, &Policy{MCPServers: true}, "/tools/0/tools"},
 	} {
 		ck, r := Validate(c.ep, []byte(c.body), c.pol)
 		switch {

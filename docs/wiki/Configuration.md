@@ -273,7 +273,7 @@ Any other value is refused: `config: policy.server_tools: "web_crawl": want one 
 - Codex's own search tool, `{"type": "tool_search", "execution": "client"}`, runs inside Codex. It passes without this field. Only a vendor-run `tool_search` needs it.
 - `mcp` is not a family here, and is refused like any other unknown value. Only [`mcp_servers`](#mcp_servers) opens MCP, and only for Anthropic.
 - A later turn sends back an open family's own blocks and items as the vendor sent them: search results, code output, citations. Each family's have a closed shape. Those of a family that is not open are refused.
-- An open tool's settings may not name state kept on the vendor's side. A `code_interpreter` `container` must be a new one, `{"type": "auto"}`, with `memory_limit` if you want one. A container id, `file_ids` (in a `container` too), `files`, `container_id` and `vector_store_ids` are refused with 403 `field`, at their JSON pointer, such as `/tools/0/vector_store_ids`. No policy field lists vector stores, so `file_search` can search none yet.
+- An open tool's settings may not name state kept on the vendor's side. A `code_interpreter` `container` must be a new one, `{"type": "auto"}`, with `memory_limit` if you want one. A container id, `file_ids` (in a `container` too), `files`, `container_id` and `vector_store_ids` are refused with 403 `field`, at their JSON pointer, such as `/tools/0/vector_store_ids`. So are `parameters`, `input_schema`, `function` and `tools`, where the URL scan skips a client tool's schema. That refuses Anthropic's pinned MCP tool listing, `mcp_toolset.tools`, too. No policy field lists vector stores, so `file_search` can search none yet.
 
 ### `url_images` and `url_documents`
 

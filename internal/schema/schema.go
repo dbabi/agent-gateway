@@ -584,8 +584,9 @@ func refused(_ any, p path) *Rejection { return &Rejection{What: "field", Ptr: p
 
 // serverConfig closes the fields of an allowed server tool's config that name vendor-side state (#46): an existing
 // container, files and vector stores, which hold what another request or anyone in the org put there, and no policy
-// field lists any. A container must be a new one. A server tool has no JSON schema of its own either: the URL scan
-// skips one in a tools list. Every other field is the vendor's to check, and the URL scan ran over it.
+// field lists any. A container must be a new one. A server tool has no JSON schema or tools list of its own either:
+// the URL scan skips a client tool's schema by its position alone (toolSchema), and these four keys are where it
+// looks. Every other field is the vendor's to check, and the URL scan ran over it.
 var serverConfig = map[string]spec{
 	"container": func(v any, p path) *Rejection {
 		if _, ok := v.(map[string]any); !ok {
@@ -594,7 +595,7 @@ var serverConfig = map[string]spec{
 		return obj{"type": oneOf("auto"), "memory_limit": str, "file_ids": refused}.check(v, p)
 	},
 	"container_id": refused, "file_ids": refused, "files": refused, "vector_store_ids": refused,
-	"input_schema": refused, "parameters": refused,
+	"input_schema": refused, "parameters": refused, "function": refused, "tools": refused,
 }
 
 // tools is a tools list: client tools by client's schema, and server tools the policy allows, collected in used.
