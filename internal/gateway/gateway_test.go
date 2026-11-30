@@ -645,7 +645,9 @@ func (panicBody) Close() error             { return nil }
 
 // A panic while a body is read or checked gives back its body slot and its session's share (#40). With MaxBodies 2,
 // a request of each of two sessions panics in readBody. Had they kept their slots, each session's one share and both
-// body slots would be gone, and every later request would wait out the slot wait for 503 body_slots.
+// body slots would be gone, and every later request would wait out the slot wait for 503 body_slots. Then a request
+// of each panics in schema.Validate, as every POST did with a nil Policy before Handler refused one, and neither may
+// keep its slots.
 func TestBodySlotReleasedOnPanic(t *testing.T) {
 	other := canary.Mint()
 	e := newEnv(t, func(s *Server) {
@@ -674,14 +676,17 @@ func TestBodySlotReleasedOnPanic(t *testing.T) {
 		}
 		return http.DefaultClient.Do(r)
 	}
+	held := func() string {
+		return fmt.Sprintf("%d of %d body slots held, s1's share %d of 1, s2's %d of 1", len(e.server.bodies),
+			cap(e.server.bodies), len(e.server.shares[e.server.Sessions.Find(e.key)]), len(e.server.shares[e.server.Sessions.Find(other)]))
+	}
 	for _, k := range []string{e.key, other} {
 		if resp, err := post(k, true); err == nil { // net/http recovers the panic and drops the connection
 			resp.Body.Close()
 			t.Fatalf("a request that panics: %d", resp.StatusCode)
 		}
 	}
-	t.Logf("after the two panics: %d of %d body slots held, s1's share %d of 1, s2's %d of 1", len(e.server.bodies),
-		cap(e.server.bodies), len(e.server.shares[e.server.Sessions.Find(e.key)]), len(e.server.shares[e.server.Sessions.Find(other)]))
+	t.Logf("after the two panics: %s", held())
 	for i, k := range []string{e.key, other} {
 		t0 := time.Now()
 		resp, err := post(k, false)
@@ -694,6 +699,20 @@ func TestBodySlotReleasedOnPanic(t *testing.T) {
 		if status != 200 {
 			t.Errorf("s%d's request after the two panics: %s, want 200", i+1, got)
 		}
+	}
+	// the requests above are done, so no handler reads the Policy while it changes
+	e.server.Policy = nil
+	for _, k := range []string{e.key, other} {
+		if resp, err := post(k, false); err == nil {
+			resp.Body.Close()
+			t.Fatalf("a request that panics in Validate: %d", resp.StatusCode)
+		}
+	}
+	// each handler gave its slots back before net/http dropped the connection
+	got := held()
+	t.Logf("after the two panics in Validate: %s", got)
+	if got != "0 of 2 body slots held, s1's share 0 of 1, s2's 0 of 1" {
+		t.Errorf("a panic in Validate kept its slots")
 	}
 	t0 := time.Now()
 	gw.Close()
