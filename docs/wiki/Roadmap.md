@@ -106,7 +106,7 @@ The first code audit found 44 problems in v0: 12 high priority, 18 medium and 14
 | [#59](https://github.com/dbabi/agent-gateway/issues/59) | Gateway | Both vendors' beta headers go to either vendor, and only the target vendor's header is checked. |
 | [#60](https://github.com/dbabi/agent-gateway/issues/60) | Gateway | A body read error that is not a cap gets 200 OK, with no body and no audit record. |
 | [#61](https://github.com/dbabi/agent-gateway/issues/61) | Tests | The reply tests skip OpenAI replies, reads that end mid-line, upstream breaks and canaries in headers. |
-| [#62](https://github.com/dbabi/agent-gateway/issues/62) | Tests | `FuzzValidate` checks a rule that its own policy breaks, and it never fuzzes the default policy. |
+| [#62](https://github.com/dbabi/agent-gateway/issues/62) | Tests | **Fixed.** `FuzzValidate` checked a rule that its own policy broke, and it never fuzzed the default policy. Now it fuzzes the default policy, and checks that what passes holds no URL key and nothing of a server tool or MCP. A second target allows every family and checks only the fields refused whatever their value. Both start from the replay corpus and the bodies of `TestValidate` and `TestPolicyOpens`. |
 | [#63](https://github.com/dbabi/agent-gateway/issues/63) | Schemas | `tool_search_call` and `tool_search_output` items pass without `execution`. No recorded Codex search turn pins their shape. |
 | [#64](https://github.com/dbabi/agent-gateway/issues/64) | Proxy | DNS lookups use the unrooted name, so a search domain from `resolv.conf` can answer for an allowlisted host. |
 | [#65](https://github.com/dbabi/agent-gateway/issues/65) | Config | The same listener path or address can appear twice. `check` passes it, and `serve` then fails. |

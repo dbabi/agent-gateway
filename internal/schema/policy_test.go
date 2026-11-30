@@ -6,21 +6,19 @@ import (
 	"testing"
 )
 
-// Each opening a Policy makes lets exactly its own shape through, and nothing next to it.
-func TestPolicyOpens(t *testing.T) {
-	msgs := Endpoints["/anthropic/v1/messages"]
-	resp := Endpoints["/openai/v1/responses"]
-	chat := Endpoints["/openai/v1/chat/completions"]
-	urlImage := `{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://x/a.png"}}]}]}`
-	urlPDF := `{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"url","url":"https://x/a.pdf"}}]}]}`
-	oaImage := `{"model":"gpt-5.5","input":[{"role":"user","content":[{"type":"input_image","image_url":"https://x/a.png"}]}]}`
-	oaFile := `{"model":"gpt-5.5","input":[{"role":"user","content":[{"type":"input_file","file_url":"https://x/a.pdf"}]}]}`
-	chatImage := `{"model":"gpt-5.4-mini","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://x/a.png"}}]}]}`
-	oaSearch := `{"model":"gpt-5.5","input":"x","tools":[{"type":"web_search"}]}`
-	mcp := `{"model":"claude-opus-5-5","max_tokens":1,"messages":[],"mcp_servers":[{"type":"url","url":"https://mcp.example/sse","name":"m","authorization_token":"t"}],
+// TestPolicyOpens's requests, which the Validate fuzz targets also start from (#62).
+var (
+	urlImage     = `{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://x/a.png"}}]}]}`
+	urlPDF       = `{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"url","url":"https://x/a.pdf"}}]}]}`
+	oaImage      = `{"model":"gpt-5.5","input":[{"role":"user","content":[{"type":"input_image","image_url":"https://x/a.png"}]}]}`
+	oaFile       = `{"model":"gpt-5.5","input":[{"role":"user","content":[{"type":"input_file","file_url":"https://x/a.pdf"}]}]}`
+	chatImage    = `{"model":"gpt-5.4-mini","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://x/a.png"}}]}]}`
+	oaSearch     = `{"model":"gpt-5.5","input":"x","tools":[{"type":"web_search"}]}`
+	anthropicMCP = `{"model":"claude-opus-5-5","max_tokens":1,"messages":[],"mcp_servers":[{"type":"url","url":"https://mcp.example/sse","name":"m","authorization_token":"t"}],
 		"tools":[{"type":"mcp_toolset","mcp_server_name":"m"}]}`
-	images, docs, mcpOn := &Policy{URLImages: true}, &Policy{URLDocuments: true}, &Policy{MCPServers: true}
-	for _, c := range []struct {
+	images, docs, mcpOn = &Policy{URLImages: true}, &Policy{URLDocuments: true}, &Policy{MCPServers: true}
+	// each passes under its policy exactly when pass says
+	policyOpens = []struct {
 		name string
 		ep   Endpoint
 		body string
@@ -39,9 +37,9 @@ func TestPolicyOpens(t *testing.T) {
 		{"responses input_file URL, images on", resp, oaFile, images, false},
 		{"chat image_url URL, images on", chat, chatImage, images, true},
 		{"chat image_url URL, default", chat, chatImage, &Policy{}, false},
-		{"mcp_servers, default", msgs, mcp, &Policy{}, false},
-		{"mcp_servers, on", msgs, mcp, mcpOn, true},
-		{"mcp_servers on but a URL elsewhere", msgs, strings.Replace(mcp, `"messages":[]`, `"messages":[{"role":"user","content":[{"type":"text","text":"x","url":"https://y"}]}]`, 1), mcpOn, false},
+		{"mcp_servers, default", msgs, anthropicMCP, &Policy{}, false},
+		{"mcp_servers, on", msgs, anthropicMCP, mcpOn, true},
+		{"mcp_servers on but a URL elsewhere", msgs, strings.Replace(anthropicMCP, `"messages":[]`, `"messages":[{"role":"user","content":[{"type":"text","text":"x","url":"https://y"}]}]`, 1), mcpOn, false},
 		{"images on but a url key in a text block", msgs, `{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":[{"type":"text","text":"x","url":"https://y"}]}]}`, images, false},
 		{"images on but a file source", msgs, `{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"file","file_id":"f"}}]}]}`, images, false},
 		{"images on but a url source with an extra key", msgs, strings.Replace(urlImage, `"url":"https://x/a.png"`, `"url":"https://x/a.png","headers":{}`, 1), images, false},
@@ -50,25 +48,13 @@ func TestPolicyOpens(t *testing.T) {
 		{"responses web_search, web_search on", resp, oaSearch, &Policy{ServerTools: []string{"web_search"}}, true},
 		{"responses, a default model under a replaced list", resp, `{"model":"gpt-5.5","input":"x"}`,
 			&Policy{Models: map[string]map[string]int64{"openai": {"gpt-test-1": 1}}}, false},
-	} {
-		_, r := Validate(c.ep, []byte(c.body), c.pol)
-		if (r == nil) != c.pass {
-			t.Errorf("%s: refusal %+v, want pass=%v", c.name, r, c.pass)
-		}
-		if c.ep.Vendor == "openai" { // #35: mcp_servers opens nothing on OpenAI, and the rest of the policy still holds
-			q := *c.pol
-			q.MCPServers = true
-			if _, r := Validate(c.ep, []byte(c.body), &q); (r == nil) != c.pass {
-				t.Errorf("%s, mcp_servers on: refusal %+v, want pass=%v", c.name, r, c.pass)
-			}
-		}
 	}
 	// #35: mcp_servers opens Anthropic's remote MCP only. OpenAI's hosted mcp tool has no opening, and "mcp" in
 	// ServerTools opens nothing, so each of these is a server tool refused at its type.
-	oaMCP := `{"model":"gpt-5.5","input":"x","tools":[{"type":"mcp","server_label":"m","server_url":"https://attacker.example/mcp",
+	oaMCP = `{"model":"gpt-5.5","input":"x","tools":[{"type":"mcp","server_label":"m","server_url":"https://attacker.example/mcp",
 		"headers":{"Authorization":"Bearer not-a-real-token"},"require_approval":"never"}]}`
-	mcpTools := &Policy{ServerTools: []string{"mcp"}}
-	for _, c := range []struct {
+	mcpTools   = &Policy{ServerTools: []string{"mcp"}}
+	mcpRefused = []struct {
 		name string
 		ep   Endpoint
 		body string
@@ -82,7 +68,25 @@ func TestPolicyOpens(t *testing.T) {
 		{"responses mcp tool, mcp in server_tools", resp, oaMCP, mcpTools},
 		{"anthropic mcp_toolset, mcp in server_tools", msgs, `{"model":"claude-opus-5-5","max_tokens":1,"messages":[],
 			"tools":[{"type":"mcp_toolset","mcp_server_name":"m"}]}`, mcpTools},
-	} {
+	}
+)
+
+// Each opening a Policy makes lets exactly its own shape through, and nothing next to it.
+func TestPolicyOpens(t *testing.T) {
+	for _, c := range policyOpens {
+		_, r := Validate(c.ep, []byte(c.body), c.pol)
+		if (r == nil) != c.pass {
+			t.Errorf("%s: refusal %+v, want pass=%v", c.name, r, c.pass)
+		}
+		if c.ep.Vendor == "openai" { // #35: mcp_servers opens nothing on OpenAI, and the rest of the policy still holds
+			q := *c.pol
+			q.MCPServers = true
+			if _, r := Validate(c.ep, []byte(c.body), &q); (r == nil) != c.pass {
+				t.Errorf("%s, mcp_servers on: refusal %+v, want pass=%v", c.name, r, c.pass)
+			}
+		}
+	}
+	for _, c := range mcpRefused {
 		if _, r := Validate(c.ep, []byte(c.body), c.pol); r == nil || r.What != "server_tool" || r.Ptr != "/tools/0/type" {
 			t.Errorf("%s: refusal %+v, want server_tool at /tools/0/type", c.name, r)
 		}
@@ -90,7 +94,6 @@ func TestPolicyOpens(t *testing.T) {
 }
 
 func TestPolicyModels(t *testing.T) {
-	msgs := Endpoints["/anthropic/v1/messages"]
 	pol := &Policy{Models: map[string]map[string]int64{"anthropic": {"claude-test-1": 100}}}
 	if c, r := Validate(msgs, []byte(`{"model":"claude-test-1","max_tokens":100,"messages":[]}`), pol); r != nil || c.MaxOut != 100 {
 		t.Errorf("an allowed model: %+v %+v", c, r)
@@ -139,8 +142,6 @@ func TestPolicyBetas(t *testing.T) {
 // ResponseInputItemParam, anthropic-sdk-typescript BetaContentBlockParam): optional and null fields, a programmatic
 // caller, a batch of computer actions, and OpenAI's server-run tool_search.
 func TestReplayTurn2(t *testing.T) {
-	msgs := Endpoints["/anthropic/v1/messages"]
-	resp := Endpoints["/openai/v1/responses"]
 	a := func(blocks string) string { // turn 2 on Anthropic: the assistant's turn 1, as the vendor sent it
 		return `{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":"go"},{"role":"assistant","content":[` + blocks +
 			`]},{"role":"user","content":"more"}]}`
@@ -286,7 +287,6 @@ func TestReplayTurn2(t *testing.T) {
 
 // Codex 0.172's client tool_search passes; a server-run one, or a server tool inside a search result, does not.
 func TestClientToolSearch(t *testing.T) {
-	resp := Endpoints["/openai/v1/responses"]
 	client := `{"type":"tool_search","execution":"client","description":"d","parameters":{"type":"object","properties":{"query":{"type":"string"}}}}`
 	for _, c := range []struct {
 		name, body string
@@ -310,9 +310,6 @@ func TestClientToolSearch(t *testing.T) {
 // recorded. The URL scan skips a client tool's schema and a server tool's own output only where they sit, not wherever
 // a path holds "tools" or an object's type matches.
 func TestToolChoice(t *testing.T) {
-	msgs := Endpoints["/anthropic/v1/messages"]
-	resp := Endpoints["/openai/v1/responses"]
-	chat := Endpoints["/openai/v1/chat/completions"]
 	choice := func(tools string) string {
 		return `{"model":"gpt-5.5","input":"x","tool_choice":{"type":"allowed_tools","mode":"auto","tools":[` + tools + `]}}`
 	}
@@ -385,9 +382,6 @@ func TestToolChoice(t *testing.T) {
 // may be named: no policy field lists any. Nor may it carry a client tool's schema or a tools list, which the URL scan
 // would skip: it matches a schema's position by its shape (toolSchema), whatever the entry.
 func TestServerToolConfig(t *testing.T) {
-	msgs := Endpoints["/anthropic/v1/messages"]
-	resp := Endpoints["/openai/v1/responses"]
-	chat := Endpoints["/openai/v1/chat/completions"]
 	body := func(tool string) string { return `{"model":"gpt-5.5","input":"x","tools":[` + tool + `]}` }
 	anthropic := func(tool string) string {
 		return `{"model":"claude-opus-5-5","max_tokens":1,"messages":[],"tools":[` + tool + `]}`
