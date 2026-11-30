@@ -6,7 +6,8 @@ import "slices"
 // URL sources, no MCP servers, and the built-in model allowlist.
 type Policy struct {
 	// ServerTools are the vendor-side tool families allowed (web_search, web_fetch, code_execution, ...). Each makes
-	// the vendor reach the network on the agent's behalf, outside the gateway's egress rules.
+	// the vendor reach the network on the agent's behalf, outside the gateway's egress rules. "mcp" here opens
+	// nothing: only MCPServers opens MCP.
 	ServerTools []string
 	// URLImages lets an image block name a URL (Anthropic url source, OpenAI input_image and chat image_url): the
 	// vendor fetches it.
@@ -14,7 +15,7 @@ type Policy struct {
 	// URLDocuments lets a document block (a PDF) name a URL: Anthropic url source, OpenAI input_file file_url.
 	URLDocuments bool
 	// MCPServers lets an Anthropic request name remote MCP servers (mcp_servers) and use the mcp tool family: the
-	// vendor connects to them.
+	// vendor connects to them. It opens nothing on OpenAI: its hosted mcp tool has no opening, so it is refused.
 	MCPServers bool
 	// Models replaces the built-in allowlist: vendor -> model -> max output tokens. nil keeps DefaultModels.
 	Models map[string]map[string]int64
@@ -22,10 +23,11 @@ type Policy struct {
 	ExtraBetas []string
 }
 
-// families are the server-tool families allowed, MCP included when MCPServers is set.
+// families are the server-tool families allowed: ServerTools, and MCP only when MCPServers is set (Validate clears
+// it on OpenAI's endpoints).
 func (p *Policy) families() []string {
-	f := slices.Clone(p.ServerTools)
-	if p.MCPServers && !slices.Contains(f, "mcp") {
+	f := slices.DeleteFunc(slices.Clone(p.ServerTools), func(s string) bool { return s == "mcp" })
+	if p.MCPServers {
 		f = append(f, "mcp")
 	}
 	return f
@@ -42,8 +44,8 @@ func (p *Policy) model(vendor, m string) (int64, bool) {
 	return n, ok
 }
 
-// Families are the server-tool family names a policy may allow.
-var Families = []string{"web_search", "web_fetch", "code_execution", "tool_search", "advisor", "mcp", "file_search",
+// Families are the server-tool family names ServerTools may allow. MCP is not one: only MCPServers opens it.
+var Families = []string{"web_search", "web_fetch", "code_execution", "tool_search", "advisor", "file_search",
 	"code_interpreter", "image_generation", "computer_use"}
 
 // DefaultModels is the built-in model allowlist with each model's max output tokens, from agentbox

@@ -2,10 +2,10 @@
 
 > **Early alpha (v0). Do not use it to protect anything that matters yet.**
 > agent-gateway has run only on loopback, with fake keys and stand-in upstreams. A run against the real vendors is planned ([#21]).
-> The first code audit found 44 problems. All are still open, and 12 are high priority. [Open problems](#open-problems-from-the-first-code-audit) lists them.
+> The first code audit found 44 problems, 12 of them high priority. [Open problems](#open-problems-from-the-first-code-audit) lists those still open.
 
 This page says what agent-gateway protects, who it defends against, where its trust boundaries are, what each check stops, and what it does not stop yet.
-It describes the `main` branch on 2026-11-29.
+It describes the `main` branch on 2026-11-29, and the fixes made since then: [Open problems](#open-problems-from-the-first-code-audit) names each fix.
 [How It Works](How-It-Works.md) walks through the same checks step by step. [Configuration](Configuration.md) has every field and its default.
 A threat model in `docs/THREAT-MODEL.md` is planned ([#23]).
 
@@ -94,7 +94,7 @@ Neither should hold a secret value, but two open problems break that ([#30], [#3
 
 | Attacker | What it tries | What stops it today | Open problems |
 |---|---|---|---|
-| The agent, steered by a prompt injection. This is the most likely attacker. Every tool and package the agent runs counts as the agent. | To read or send out the real key. To send its session key or a canary out. To make the vendor fetch a URL or reach an MCP server. To reach the LAN or the cloud metadata address. | It never holds a real key. Closed schemas refuse URL sources, MCP servers and server tools. The canary scan refuses its session key and canaries. The proxy opens tunnels only to allowlisted hosts, at public addresses. | [#30], [#31], [#35], [#36], [#39], [#45] |
+| The agent, steered by a prompt injection. This is the most likely attacker. Every tool and package the agent runs counts as the agent. | To read or send out the real key. To send its session key or a canary out. To make the vendor fetch a URL or reach an MCP server. To reach the LAN or the cloud metadata address. | It never holds a real key. Closed schemas refuse URL sources, MCP servers and server tools. The canary scan refuses its session key and canaries. The proxy opens tunnels only to allowlisted hosts, at public addresses. | [#30], [#31], [#36], [#39], [#45] |
 | A broken or hostile upstream, or something between it and the gateway | To put the real key or a canary in front of the agent | Reply checks on headers, buffered replies and streams. Replies must not be compressed. | [#33], [#41], [#42], [#55], [#56] |
 | Another process or user on the box | To use the gateway or the proxy without a session key, or to stall them | Unix socket modes. A session key on both the gateway and the proxy. Caps per session and per listener. | [#28], [#29], [#37], [#49] |
 | Someone on the network | To reach the gateway, or to answer its DNS lookups | It listens only on Unix sockets and loopback. Every DNS answer must be a public address. TLS checks the vendor's host name. | [#50], [#64] |
@@ -155,10 +155,10 @@ Cap and policy fields are under `caps` and `policy` in the config ([Configuratio
 | At most `caps.max_body_bytes` (default 32 MiB) as sent, and again after gunzip. The body must arrive within `caps.body_timeout_s` (default 60). `Content-Encoding` is `identity` or `gzip`, one value. | Large bodies, zip bombs and slow bodies | `413 body_bytes`, `413 decoded_bytes`, `408 read_timeout`, `400 field` | [#37], [#51], [#60] |
 | `anthropic-beta` values must be on a fixed list, plus those of the allowed server tools and `policy.extra_betas`. `openai-beta` may only be `responses=experimental`. | Beta features that fetch or keep state, such as files, MCP and code execution | `400 beta_header` | [#59] |
 | The body is valid UTF-8 and one JSON object: no repeated key, nothing after it, at most 64 levels deep and 262,144 values | A body the vendor would read differently from the gateway, or one too costly to check | `400 field` | [#68] |
-| Fields refused whatever their value: `container`, `previous_response_id`, `conversation`, `background`, `prompt`, and `mcp_servers` unless `policy.mcp_servers` opens it | Vendor-side state that a later request could name, and vendor connections to MCP servers | `403 field` | [#35] |
+| Fields refused whatever their value: `container`, `previous_response_id`, `conversation`, `background`, `prompt`, and `mcp_servers` unless `policy.mcp_servers` opens it | Vendor-side state that a later request could name, and vendor connections to MCP servers | `403 field` | — |
 | URL keys at any depth: `url`, `image_url`, `file_url` and `file_id`. A `data:` URL passes only in a `url` or `image_url` key. An `input_file` can send its bytes in `file_data` instead. `policy.url_images` and `policy.url_documents` open URL sources for images and PDFs. | Fetches the vendor would make for the agent, which no egress rule sees | `403 url_field` | [#45] |
 | Closed schemas: each object has a fixed set of keys, and each block and tool has a known type | Fields and features the gateway does not know | `400 field`, in the vendor's wording, so Claude Code retries without the field. `403 block_type`, `403 source_type` or `403 tool_type` for an unknown type. | [#44], [#63] |
-| Server tools are refused unless `policy.server_tools` names their family: `web_search`, `web_fetch`, `code_execution`, `tool_search`, `advisor`, `mcp`, `file_search`, `code_interpreter`, `image_generation` or `computer_use`. Codex's own `tool_search`, with `"execution": "client"`, passes. | The vendor reaching the network for the agent | `403 server_tool` | [#35], [#45], [#46] |
+| Server tools are refused unless `policy.server_tools` names their family: `web_search`, `web_fetch`, `code_execution`, `tool_search`, `advisor`, `file_search`, `code_interpreter`, `image_generation` or `computer_use`. MCP tools pass only to Anthropic, and only with `policy.mcp_servers`: OpenAI's hosted `mcp` tool is always refused. Codex's own `tool_search`, with `"execution": "client"`, passes. | The vendor reaching the network for the agent | `403 server_tool` | [#45], [#46] |
 | The model is on the allowlist, and `max_tokens`, `max_output_tokens` or `max_completion_tokens` is at most its cap | Unknown models, and replies longer than the model allows | `403 model`, `403 max_tokens` | — |
 | OpenAI requests get `"store": false` | Replies the vendor keeps for a later request to name | None: the gateway sets it | — |
 | The canary scan reads the forwarded headers and the body, raw and with JSON escapes decoded. It finds a canary split by bytes outside `A-Z a-z 0-9 _ -`. It also finds one in base64 (standard or URL-safe, at any offset, wrapped) or in hex (either case, with separators, `0x` or `\x`). The agent's own auth header is not scanned: it never goes upstream. | The agent sending its session key or a canary to the vendor | `403 canary` | [#30], [#32], [#39] |
@@ -263,12 +263,13 @@ These limits come from [DECISIONS.md](../../DECISIONS.md), [STATUS.md](../../STA
 ### Open problems from the first code audit
 
 The first code audit of v0 found 44 problems: 12 high priority, 18 medium and 14 low.
-All are open, in [milestone 2](https://github.com/dbabi/agent-gateway/milestone/2), which comes next on the [Roadmap](Roadmap.md).
+The ones below are still open, in [milestone 2](https://github.com/dbabi/agent-gateway/milestone/2), which comes next on the [Roadmap](Roadmap.md).
 Until they are fixed, some checks above are weaker than [README.md](../../README.md) says.
+Fixed so far: [#35] (`policy.mcp_servers` also opened OpenAI's hosted `mcp` tool).
 
 #### High priority
 
-Seven can leak a secret, two get past a check, and three let one client stall the gateway or fill its disk.
+Seven can leak a secret, one gets past a check, and three let one client stall the gateway or fill its disk.
 
 | Issue | Effect | What goes wrong |
 |---|---|---|
@@ -279,7 +280,6 @@ Seven can leak a secret, two get past a check, and three let one client stall th
 | [#34] | Secret leak | Chat Completions `delta.refusal` text is not in the joined view. A secret split across refusal deltas reaches the agent. |
 | [#38] | Secret leak | A session key or canary split by `/` across nested JSON key names passes the audit log's secret check. It is written to the audit log and to stderr. |
 | [#39] | Secret leak | The canary scan misses a value split by letters or digits, such as the line numbers of `cat -n` or the offsets of `xxd` and `hexdump -C`. |
-| [#35] | Check bypass | `policy.mcp_servers: true` also opens OpenAI's hosted `mcp` tool, with any `server_url` and headers. `mcp` in `policy.server_tools` opens it while `policy.mcp_servers` stays false. |
 | [#36] | Check bypass | The proxy does not check the TLS SNI. A tunnel to an allowlisted host on a shared CDN can reach any name on that CDN, an LLM vendor included. |
 | [#28] | Outage | A client with no key can fill the audit log's disk. Each `404` or `401` writes an audit line and a stderr line, with no limit. Once the disk is full, every allowed request gets `503`. |
 | [#29] | Outage | One session's slow request bodies can hold all 6 body slots. Every other session then stalls for up to the body timeout. |
@@ -335,7 +335,7 @@ Before you start:
 2. Run the agent as its own user or in its own container, with no network of its own. Otherwise it can skip the proxy, and it may read the real keys. The [Docker quickstart](../../README.md#quickstart-next-to-docker) does this.
 3. Use Unix sockets, with `socket_mode` `0600`, or `0660` for the agent's group. Any local user can connect to a loopback port. Even with no session key, a client can fill the audit disk or hold connections ([#28], [#37], [#49]).
 4. Keep the config file and the audit log out of the agent's reach. The quickstart mounts the config read-only into the gateway alone. It keeps the audit log on a volume that only the gateway mounts.
-5. Keep the default policy. Leave `policy.mcp_servers` false, and keep `mcp` out of `policy.server_tools` ([#35]). The policy covers every session ([#16]).
+5. Keep the default policy, and leave `policy.mcp_servers` false. The policy covers every session ([#16]).
 6. Add canaries to each session where the agent would look for credentials, such as a fake `GITHUB_TOKEN`. Each must be 24 to 512 characters from `A-Z a-z 0-9 _ -`. Do not start one with `n`, `t`, `r`, `b` or `f` ([#43]).
 7. Keep `proxy.allow` short. An allowlisted host on a shared CDN opens every name on that CDN ([#36]).
 

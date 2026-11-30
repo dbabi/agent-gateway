@@ -373,10 +373,13 @@ func urlScan(v any, p path, parent map[string]any, pol *Policy) *Rejection {
 	return nil
 }
 
+// serverFamilies are every server-tool family the schemas know: Families, and MCP.
+var serverFamilies = append(slices.Clone(Families), "mcp")
+
 // serverFamily names the vendor-side tool a typed tool entry asks for, or "" when the type is not a server tool. A
 // server tool passes only if the policy names its family, and the gateway audits it.
 func serverFamily(t string) string {
-	for _, f := range Families {
+	for _, f := range serverFamilies {
 		if t == f || strings.HasPrefix(t, f+"_") {
 			return f
 		}
@@ -638,6 +641,11 @@ func Validate(ep Endpoint, body []byte, pol *Policy) (Checked, *Rejection) {
 			return c, &Rejection{What: "field", Ptr: "/", Wording: "a GET request has no body"}
 		}
 		return c, nil
+	}
+	if pol.MCPServers && ep.Vendor != "anthropic" {
+		q := *pol
+		q.MCPServers = false // MCPServers opens Anthropic's remote MCP only: OpenAI's hosted mcp tool has no opening
+		pol = &q
 	}
 	if !utf8.Valid(body) {
 		return c, &Rejection{What: "field", Ptr: "/", Wording: "the request body is not valid UTF-8"}
