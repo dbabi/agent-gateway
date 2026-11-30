@@ -272,11 +272,8 @@ Any other value is refused: `config: policy.server_tools: "web_crawl": want one 
 - The audit record of each forwarded request lists the families it used, in `server_tools`.
 - Codex's own search tool, `{"type": "tool_search", "execution": "client"}`, runs inside Codex. It passes without this field. Only a vendor-run `tool_search` needs it.
 - `mcp` is not a family here, and is refused like any other unknown value. Only [`mcp_servers`](#mcp_servers) opens MCP, and only for Anthropic.
-
-Open bugs:
-
-- The gateway does not check an open tool's own settings. With `code_interpreter` open, a container id or `file_ids` passes. With `file_search` open, `vector_store_ids` passes. Fix planned: [#46](https://github.com/dbabi/agent-gateway/issues/46).
-- Some families work for one turn only: the next turn's replay of their output is refused. With `tool_search` open, Codex's client-run search calls are refused too. Fix planned: [#44](https://github.com/dbabi/agent-gateway/issues/44).
+- A later turn sends back an open family's own blocks and items as the vendor sent them: search results, code output, citations. Each family's have a closed shape. Those of a family that is not open are refused.
+- An open tool's settings may not name state kept on the vendor's side. A `code_interpreter` `container` must be a new one, `{"type": "auto"}`, with `memory_limit` if you want one. A container id, `file_ids` (in a `container` too), `files`, `container_id` and `vector_store_ids` are refused with 403 `field`, at their JSON pointer, such as `/tools/0/vector_store_ids`. So are `parameters`, `input_schema`, `function` and `tools`, where the URL scan skips a client tool's schema. That refuses Anthropic's pinned MCP tool listing, `mcp_toolset.tools`, too. No policy field lists vector stores, so `file_search` can search none yet.
 
 ### `url_images` and `url_documents`
 

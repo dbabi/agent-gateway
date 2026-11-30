@@ -1,0 +1,20 @@
+# go test -count=1 -run 'TestToolChoice' -v ./internal/schema/
+# before the fix (#45), on main: internal/schema/schema.go as at 2acf6fc (origin/main, #44 not fixed either),
+# with this branch's test. Fake ids only: no key, session key or canary.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 17.70 38.86 31.53
+=== RUN   TestToolChoice
+    policy_test.go:320: allowed_tools with an MCP server: refusal <nil>, server tools []; want server_tool at /tool_choice/tools/0/type
+    policy_test.go:320: allowed_tools with web_search: refusal <nil>, server tools []; want server_tool at /tool_choice/tools/0/type
+    policy_test.go:320: chat allowed_tools with an MCP server: refusal <nil>, server tools []; want server_tool at /tool_choice/tools/0/type
+    policy_test.go:320: chat allowed_tools with web_search: refusal <nil>, server tools []; want server_tool at /tool_choice/tools/0/type
+    policy_test.go:320: a url under tool_choice.tools[0].parameters: refusal <nil>, server tools []; want url_field at /tool_choice/tools/0/parameters/url
+    policy_test.go:320: a file_id under tool_choice.tools[0].parameters: refusal <nil>, server tools []; want url_field at /tool_choice/tools/0/parameters/file_id
+    policy_test.go:320: a url under a citation's tools[0].input_schema: refusal <nil>, server tools []; want url_field at /messages/0/content/0/citations/0/tools/0/input_schema/url
+    policy_test.go:320: a file_id in a text block's url_citation, web_search on: refusal <nil>, server tools []; want url_field at /messages/0/content/0/citations/0/file_id
+    policy_test.go:320: a file_id in a tool result's search citation, web_search on: refusal <nil>, server tools []; want url_field at /messages/0/content/0/content/0/citations/0/file_id
+    policy_test.go:320: a file_id in a tool output's url_citation, web_search on: refusal <nil>, server tools []; want url_field at /input/0/output/0/annotations/0/file_id
+    policy_test.go:341: allowed_tools with web_search, web_search on: <nil>, server tools [], want [web_search]
+--- FAIL: TestToolChoice (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.459s
+FAIL

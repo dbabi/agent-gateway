@@ -1,0 +1,16 @@
+# go test -count=1 -run 'TestServerToolConfig' -v ./internal/schema/
+# after the fix (#46): an allowed server tool's config may name no container but a new one ({"type":"auto"}), and
+# no container id, file_ids, files, vector_store_ids or JSON schema (403 field). Fake ids only.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 44.18 30.74 29.11
+=== RUN   TestServerToolConfig
+    policy_test.go:383: a code_interpreter container id: refused, field at /tools/0/container, and nothing goes upstream
+    policy_test.go:383: code_interpreter container file_ids: refused, field at /tools/0/container/file_ids, and nothing goes upstream
+    policy_test.go:383: file_search vector_store_ids: refused, field at /tools/0/vector_store_ids, and nothing goes upstream
+    policy_test.go:383: a container id in a Codex namespace: refused, field at /tools/0/tools/0/container, and nothing goes upstream
+    policy_test.go:383: a container id in tool_choice.tools: refused, field at /tool_choice/tools/0/container, and nothing goes upstream
+    policy_test.go:383: a container id in an Anthropic server tool: refused, field at /tools/0/container, and nothing goes upstream
+    policy_test.go:383: a schema in a server tool: refused, field at /tools/0/parameters, and nothing goes upstream
+    policy_test.go:391: a new container passes, and the upstream gets {"input":"x","model":"gpt-5.5","store":false,"tools":[{"container":{"memory_limit":"4g","type":"auto"},"type":"code_interpreter"}]}
+--- PASS: TestServerToolConfig (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/schema	0.674s

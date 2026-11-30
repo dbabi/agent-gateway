@@ -217,7 +217,7 @@ Once the body is in, `readBody` lifts the read deadline, so a long reply is not 
 1. A `GET` has no body. A `POST` body is valid UTF-8.
 2. `decodeLimited` in [internal/schema/json.go](../../internal/schema/json.go) walks the JSON tokens before it builds anything. The body must be one JSON object with no repeated key at any depth. It may nest at most 64 levels and hold at most 262144 values. Numbers stay exact, so the vendor reads the same body that the gateway checked.
 3. Six fields are refused, whatever their value: `mcp_servers`, `container`, `previous_response_id`, `conversation`, `background` and `prompt`. Each makes the vendor reach out, or keep state that a later request can name.
-4. `urlScan` refuses the keys `url`, `image_url`, `file_url` and `file_id` at any depth. A `data:` URL in `url` or `image_url` passes. The scan skips a client tool's JSON schema and a `tool_use`'s arguments. The agent runs those tools itself, and their traffic goes through the proxy. It also skips output format schemas, and the replayed results of a server tool that the policy allows.
+4. `urlScan` refuses the keys `url`, `image_url`, `file_url` and `file_id` at any depth. A `data:` URL in `url` or `image_url` passes. The scan skips a client tool's JSON schema and a `tool_use`'s arguments, each at its own position only (a `tools` key in `tool_choice` or a citation opens nothing). The agent runs those tools itself, and their traffic goes through the proxy. It also skips output format schemas, and the replayed results of a server tool that the policy allows, where a later turn sends them back: message content and its citations, input items and their annotations.
 5. The endpoint's closed schema (`anthropicBody`, `responsesBody` or `chatBody`) lists each object a request may hold. For each object, it lists the keys allowed and what each value must be.
 6. The model must be on the allowlist: `DefaultModels` in [internal/schema/policy.go](../../internal/schema/policy.go), or `policy.models`, which replaces it. `max_tokens`, `max_output_tokens` and `max_completion_tokens` may not pass the model's limit.
 7. For OpenAI, if `store` is not already `false`, `Validate` sets it to `false` and encodes the body again. So the vendor keeps nothing that a later request could name.
@@ -231,6 +231,7 @@ Once the body is in, `readBody` lifts the read deadline, so a long reply is not 
 | The URL of an image or a document | `url_field` | 403 | `policy.url_images`, `policy.url_documents` |
 | Any other URL key, or a file id | `url_field` | 403 | nothing |
 | A server tool | `server_tool` | 403 | `policy.server_tools`, by family (`schema.Families`). An `mcp` tool: `policy.mcp_servers`, for Anthropic only |
+| In an allowed server tool's config: a container id (a `container` must be a new one, `{"type":"auto"}`), `file_ids` (in a `container` too), `files`, `container_id`, `vector_store_ids`, or a JSON schema or tools list (`parameters`, `input_schema`, `function`, `tools`), where the URL scan would skip a client tool's schema | `field` | 403 | nothing |
 | An unknown block, source or tool type | `block_type`, `source_type`, `tool_type` | 403 | nothing |
 | A model not on the allowlist | `model` | 403 | `policy.models` |
 | An output token limit above the model's | `max_tokens` | 403 | `policy.models` |
@@ -238,16 +239,16 @@ Once the body is in, `readBody` lifts the read deadline, so a long reply is not 
 Codex runs its own `tool_search` over its own tools, and sends `{"type":"tool_search","execution":"client"}`.
 Only a `tool_search` entry with `"execution":"client"` passes as a client tool. Any other `tool_search` is a server tool.
 
+A later turn sends back the blocks and items that an allowed server tool made, as the vendor sent them: search results, code output, citations.
+Each has a closed schema of its own, by family: `anthropicReplays`, `anthropicCites`, `responsesReplays` and `responsesAnnotations` in [internal/schema/schema.go](../../internal/schema/schema.go).
+A type the client itself sends, such as Codex's `tool_search_call`, is checked as the client's first.
+OpenAI's server-run search shares those types: with `tool_search` allowed, a `tool_search_call` or `tool_search_output` may say `"execution":"server"` and have no `call_id`.
+A block or item of a family that the policy does not allow is refused like any unknown type.
+
 One policy applies to every session. A policy per session is planned ([#16](https://github.com/dbabi/agent-gateway/issues/16)).
 
 [internal/schema/testdata/replay/](../../internal/schema/testdata/replay/) holds requests recorded from Claude Code and Codex, with their text scrubbed.
 Every `go test` checks them against the default policy, so a schema change that would refuse those CLIs fails the tests.
-
-| Known limit | Issue |
-|---|---|
-| An allowed server tool's own config is not checked, so container ids and file ids pass inside it. | [#46](https://github.com/dbabi/agent-gateway/issues/46) |
-| `tool_choice.tools` is not checked, and the URL scan skips subtrees by key name, not by position. | [#45](https://github.com/dbabi/agent-gateway/issues/45) |
-| With `tool_search` allowed, Codex's turn after a search is refused. Other allowed server tools fail on their second turn. | [#44](https://github.com/dbabi/agent-gateway/issues/44) |
 
 ### 7. Betas
 

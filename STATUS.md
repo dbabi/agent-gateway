@@ -2,8 +2,8 @@
 
 Updated 2026-11-30. v0 is done and public at https://github.com/dbabi/agent-gateway. CI (unit on amd64 and arm64, lint,
 docker build) runs on every push, and the `main` ruleset requires `test` and `lint`. The 12 high-priority findings of
-the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are #47 to #50, each with a regression test that
-failed before its fix. The other 28 findings are open in
+the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are #44 to #50, each with a regression test that
+failed before its fix. The other 25 findings are open in
 [milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Work is tracked in issues and on the project board;
 the wiki is synced from `docs/wiki`.
 
@@ -16,8 +16,9 @@ the wiki is synced from `docs/wiki`.
 - **The replay corpus** (`internal/schema/testdata/replay/`, 4 scrubbed requests) passes the default policy on every
   `go test`. `TestReplayPins` ties it to the CLI versions pinned in `scripts/e2e-cli.sh`.
 - **Tests cover every schema refusal, cap and canary case**: URL image and PDF (both vendors), `mcp_servers`,
-  `container`, `previous_response_id`, `background`, file ids, server tools (both vendors, inside Codex namespaces and
-  search results), unknown fields and betas (with the vendor's wording), models, `max_tokens`, bad JSON, depth, value
+  `container`, `previous_response_id`, `background`, file ids, server tools (both vendors, inside Codex namespaces,
+  search results and `tool_choice.tools`, state named in an allowed one's config, and each family's blocks and items
+  on a later turn), unknown fields and betas (with the vendor's wording), models, `max_tokens`, bad JSON, depth, value
   count, encodings, body and gunzipped-body caps, read timeout, reply caps (buffered and streamed), per-session request
   and tunnel caps, the box-wide connection cap, and listener limits. Canaries are tested raw, split, split across
   numbered lines (`cat -n`, `nl`, `grep -n` with context lines), in `xxd` (`-e` too) and `hexdump -C` dumps (also
