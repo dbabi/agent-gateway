@@ -27,11 +27,8 @@ trap cleanup EXIT
 die() { echo "FAIL: $*" >&2; exit 1; }
 
 CLAUDE=${CLAUDE:-$(command -v claude)}
+# CLAUDE and CODEX override the binaries: a wrapper script that needs the user's own HOME won't run under env -i
 CODEX=${CODEX:-$(command -v codex)}
-# a toolbox shim needs the user's own HOME: run the binary it wraps
-for c in "$HOME/.toolbox/tools/codex/$CODEX_VERSION".*/codex; do
-  if [ -x "$c" ] && [ "$CODEX" = "$HOME/.toolbox/bin/codex" ]; then CODEX=$c; fi
-done
 got_cc=$("$CLAUDE" --version | awk '{print $1}')
 got_cx=$("$CODEX" --version | grep -oE '[0-9]+\.[0-9.]+' | head -1)
 [ "$got_cc" = "$CLAUDE_VERSION" ] || die "claude is $got_cc, the corpus pins $CLAUDE_VERSION: update the pin and record again (-record)"
