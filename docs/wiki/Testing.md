@@ -20,7 +20,7 @@ scripts/check.sh
 | Format, vet, unit tests and shellcheck | `scripts/check.sh` | macOS or Linux | about 10 s with a warm Go build cache | nothing |
 | Claude Code and Codex through the gateway | `scripts/e2e-cli.sh` | the host, with both CLIs at their pinned versions | 5 to 6 s for both CLIs, after two `go build`s | `results/e2e-cli/<UTC time>/` |
 | The same, and record the replay corpus again | `scripts/e2e-cli.sh -record` | the same | the same | also `internal/schema/testdata/replay/` |
-| The Docker quickstart | `scripts/docker-quickstart.sh <OUTDIR>` | the Lima VM from `scripts/vm/lima.yaml` | 727 ms for the Claude Code turn. The image builds took 0 s, from Docker's cache; a build without the cache was not timed. | `<OUTDIR>`, a source copy in `/tmp` and two images, all inside the VM |
+| The Docker quickstart | `scripts/docker-quickstart.sh <OUTDIR>` | the Lima VM from `scripts/vm/lima.yaml` | 727 ms for the Claude Code turn. The image builds took 0 s, from Docker's cache; a build without the cache was not timed. | `<OUTDIR>`, a source copy in `/tmp` and three images, all inside the VM |
 | Benchmarks | `scripts/bench.sh` | macOS or Linux | about 1.5 min | `results/bench/gateway-<UTC time>.txt` |
 | CI | runs on each push to `main`, each pull request, manual dispatch, and every Monday at 06:23 UTC | GitHub's Ubuntu runners, amd64 and arm64 | about 1.5 min | the CI run |
 
@@ -313,7 +313,7 @@ limactl stop agent-gateway
 
 - The script writes the run's files to the directory you pass it, inside the VM. The `limactl copy` line puts the run under `results/docker-quickstart/`.
 - It also leaves `/tmp/agent-gateway-src.XXXXXX` in the VM, and never deletes it. That directory holds a copy of the sources, and the run's `gw.json` with its session key. The script's key check reads only the output directory.
-- The images it builds, `agent-gateway` and `agent-gateway-agent`, stay in the VM's Docker, with the images it pulls.
+- The images it builds, `agent-gateway`, `agent-gateway-fake-upstream` and `agent-gateway-agent`, stay in the VM's Docker, with the images it pulls.
 - It runs `docker` through `sudo`. Provisioning adds the user to the `docker` group, and that takes effect only at a later login.
 
 > **Warning:** `limactl delete agent-gateway` deletes the VM and its disk, with any run output still in it. Copy the results out first.
@@ -323,9 +323,9 @@ limactl stop agent-gateway
 | Step | What happens |
 |---|---|
 | 1. Clean up | Deletes the containers and volumes named in the warning above, if they exist. |
-| 2. Build | Copies `go.mod`, `cmd/`, `internal/`, `Dockerfile` and `examples/` from `/src` to a temporary directory. Builds the gateway image `agent-gateway`, and the agent image `agent-gateway-agent` with Claude Code 2.1.332. |
+| 2. Build | Copies `go.mod`, `cmd/`, `internal/`, `Dockerfile` and `examples/` from `/src` to a temporary directory. Builds the gateway image `agent-gateway`, the stand-in's image `agent-gateway-fake-upstream` (the Dockerfile's `fake-upstream` target), and the agent image `agent-gateway-agent` with Claude Code 2.1.332. |
 | 3. Config | Makes two random keys in the vendors' formats, and mints a session key. Edits `examples/docker/gw.json` with `jq`: it sets the session key, points both vendors at the stand-in (`http://upstream.test:18129`), maps `upstream.test` and `registry.test` to `127.0.0.1` in `unsafe_test_hosts`, and adds `registry.test:18129` to the proxy allowlist. Runs `agent-gateway check` on the result. |
-| 4. Start | Runs the gateway container with the socket, audit and config volumes and the two keys. Runs the stand-in from the same image, in the gateway container's network namespace, on `127.0.0.1:18129`. The stand-in logs into the audit volume. |
+| 4. Start | Runs the gateway container with the socket, audit and config volumes and the two keys. Runs the stand-in from its own image, as the gateway's user, in the gateway container's network namespace, on `127.0.0.1:18129`. The stand-in logs into the audit volume. |
 | 5. Claude Code | Runs `claude -p "Say hi, then run: echo hi"` in an agent container with `--network none`, the socket volume read-only, and `--group-add 10001`, the gateway's group, so it can use the sockets. Inside, `agent-gateway forward` puts the two sockets on the container's loopback, at ports 18120 and 18121. |
 | 6. Probes | Runs eight `curl` probes from a second agent container. See the table below. |
 | 7. Keep | Copies the audit log and the stand-in's log out of the gateway container, and saves the gateway's log and version. Fails if any file holds one of the three keys. |
@@ -353,7 +353,7 @@ The run directory holds:
 
 | File | Holds |
 |---|---|
-| `build.txt` | The build time in seconds, and the gateway image's size in bytes |
+| `build.txt` | The build time in seconds, and the gateway's and the stand-in's image sizes in bytes |
 | `claude.out` | Claude Code's output |
 | `timing.txt` | The Claude Code run's time in ms, and its exit status |
 | `probes.out` | The probes' output |
@@ -367,7 +367,6 @@ The run directory holds:
 
 - **Codex.** The agent image holds only Claude Code.
 - **A real registry or vendor.** The allowlisted registry is the stand-in, reached through `unsafe_test_hosts`, so the probes touch only the VM (decision 18 in [DECISIONS.md](../../DECISIONS.md)).
-- **A gateway-only image.** The stand-in runs from the gateway image, which ships `fake-upstream` too ([#69](https://github.com/dbabi/agent-gateway/issues/69)).
 - **Other machines.** It ran once, in one arm64 VM. A CI job is planned ([#14](https://github.com/dbabi/agent-gateway/issues/14)).
 
 ## Benchmarks: `scripts/bench.sh`
@@ -402,7 +401,7 @@ The `unit` and `lint` jobs take the Go version from `go.mod`.
 | `unit` | `ubuntu-26.04` (amd64) and `ubuntu-26.04-arm` (arm64), as two legs | `go vet ./...`, then `go test -race -count=1 ./...` | through `test` |
 | `test` | `ubuntu-26.04` | Passes only if both `unit` legs passed. | yes |
 | `lint` | `ubuntu-26.04` | gofmt, `go vet`, staticcheck v0.8.2, shellcheck on `scripts/*.sh` and `examples/docker/*.sh`, and govulncheck v1.10.0 | yes |
-| `docker` | `ubuntu-26.04`, after `test` | Builds the gateway image and runs `agent-gateway version` in it. | no |
+| `docker` | `ubuntu-26.04`, after `test` | Builds the gateway image, runs `agent-gateway version` in it, and lists its files: it must hold `agent-gateway` and no `fake-upstream`. | no |
 
 The ruleset on `main` requires a pull request and the `test` and `lint` checks.
 It blocks force pushes and deleting the branch.
@@ -449,7 +448,7 @@ A later commit can change a result, so run the test again before you rely on it.
 | e2e | Passed. Both CLIs exited 0. 4 requests reached the stand-in, 2 Messages and 2 Responses, each with its vendor's injected key. Claude Code got 4 `beta_header` refusals and retried without those betas. | [`results/e2e-cli/20261130T014605Z/`](../../results/e2e-cli/20261130T014605Z/) | `cf8b0dc` |
 | e2e, after `CLAUDE=` and `CODEX=` were added | Passed, with the same counts. | [`results/e2e-cli/20261130T020643Z/`](../../results/e2e-cli/20261130T020643Z/) | `996aff6` |
 | Replay corpus | 4 requests: 2 from Claude Code 2.1.332 to `/v1/messages?beta=true`, and 2 from Codex 0.172.0 to `/v1/responses`. | [`internal/schema/testdata/replay/`](../../internal/schema/testdata/replay/) | `cf8b0dc` |
-| Docker quickstart, in the Lima VM with Ubuntu 24.04 and Docker 29.1.3 | Passed. The Claude Code turn took 727 ms and exited 0. All 7 probes gave the expected answer. The gateway image was 5,359,616 bytes, `fake-upstream` included. | [`results/docker-quickstart/20261130T015147Z/`](../../results/docker-quickstart/20261130T015147Z/) | `962c77c` |
+| Docker quickstart, in the Lima VM with Ubuntu 24.04 and Docker 29.1.3 | Passed. The Claude Code turn took 727 ms and exited 0. All 7 probes gave the expected answer. The gateway image was 5,359,616 bytes, `fake-upstream` included. Since [#69](https://github.com/dbabi/agent-gateway/issues/69) the stand-in has an image of its own, which no run has built yet. | [`results/docker-quickstart/20261130T015147Z/`](../../results/docker-quickstart/20261130T015147Z/) | `962c77c` |
 | Benchmarks, Apple M5 Pro, go1.26.11, load average 36 to 63 | A small request: 211 to 302 µs through the gateway, and 104 to 172 µs direct. Request checks: 22.6 to 25.8 MB/s, which is 0.35 to 0.38 ms for 8 KiB, 43 to 45 ms for 1 MiB, and 0.67 to 0.72 s for 16 MiB. The host also ran other VMs, so treat these numbers as upper bounds. | [`results/bench/gateway-20261130T015607Z.txt`](../../results/bench/gateway-20261130T015607Z.txt) | `e74a200` |
 | The proxy's SNI check: `TestSNIMismatchRefused` before and after the fix, `FuzzHelloSNI` for 90 s, and the quickstart's first probe on loopback | Before: through a tunnel to `pub.example`, the edge was asked for `api.openai.com` and for no name, and the audit log held only allow records. After: the edge was asked only for `Pub.Example`, and the 6 refusals each have an `sni_mismatch` record. The fuzz run tried 2.1 million inputs and found no ClientHello that `helloSNI` accepts and crypto/tls reads as another name. The probe printed `200 403`. | [`results/egress/sni/`](../../results/egress/sni/) | the fix for [#36](https://github.com/dbabi/agent-gateway/issues/36) |
 | The second ClientHello after a HelloRetryRequest: `TestSNIHelloRetry` before and after the fix, and OpenSSL 3.6.4's `s_server` behind the proxy (`hrr-openssl.sh`) | Before: the second ClientHello, for another name, reached the edge, and the audit log held no `sni_mismatch`. `s_server` read `evil.example` from it, switched its context and sent the `CN = evil.example` certificate. After: 403 `sni_mismatch` right after the HelloRetryRequest, and `s_server` read only `pub.example`. | [`results/egress/sni/`](../../results/egress/sni/) | the fix for [#36](https://github.com/dbabi/agent-gateway/issues/36) |

@@ -273,3 +273,10 @@ Each decision, and why. Newest last.
     whole (37), so each batch that goes out, and the rest at the stream's end, is now checked first with its JSON
     escapes decoded once and twice, by the reflect matcher and a canary scanner, as a buffered reply is. It needs no
     hold-back of its own: no byte goes out before its event is checked, and a JSON escape never spans two lines.
+41. **The gateway image holds the gateway alone** (#69). The Dockerfile copied `fake-upstream` into the final stage, so
+    the image was not the one static binary README.md names, and its 5.4 MB (Docker's figure) covered both binaries.
+    Now the stand-in has a stage of its own, `fake-upstream`, which holds it alone and runs as uid 10001, so it can
+    log into the gateway's audit volume as before. The default target, the last stage, holds the gateway, the CA
+    roots and its two directories. The build stage still builds both, so a default build compiles a stand-in it does
+    not ship. CI's docker job lists the image's files and fails if `fake-upstream` is one of them. On disk the
+    gateway is 6.8 MB for linux/arm64 and 7.3 MB for amd64 (`results/docker/image-contents/`).

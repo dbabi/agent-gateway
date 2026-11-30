@@ -1,0 +1,40 @@
+# Apple M5 Pro, go1.26.11 darwin/arm64; the Dockerfile builds with golang:1.26, the newest 1.26 at build time
+
+## 1. CGO_ENABLED=0 GOOS=linux GOARCH=<arch> go build -trimpath -ldflags "-s -w" -o <bin> ./cmd/<bin>
+linux/arm64: agent-gateway 6815906 bytes, fake-upstream 5898402 bytes, both 12714308 bytes
+linux/amd64: agent-gateway 7348386 bytes, fake-upstream 6385826 bytes, both 13734212 bytes
+
+## 2. the check from .github/workflows/ci.yml (job docker, step image contents), on tar listings
+### the old final stage's paths
+drwxr-xr-x 0 etc/
+drwxr-xr-x 0 etc/ssl/
+drwxr-xr-x 0 etc/ssl/certs/
+-rw-r--r-- 0 etc/ssl/certs/ca-certificates.crt
+drwxr-xr-x 0 run/
+drwxr-xr-x 0 run/agent-gateway/
+drwxr-xr-x 0 usr/
+drwxr-xr-x 0 usr/local/
+drwxr-xr-x 0 usr/local/bin/
+-rwxr-xr-x 5898402 usr/local/bin/fake-upstream
+-rwxr-xr-x 6815906 usr/local/bin/agent-gateway
+drwxr-xr-x 0 var/
+drwxr-xr-x 0 var/lib/
+drwxr-xr-x 0 var/lib/agent-gateway/
+-rwxr-xr-x 5898402 usr/local/bin/fake-upstream
+the gateway image holds fake-upstream
+check exit 1
+### the new final stage's paths
+drwxr-xr-x 0 etc/
+drwxr-xr-x 0 etc/ssl/
+drwxr-xr-x 0 etc/ssl/certs/
+-rw-r--r-- 0 etc/ssl/certs/ca-certificates.crt
+drwxr-xr-x 0 run/
+drwxr-xr-x 0 run/agent-gateway/
+drwxr-xr-x 0 usr/
+drwxr-xr-x 0 usr/local/
+drwxr-xr-x 0 usr/local/bin/
+-rwxr-xr-x 6815906 usr/local/bin/agent-gateway
+drwxr-xr-x 0 var/
+drwxr-xr-x 0 var/lib/
+drwxr-xr-x 0 var/lib/agent-gateway/
+check exit 0
