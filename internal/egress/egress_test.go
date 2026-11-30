@@ -4,13 +4,17 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -292,9 +296,11 @@ func TestProxyTunnel(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
-	c.Write([]byte("hello through the tunnel"))
-	got := make([]byte, 24)
-	if _, err := io.ReadFull(br, got); err != nil || string(got) != "hello through the tunnel" {
+	// a ClientHello for the CONNECT host, in any case, opens the tunnel; the echo sends it back
+	msg := append(record(sni("Pub.Example")), "hello through the tunnel"...)
+	c.Write(msg)
+	got := make([]byte, len(msg))
+	if _, err := io.ReadFull(br, got); err != nil || !bytes.Equal(got, msg) {
 		t.Fatalf("echo %q %v", got, err)
 	}
 	c.(*net.TCPConn).CloseWrite()
@@ -306,8 +312,9 @@ func TestProxyTunnel(t *testing.T) {
 	for !strings.Contains(h.log.String(), "connect_end") && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !strings.Contains(h.log.String(), `"entry":"pub.example:443"`) || !strings.Contains(h.log.String(), `"up":24`) ||
-		!strings.Contains(h.log.String(), `"down":24`) || !strings.Contains(h.log.String(), `"session":"s1"`) {
+	n := strconv.Itoa(len(msg))
+	if !strings.Contains(h.log.String(), `"entry":"pub.example:443"`) || !strings.Contains(h.log.String(), `"up":`+n) ||
+		!strings.Contains(h.log.String(), `"down":`+n) || !strings.Contains(h.log.String(), `"session":"s1"`) {
 		t.Fatalf("audit: %s", h.log)
 	}
 	// the first answer refuses, the second takes it
@@ -321,7 +328,12 @@ func TestProxyTunnel(t *testing.T) {
 func TestProxyCaps(t *testing.T) {
 	h := newHarness(t, func(p *Proxy) { p.Idle = 200 * time.Millisecond })
 	// a session holds at most 2 tunnels
-	_, c1, _ := h.connect(t, "pub.example:443", basic(h.key))
+	_, c1, br1 := h.connect(t, "pub.example:443", basic(h.key))
+	hello := record(sni("pub.example"))
+	c1.Write(hello) // c1's tunnel opens: its idle close below is the tunnel's own
+	if _, err := io.ReadFull(br1, make([]byte, len(hello))); err != nil {
+		t.Fatalf("c1's echo: %v", err)
+	}
 	_, c2, _ := h.connect(t, "pub.example:443", basic(h.key))
 	resp, c3, _ := h.connect(t, "pub.example:443", basic(h.key))
 	if resp.StatusCode != 429 {
@@ -363,6 +375,221 @@ func TestProxyCaps(t *testing.T) {
 		t.Fatal("an oversized head was answered")
 	}
 	c6.Close()
+}
+
+// newEdge stands in for a CDN edge that picks the site by SNI: a TLS server on loopback that serves any name, records
+// each one it is asked for, and answers every request with "edge".
+func newEdge(t *testing.T) (addr string, seen func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var names []string
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "edge") }))
+	srv.TLS = &tls.Config{GetConfigForClient: func(hi *tls.ClientHelloInfo) (*tls.Config, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		names = append(names, hi.ServerName)
+		return nil, nil
+	}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv.Listener.Addr().String(), func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(names) }
+}
+
+// TestSNIMismatchRefused: a tunnel to an allowlisted host carries TLS to that host only. Every dial lands on an edge
+// that serves any name, as a CDN does, so only the proxy's check of the ClientHello stands between a tunnel to
+// pub.example and a TLS session with api.openai.com (#36).
+func TestSNIMismatchRefused(t *testing.T) {
+	edge, seen := newEdge(t)
+	h := newHarness(t, func(p *Proxy) {
+		p.Idle = 500 * time.Millisecond
+		p.Dialer.dial = func(ctx context.Context, n, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, n, edge)
+		}
+	})
+	open := func() (net.Conn, *bufio.Reader) {
+		resp, c, br := h.connect(t, "pub.example:443", basic(h.key))
+		if resp.StatusCode != 200 {
+			t.Fatalf("CONNECT: %d", resp.StatusCode)
+		}
+		return c, br
+	}
+	// the SNI names the CONNECT host, in any case: TLS runs end to end with the edge
+	c, _ := open()
+	tc := tls.Client(c, &tls.Config{ServerName: "Pub.Example", InsecureSkipVerify: true}) // the edge's certificate is httptest's
+	io.WriteString(tc, "GET / HTTP/1.1\r\nHost: pub.example\r\n\r\n")
+	if resp, err := http.ReadResponse(bufio.NewReader(tc), nil); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("TLS for Pub.Example: %v %v", resp, err)
+	}
+	c.Close()
+	// a ClientHello for another name, or for none, gets no TLS session
+	for _, name := range []string{"api.openai.com", ""} {
+		c, _ := open()
+		err := tls.Client(c, &tls.Config{ServerName: name, InsecureSkipVerify: true}).Handshake()
+		c.Close()
+		if err == nil {
+			t.Errorf("SNI %q: a TLS session through a tunnel to pub.example", name)
+		}
+	}
+	// a refusal is answered in the tunnel, so a client that reads HTTP sees why
+	for _, k := range []struct {
+		name, denial string
+		first        []byte
+	}{
+		{"plain HTTP", "code=sni_mismatch what=not_tls", []byte("GET / HTTP/1.1\r\nHost: pub.example\r\n\r\n")},
+		{"nothing sent", "code=sni_mismatch what=not_tls", nil},
+		{"a trailing dot", "code=sni_mismatch", record(sni("pub.example."))},
+		{"ECH, whose outer name says nothing of the inner one", "code=sni_mismatch what=ech", record(sni("pub.example"), ext(0xfe0d, []byte{0}))},
+	} {
+		c, br := open()
+		c.Write(k.first)
+		resp, err := http.ReadResponse(br, nil)
+		c.Close()
+		if err != nil || resp.StatusCode != 403 || resp.Header.Get("Agent-Gateway-Denial") != k.denial {
+			t.Errorf("%s: %v %v, want 403 %s", k.name, resp, err, k.denial)
+		}
+	}
+	t.Logf("names the edge was asked for: %q", seen())
+	t.Logf("audit log:\n%s", h.log)
+	if got := seen(); !slices.Equal(got, []string{"Pub.Example"}) {
+		t.Errorf("the edge was asked for %q, want only Pub.Example", got)
+	}
+	if n := strings.Count(h.log.String(), `"code":"sni_mismatch"`); n != 6 {
+		t.Errorf("%d sni_mismatch records, want 6", n)
+	}
+	if strings.Contains(h.log.String(), h.key) {
+		t.Fatal("the audit log holds the session key")
+	}
+}
+
+// vec is TLS's vector: b's length in n bytes, big-endian, then b.
+func vec(n int, b ...[]byte) []byte {
+	body := bytes.Join(b, nil)
+	out := make([]byte, n, n+len(body))
+	for i, l := n-1, len(body); i >= 0; i, l = i-1, l>>8 {
+		out[i] = byte(l)
+	}
+	return append(out, body...)
+}
+
+// ext is one ClientHello extension.
+func ext(typ uint16, data ...[]byte) []byte {
+	return append([]byte{byte(typ >> 8), byte(typ)}, vec(2, data...)...)
+}
+
+// sni is a server_name extension with one host_name.
+func sni(name string) []byte { return ext(0, vec(2, []byte{0}, vec(2, []byte(name)))) }
+
+// helloStart is a ClientHello's body up to its extensions: version, random, session id, cipher suites, compression.
+var helloStart = bytes.Join([][]byte{{3, 3}, make([]byte, 32), vec(1), vec(2, []byte{0x13, 0x01}), vec(1, []byte{0})}, nil)
+
+// handshake is a TLS record that holds one handshake message, then extra bytes.
+func handshake(msgType byte, body []byte, extra ...byte) []byte {
+	return append([]byte{22, 3, 1}, vec(2, []byte{msgType}, vec(3, body), extra)...)
+}
+
+// record is a TLS handshake record that holds one ClientHello with exts.
+func record(exts ...[]byte) []byte {
+	return handshake(1, append(slices.Clone(helloStart), vec(2, exts...)...))
+}
+
+// goHello is the first record crypto/tls's client sends for name.
+func goHello(t testing.TB, name string) []byte {
+	a, b := net.Pipe()
+	defer b.Close()
+	go tls.Client(a, &tls.Config{ServerName: name, InsecureSkipVerify: true}).Handshake() // fails once b closes
+	h := make([]byte, 5)
+	if _, err := io.ReadFull(b, h); err != nil {
+		t.Fatal(err)
+	}
+	rec := append(h, make([]byte, int(h[3])<<8|int(h[4]))...)
+	if _, err := io.ReadFull(b, rec[5:]); err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+func TestHelloSNI(t *testing.T) {
+	gh := goHello(t, "Pub.Example")
+	whole := vec(3, record(sni("pub.example"))[9:]) // a ClientHello's length and body
+	for _, k := range []struct {
+		name      string
+		rec       []byte
+		sni, what string
+	}{
+		{"crypto/tls's ClientHello", gh, "Pub.Example", ""},
+		{"one host_name among other extensions", record(ext(10, vec(2, []byte{0, 29})), sni("pub.example"), ext(16, vec(2, vec(1, []byte("h2"))))), "pub.example", ""},
+		{"a trailing dot, for the caller to refuse", record(sni("pub.example.")), "pub.example.", ""},
+		{"crypto/tls with no server name", goHello(t, ""), "", "no_sni"},
+		{"no extensions", handshake(1, helloStart), "", "no_sni"},
+		{"an empty extension list", record(), "", "no_sni"},
+		{"ECH", record(sni("pub.example"), ext(0xfe0d, []byte{0})), "", "ech"},
+		{"two server_name extensions", record(sni("pub.example"), sni("api.openai.com")), "", "not_tls"},
+		{"two host_names", record(ext(0, vec(2, []byte{0}, vec(2, []byte("pub.example")), []byte{0}, vec(2, []byte("api.openai.com"))))), "", "not_tls"},
+		{"an empty host_name, then a name", record(ext(0, vec(2, []byte{0}, vec(2))), sni("pub.example")), "", "not_tls"},
+		{"another name type", record(ext(0, vec(2, []byte{1}, vec(2, []byte("pub.example"))))), "", "not_tls"},
+		{"bytes after the name list", record(ext(0, vec(2, []byte{0}, vec(2, []byte("pub.example"))), []byte{0})), "", "not_tls"},
+		{"a ClientHello split across records", append([]byte{22, 3, 1}, vec(2, []byte{1}, whole[:len(whole)-3])...), "", "not_tls"},
+		{"bytes after the ClientHello", handshake(1, whole[3:], 0), "", "not_tls"},
+		{"bytes after the record", append(record(sni("pub.example")), 0), "", "not_tls"},
+		{"a ServerHello", handshake(2, whole[3:]), "", "not_tls"},
+		{"an alert", []byte{21, 3, 3, 0, 2, 2, 40}, "", "not_tls"},
+		{"plain HTTP", []byte("GET / HTTP/1.1\r\n\r\n"), "", "not_tls"},
+		{"nothing", nil, "", "not_tls"},
+	} {
+		if name, what := helloSNI(k.rec); name != k.sni || what != k.what {
+			t.Errorf("%s: %q %q, want %q %q", k.name, name, what, k.sni, k.what)
+		}
+	}
+	for i := range len(gh) {
+		if name, what := helloSNI(gh[:i]); what != "not_tls" {
+			t.Fatalf("cut to %d bytes: %q %q", i, name, what)
+		}
+	}
+	// FuzzHelloSNI's oracle reads names too, or its check would hold for nothing
+	if name, ok := tlsServerName(record(sni("pub.example"))); !ok || name != "pub.example" {
+		t.Fatalf("crypto/tls's server read %q %v", name, ok)
+	}
+	// peekRecord takes no more than the first record, and stops at the header of one that cannot be a ClientHello
+	for in, want := range map[string]int{string(gh) + "more": len(gh), "GET / HTTP/1.1\r\n\r\n": 5, "\x16\x03\x01\x40\x01": 5, "\x16\x03": 2} {
+		if got := peekRecord(bufio.NewReaderSize(strings.NewReader(in), maxRecord)); len(got) != want {
+			t.Errorf("peekRecord(%.12q): %d bytes, want %d", in, len(got), want)
+		}
+	}
+}
+
+// FuzzHelloSNI holds helloSNI to crypto/tls's own server: a ClientHello it accepts names the same server for crypto/tls,
+// or crypto/tls refuses it. helloSNI may refuse more: it is the stricter one.
+func FuzzHelloSNI(f *testing.F) {
+	for _, rec := range [][]byte{goHello(f, "pub.example"), goHello(f, ""), record(sni("pub.example")),
+		record(sni("pub.example"), sni("api.openai.com")), record(sni("pub.example"), ext(0xfe0d, []byte{0}))} {
+		f.Add(rec)
+	}
+	f.Fuzz(func(t *testing.T, rec []byte) {
+		name, what := helloSNI(rec)
+		if what != "" {
+			return
+		}
+		if name == "" {
+			t.Fatal("no refusal and no name")
+		}
+		if got, ok := tlsServerName(rec); ok && got != name {
+			t.Fatalf("helloSNI read %q, crypto/tls %q", name, got)
+		}
+	})
+}
+
+// tlsServerName is the server name crypto/tls's server reads in rec, and false if it refuses rec before it asks
+// GetConfigForClient.
+func tlsServerName(rec []byte) (name string, ok bool) {
+	a, b := net.Pipe()
+	go func() { a.Write(rec); a.Close() }()
+	go io.Copy(io.Discard, a) // the server's alert
+	tls.Server(b, &tls.Config{GetConfigForClient: func(hi *tls.ClientHelloInfo) (*tls.Config, error) {
+		name, ok = hi.ServerName, true
+		return nil, errors.New("seen")
+	}}).Handshake()
+	b.Close()
+	return name, ok
 }
 
 func TestProxyKey(t *testing.T) {

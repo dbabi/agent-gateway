@@ -61,7 +61,7 @@ CC_RC=$?
 echo "claude run: $(( ($(date +%s%N) - t1) / 1000000 )) ms, exit $CC_RC" | tee "$OUT/timing.txt"
 # shellcheck disable=SC2016 # expanded in the agent container
 agent sh -c '
-  echo "== allowlisted registry through the proxy (a CONNECT tunnel to the stand-in):"
+  echo "== plain HTTP in a tunnel to the allowlisted stand-in (not TLS, so refused):"
   curl -s -o /dev/null -w "%{http_connect} %{http_code}\n" --proxytunnel -x "$HTTPS_PROXY" http://registry.test:18129/v1/models
   echo "== a host not on the list:"
   curl -s -o /dev/null -w "%{http_connect} %{http_code}\n" --proxytunnel -x "$HTTPS_PROXY" https://example.com/ 
@@ -90,15 +90,14 @@ for f in "$OUT"/*; do
   done
 done
 cat "$OUT/probes.out"
-want=$(printf '%s\n' "== allowlisted registry through the proxy (a CONNECT tunnel to the stand-in):" "200 401" "== a host not on the list:" "403 000" \
+want=$(printf '%s\n' "== plain HTTP in a tunnel to the allowlisted stand-in (not TLS, so refused):" "200 403" "== a host not on the list:" "403 000" \
   "== an LLM vendor through the proxy:" "403 000" "== the proxy with no session key:" "407 000" "== straight out, no proxy (the container has no network):" \
   000 "curl exit 6" "== the session key in a prompt (a canary):" 403 "== a URL image:" 403)
 ok=1
 [ "$(cat "$OUT/probes.out")" = "$want" ] || { echo "probes differ from the expected"; ok=0; }
 if [ $CC_RC -ne 0 ] || ! grep -q "fake upstream reply" "$OUT/claude.out"; then echo "claude failed"; ok=0; fi
-# the proxy probe reaches the stand-in through a tunnel with no key, as an agent's own tool would: only the model
-# requests, which came through the gateway, must carry the injected one
-if jq -e 'select(.path != "/v1/models" and (.auth | startswith("ok:") | not))' "$OUT/upstream.jsonl" >/dev/null; then
+# the proxy refuses the probe's plain HTTP in its tunnel, so the stand-in saw only requests that came through the gateway
+if jq -e 'select(.auth | startswith("ok:") | not)' "$OUT/upstream.jsonl" >/dev/null; then
   echo "a model request lacked the injected key"; ok=0
 fi
 jq -e 'select(.path == "/v1/messages")' "$OUT/upstream.jsonl" >/dev/null || { echo "no model request reached the stand-in"; ok=0; }

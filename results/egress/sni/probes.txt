@@ -1,0 +1,20 @@
+# bash results/egress/sni/probes.sh 55101 55102
+# curl 8.7.1 (x86_64-apple-darwin25.0) libcurl/8.7.1 (SecureTransport) LibreSSL/3.3.6 zlib/1.2.12 nghttp2/1.68.1
+== plain HTTP in a tunnel to the allowlisted stand-in (the quickstart's probe):
+200 403
+== TLS that names registry.test (passes; the stand-in then answers in plain HTTP, so TLS fails):
+curl: (35) LibreSSL/3.3.6: error:1404B42E:SSL routines:ST_CONNECT:tlsv1 alert protocol version
+200 000
+== TLS that names api.openai.com, in a tunnel to registry.test (refused):
+curl: (35) LibreSSL/3.3.6: error:1404B42E:SSL routines:ST_CONNECT:tlsv1 alert protocol version
+200 000
+== the audit log:
+{"listeners":1,"proxy_listeners":1,"ts":"2026-11-30T15:40:30.985Z","type":"start","version":"dev"}
+{"addr":"127.0.0.1:55101","decision":"allow","entry":"registry.test:55101","session":"agent-1","ts":"2026-11-30T15:40:31.986Z","type":"connect"}
+{"code":"sni_mismatch","decision":"deny","entry":"registry.test:55101","session":"agent-1","ts":"2026-11-30T15:40:31.986Z","type":"connect","what":"not_tls"}
+{"addr":"127.0.0.1:55101","decision":"allow","entry":"registry.test:55101","session":"agent-1","ts":"2026-11-30T15:40:32.008Z","type":"connect"}
+{"down":103,"entry":"registry.test:55101","ms":1,"session":"agent-1","ts":"2026-11-30T15:40:32.009Z","type":"connect_end","up":330}
+{"addr":"127.0.0.1:55101","decision":"allow","entry":"registry.test:55101","session":"agent-1","ts":"2026-11-30T15:40:32.041Z","type":"connect"}
+{"code":"sni_mismatch","decision":"deny","entry":"registry.test:55101","session":"agent-1","ts":"2026-11-30T15:40:32.042Z","type":"connect"}
+{"ts":"2026-11-30T15:40:32.043Z","type":"stop"}
+== the requests the stand-in served:

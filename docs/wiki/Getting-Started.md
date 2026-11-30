@@ -460,11 +460,11 @@ pip install <package>
 | pip | `pypi.org:443` for the index, and `files.pythonhosted.org:443` for the files |
 
 - An install script that downloads from another host gets 403 for that host until you add it to `proxy.allow`.
-- The proxy accepts only `CONNECT`. A plain-HTTP request through it gets 405 `plain_http`, so `http://` registries do not work through it.
+- The proxy accepts only `CONNECT`. A plain-HTTP request through it gets 405 `plain_http`, so `http://` registries do not work through it. Plain HTTP inside a tunnel gets 403 `sni_mismatch`.
 - The proxy never opens the TLS. It cannot see or check what a package holds.
 - The proxy resolves each name itself, and refuses the name if any answer is not a public address. It refuses IP literals and the vendors' API hosts.
 - The IPv6 check refuses only the ranges it lists, so some IPv6 forms of a private address count as public, and the proxy dials them. Examples are `::127.0.0.1`, `::169.254.169.254`, `::ffff:0:127.0.0.1`, and a private IPv4 address under a NAT64 prefix other than `64:ff9b::/96` ([#50](https://github.com/dbabi/agent-gateway/issues/50)).
-- The proxy does not check the TLS server name yet. An allowlisted host on a shared CDN opens every name on that CDN ([#36](https://github.com/dbabi/agent-gateway/issues/36)).
+- The proxy checks the TLS server name (SNI) that the tool sends first in the tunnel. A tool that sends none, or another name, gets 403 `sni_mismatch` inside the tunnel.
 - The idle timer runs per direction. A tunnel closes when one direction moves no byte for `caps.proxy_idle_s`, 300 seconds by default, even while the other direction is busy. So a long download can be cut ([#47](https://github.com/dbabi/agent-gateway/issues/47)). A higher `proxy_idle_s` makes this less likely ([Configuration](Configuration.md#caps)).
 
 The measured probes used curl, through the proxy to the stand-in upstream in place of a registry ([Testing](Testing.md#probes)). npm and pip have not run through the proxy against the real registries yet. They take the session key from `HTTPS_PROXY` in the same way ([DECISIONS.md](../../DECISIONS.md), decision 8).
@@ -579,8 +579,9 @@ Connection: close
 | `non_public` | 403 | The name has an answer that is not a public address. |
 | `plain_http` | 405 | A request that is not `CONNECT`. |
 | `session_conns` | 429 | The session already has 32 tunnels open, the default `caps.session_conns`. |
+| `sni_mismatch` | 403 | The tunnel's first record is not a TLS ClientHello whose server name is the CONNECT host. |
 
-Most tools show only the status. curl prints `CONNECT tunnel failed, response 403`, and npm prints `npm error code E403`. The proxy writes each refusal to the audit log, as a `connect` record with `"decision":"deny"`.
+Most tools show only the status. curl prints `CONNECT tunnel failed, response 403`, and npm prints `npm error code E403`. An `sni_mismatch` comes inside the tunnel, after its 200, so a TLS tool shows only a failed handshake: curl exits 35 with a TLS error. The proxy writes each refusal to the audit log, as a `connect` record with `"decision":"deny"`.
 
 ## If a step fails
 

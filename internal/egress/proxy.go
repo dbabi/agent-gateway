@@ -20,9 +20,10 @@ import (
 	"github.com/dbabi/agent-gateway/internal/session"
 )
 
-// Proxy is the CONNECT proxy for package registries. It holds no secrets and reads no tunnel byte: a CONNECT to an
-// allowlisted host:port is resolved and checked in-process, dialed only at the checked answers, audited before any byte
-// flows, then relayed as bytes (no TLS interception). Anything else gets a refusal with an Agent-Gateway-Denial header.
+// Proxy is the CONNECT proxy for package registries. It holds no secrets: a CONNECT to an allowlisted host:port is
+// resolved and checked in-process, dialed only at the checked answers, and audited before any byte flows. The tunnel's
+// first record must be a TLS ClientHello whose SNI is that host, so a CDN that routes by SNI serves that host only;
+// then it is relayed as bytes (no TLS interception). Anything else gets a refusal with an Agent-Gateway-Denial header.
 type Proxy struct {
 	Allow    []Entry
 	Dialer   *Dialer
@@ -45,6 +46,7 @@ const (
 	maxHead        = 16 << 10
 	headTimeout    = 30 * time.Second
 	connectTimeout = 30 * time.Second
+	helloTimeout   = 10 * time.Second // for a tunnel's first record, or Idle if that is shorter
 )
 
 // Serve accepts on ln until it is closed.
@@ -79,7 +81,7 @@ func (p *Proxy) Serve(ln net.Listener) error {
 func (p *Proxy) ServeConn(c net.Conn) {
 	defer c.Close()
 	lr := &io.LimitedReader{R: c, N: maxHead}
-	br := bufio.NewReader(lr)
+	br := bufio.NewReaderSize(lr, maxRecord) // room to peek a tunnel's first record
 	c.SetReadDeadline(time.Now().Add(headTimeout))
 	req, err := http.ReadRequest(br)
 	if err != nil {
@@ -147,6 +149,18 @@ func (p *Proxy) ServeConn(c net.Conn) {
 		return
 	}
 	lr.N = 1<<63 - 1 // the head limit is lifted: from here on these are tunnel bytes
+	wait := helloTimeout
+	if p.Idle > 0 {
+		wait = min(wait, p.Idle) // no byte has moved yet: the tunnel is idle
+	}
+	c.SetReadDeadline(time.Now().Add(wait))
+	sni, what := helloSNI(peekRecord(br)) // peeked, not read: the tunnel forwards the record as it came
+	c.SetReadDeadline(time.Time{})
+	// ASCII case folding only: at equal lengths, no Unicode fold (K, ſ) can match the ASCII host
+	if what != "" || len(sni) != len(e.Host) || !strings.EqualFold(sni, e.Host) {
+		p.refuse(c, s, e.String(), 403, "sni_mismatch", what) // in the tunnel: an HTTP client can read it, TLS fails
+		return
+	}
 	sent, got := tunnel(c, br, up, p.Idle)
 	p.Audit.Write(map[string]any{"type": "connect_end", "session": name(s), "entry": e.String(), "up": sent, "down": got,
 		"ms": time.Since(start).Milliseconds()})
