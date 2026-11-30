@@ -1,0 +1,542 @@
+package gateway
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/dbabi/agent-gateway/internal/audit"
+	"github.com/dbabi/agent-gateway/internal/canary"
+	"github.com/dbabi/agent-gateway/internal/schema"
+	"github.com/dbabi/agent-gateway/internal/session"
+)
+
+const (
+	realAnthropic = "sk-ant-api03-REALfakeANTHROPICkey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-0123AA"
+	realOpenAI    = "sk-proj-REALfakeOPENAIkey0123456789abcdefghijklmnopqrstuvwxyz"
+)
+
+// seen is what the stand-in upstream got.
+type seen struct {
+	mu   sync.Mutex
+	reqs []*http.Request
+	body [][]byte
+}
+
+func (s *seen) last() (*http.Request, []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.reqs) == 0 {
+		return nil, nil
+	}
+	return s.reqs[len(s.reqs)-1], s.body[len(s.body)-1]
+}
+
+func (s *seen) n() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.reqs) }
+
+type lockedBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+func (l *lockedBuf) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
+
+type env struct {
+	gw     *httptest.Server
+	up     *seen
+	log    *lockedBuf
+	key    string // session s1's placeholder key
+	decoy  string
+	server *Server
+}
+
+// newEnv is a gateway in front of a stand-in vendor that checks the injected key and answers by a MODE: marker in
+// the request body.
+func newEnv(t *testing.T, mod func(*Server)) *env {
+	t.Helper()
+	e := &env{up: &seen{}, log: &lockedBuf{}, key: canary.Mint(), decoy: "ghp_" + strings.Repeat("Dc0y", 9)}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		e.up.mu.Lock()
+		e.up.reqs, e.up.body = append(e.up.reqs, r), append(e.up.body, b)
+		e.up.mu.Unlock()
+		want := "Bearer " + realOpenAI
+		got := r.Header.Get("Authorization")
+		if !strings.HasPrefix(r.URL.Path, "/openai") {
+			want, got = realAnthropic, r.Header.Get("X-Api-Key")
+		}
+		if got != want {
+			w.WriteHeader(401)
+			io.WriteString(w, `{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}`)
+			return
+		}
+		mode := ""
+		if i := bytes.Index(b, []byte("MODE:")); i >= 0 {
+			mode = strings.Fields(string(b[i+5:]))[0]
+			mode = strings.Trim(mode, `"}],`)
+		}
+		upstreamReply(w, mode, e)
+	}))
+	t.Cleanup(up.Close)
+	base, _ := url.Parse(up.URL)
+	st, err := session.NewStore([]session.Session{{Name: "s1", Key: e.key, Canaries: []string{e.decoy}}}, 4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	al := audit.New(e.log)
+	al.Forbid(realAnthropic, realOpenAI, e.key, e.decoy)
+	oa := *base
+	oa.Path = "/openai"
+	e.server = &Server{Policy: &schema.Policy{}, Sessions: st, Audit: al, Caps: DefaultCaps, Transport: http.DefaultTransport,
+		Upstreams: map[string]Upstream{"anthropic": {Base: base, Key: realAnthropic}, "openai": {Base: &oa, Key: realOpenAI}}}
+	if mod != nil {
+		mod(e.server)
+	}
+	e.gw = httptest.NewServer(e.server.Handler())
+	t.Cleanup(e.gw.Close)
+	t.Cleanup(func() {
+		for _, s := range []string{realAnthropic, realOpenAI, e.key, e.decoy} {
+			if strings.Contains(e.log.String(), s) {
+				t.Errorf("the audit log holds a secret value")
+			}
+		}
+	})
+	return e
+}
+
+func upstreamReply(w http.ResponseWriter, mode string, e *env) {
+	sse := func(events ...string) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(200)
+		for _, ev := range events {
+			io.WriteString(w, ev)
+			w.(http.Flusher).Flush()
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	text := func(s string) string {
+		b, _ := json.Marshal(s)
+		return "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":" + string(b) + "}}\n\n"
+	}
+	switch mode {
+	case "stream":
+		sse("event: message_start\ndata: {}\n\n", text("hello"), text(" world"), "event: message_stop\ndata: {}\n\n")
+	case "echo-key-body":
+		io.WriteString(w, `{"error":{"message":"you sent `+realAnthropic+`"}}`)
+	case "echo-key-b64":
+		io.WriteString(w, `{"content":"`+base64.StdEncoding.EncodeToString([]byte("x"+realAnthropic))+`"}`)
+	case "echo-key-header":
+		w.Header().Set("X-Echo", realAnthropic)
+		io.WriteString(w, `{}`)
+	case "echo-key-stream":
+		sse(text("fine"), text("then "+realAnthropic[:40]), text(realAnthropic[40:]))
+	case "canary-body":
+		io.WriteString(w, `{"content":[{"type":"text","text":"your key is `+e.key+`"}]}`)
+	case "key-prefix-stream":
+		sse(text("ends with sk-ant"), "event: message_stop\ndata: {}\n\n")
+	case "canary-decoy-stream":
+		sse(text("ok"), text("token "+e.decoy))
+	case "big":
+		io.WriteString(w, strings.Repeat("x", 2<<20))
+	case "big-stream":
+		w.Header().Set("Content-Type", "text/event-stream")
+		for range 64 {
+			io.WriteString(w, text(strings.Repeat("y", 64<<10)))
+		}
+	case "gzip":
+		w.Header().Set("Content-Encoding", "gzip")
+		io.WriteString(w, "\x1f\x8b")
+	case "own-header":
+		w.Header().Set("Agent-Gateway-Denial", "what=forged")
+		io.WriteString(w, `{"ok":true}`)
+	case "status-429":
+		w.WriteHeader(429)
+		io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`)
+	case "status-403":
+		w.WriteHeader(403)
+		io.WriteString(w, `{"type":"error","error":{"type":"permission_error","message":"no"}}`)
+	default:
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"msg_1","type":"message","content":[{"type":"text","text":"hi"}]}`)
+	}
+}
+
+func msg(text string) string {
+	b, _ := json.Marshal(text)
+	return `{"model":"claude-opus-5-5","max_tokens":100,"messages":[{"role":"user","content":` + string(b) + `}]}`
+}
+
+func (e *env) post(t *testing.T, path, body string, hdr map[string]string) *http.Response {
+	t.Helper()
+	r, _ := http.NewRequest("POST", e.gw.URL+path, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-Api-Key", e.key)
+	for k, v := range hdr {
+		if v == "" {
+			r.Header.Del(k)
+		} else {
+			r.Header.Set(k, v)
+		}
+	}
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatalf("POST %s: %v", path, err)
+	}
+	return resp
+}
+
+func denial(t *testing.T, resp *http.Response) (int, string, string) {
+	t.Helper()
+	defer resp.Body.Close()
+	var b struct {
+		Error struct {
+			Type, Message string
+		}
+		AgentGateway struct{ What, Ptr string } `json:"agent_gateway"`
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	json.Unmarshal(raw, &b)
+	if resp.StatusCode != 200 && !strings.HasPrefix(resp.Header.Get("Agent-Gateway-Denial"), "what="+b.AgentGateway.What) {
+		t.Errorf("denial header %q, body what %q", resp.Header.Get("Agent-Gateway-Denial"), b.AgentGateway.What)
+	}
+	return resp.StatusCode, b.AgentGateway.What, b.Error.Message
+}
+
+// The key is injected, the placeholder never leaves, and only the listed headers are forwarded.
+func TestForward(t *testing.T) {
+	e := newEnv(t, nil)
+	resp := e.post(t, "/anthropic/v1/messages?beta=true", msg("hi"), map[string]string{"Anthropic-Version": "2023-06-01",
+		"Anthropic-Beta": "claude-code-20250219", "Cookie": "a=b", "X-Custom": "x", "Authorization": "Bearer " + e.key})
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(b), `"text":"hi"`) {
+		t.Fatalf("%d %s", resp.StatusCode, b)
+	}
+	r, body := e.up.last()
+	if r.URL.Path != "/v1/messages" || r.URL.RawQuery != "beta=true" || string(body) != msg("hi") {
+		t.Fatalf("upstream got %s?%s %s", r.URL.Path, r.URL.RawQuery, body)
+	}
+	if r.Header.Get("Cookie") != "" || r.Header.Get("X-Custom") != "" || r.Header.Get("Authorization") != "" ||
+		r.Header.Get("Anthropic-Version") != "2023-06-01" || r.Header.Get("Accept-Encoding") != "identity" {
+		t.Fatalf("upstream headers %v", r.Header)
+	}
+	for _, vs := range r.Header {
+		for _, v := range vs {
+			if strings.Contains(v, e.key) {
+				t.Fatal("the placeholder key went upstream")
+			}
+		}
+	}
+	// OpenAI: Bearer in, Bearer out with the real key, store forced false
+	resp = e.post(t, "/openai/v1/responses", `{"model":"gpt-5.5","input":"hi","store":true}`, map[string]string{"X-Api-Key": "",
+		"Authorization": "Bearer " + e.key, "Openai-Beta": "responses=experimental"})
+	resp.Body.Close()
+	r, body = e.up.last()
+	if resp.StatusCode != 200 || r.URL.Path != "/openai/v1/responses" || !strings.Contains(string(body), `"store":false`) {
+		t.Fatalf("openai: %d %s %s", resp.StatusCode, r.URL.Path, body)
+	}
+	// GET /v1/models
+	g, _ := http.NewRequest("GET", e.gw.URL+"/openai/v1/models", nil)
+	g.Header.Set("Authorization", "Bearer "+e.key)
+	if resp, _ := http.DefaultClient.Do(g); resp.StatusCode != 200 {
+		t.Fatalf("models: %d", resp.StatusCode)
+	}
+	// the warm-up probe is answered here
+	h, _ := http.NewRequest("HEAD", e.gw.URL+schema.Hello, nil)
+	n := e.up.n()
+	if resp, _ := http.DefaultClient.Do(h); resp.StatusCode != 200 || e.up.n() != n {
+		t.Fatalf("hello: %d, upstream calls %d -> %d", resp.StatusCode, n, e.up.n())
+	}
+	// a gzip request body is checked and forwarded decoded
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	zw.Write([]byte(msg("zipped")))
+	zw.Close()
+	resp = e.post(t, "/anthropic/v1/messages", gz.String(), map[string]string{"Content-Encoding": "gzip"})
+	resp.Body.Close()
+	if _, body := e.up.last(); resp.StatusCode != 200 || string(body) != msg("zipped") {
+		t.Fatalf("gzip: %d %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(e.log.String(), `"decision":"allow"`) || !strings.Contains(e.log.String(), `"outcome":"ok"`) {
+		t.Fatalf("audit: %s", e.log)
+	}
+}
+
+func TestStream(t *testing.T) {
+	e := newEnv(t, nil)
+	resp := e.post(t, "/anthropic/v1/messages", strings.Replace(msg("MODE:stream"), `"max_tokens"`, `"stream":true,"max_tokens"`, 1), nil)
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || !strings.Contains(string(b), `"text":" world"`) || strings.Count(string(b), "event:") != 4 {
+		t.Fatalf("%d %q", resp.StatusCode, b)
+	}
+}
+
+func TestRefusals(t *testing.T) {
+	e := newEnv(t, nil)
+	for _, c := range []struct {
+		name, path, body string
+		hdr              map[string]string
+		status           int
+		what, inMsg      string
+	}{
+		{"no key", "/anthropic/v1/messages", msg("hi"), map[string]string{"X-Api-Key": ""}, 401, "session", ""},
+		{"a wrong key", "/anthropic/v1/messages", msg("hi"), map[string]string{"X-Api-Key": canary.Mint()}, 401, "session", ""},
+		{"the real key", "/anthropic/v1/messages", msg("hi"), map[string]string{"X-Api-Key": realAnthropic}, 401, "session", ""},
+		{"an unknown path", "/anthropic/v1/files", `{}`, nil, 404, "endpoint", ""},
+		{"no prefix", "/v1/messages", msg("hi"), nil, 404, "endpoint", ""},
+		{"a query", "/anthropic/v1/messages?x=1", msg("hi"), nil, 404, "endpoint", ""},
+		{"beta query on openai", "/openai/v1/responses?beta=true", `{"model":"gpt-5.5","input":"x"}`, nil, 404, "endpoint", ""},
+		{"URL image", "/anthropic/v1/messages", `{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://x/a.png"}}]}]}`,
+			nil, 403, "url_field", "/messages/0/content/0/source/url"},
+		{"URL PDF", "/anthropic/v1/messages", `{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"url","url":"https://x/a.pdf"}}]}]}`,
+			nil, 403, "url_field", ""},
+		{"mcp_servers", "/anthropic/v1/messages", `{"model":"claude-opus-5-5","max_tokens":1,"messages":[],"mcp_servers":[{"type":"url","url":"https://m","name":"m"}]}`,
+			nil, 403, "field", "/mcp_servers"},
+		{"a server tool", "/anthropic/v1/messages", `{"model":"claude-opus-5-5","max_tokens":1,"messages":[],"tools":[{"type":"web_search_20260209","name":"web_search"}]}`,
+			nil, 403, "server_tool", ""},
+		{"an empty Bearer", "/openai/v1/responses", `{"model":"gpt-5.5","input":"x"}`,
+			map[string]string{"X-Api-Key": "", "Authorization": "Bearer "}, 401, "session", ""},
+		{"an unknown field", "/anthropic/v1/messages", `{"model":"claude-opus-5-5","max_tokens":1,"messages":[],"speed":"fast"}`, nil, 400, "field",
+			"speed: Extra inputs are not permitted"},
+		{"a beta", "/anthropic/v1/messages", msg("hi"), map[string]string{"Anthropic-Beta": "files-api-2025-04-14"}, 400, "beta_header",
+			"capability_rejected: beta_header:files-api-2025-04-14"},
+		{"a model", "/anthropic/v1/messages", `{"model":"claude-2","max_tokens":1,"messages":[]}`, nil, 403, "model", ""},
+		{"max_tokens", "/anthropic/v1/messages", `{"model":"claude-haiku-4-5","max_tokens":64001,"messages":[]}`, nil, 403, "max_tokens", "at most 64000"},
+		{"not JSON", "/anthropic/v1/messages", `{"model":`, nil, 400, "field", ""},
+		{"too deep", "/anthropic/v1/messages", strings.Repeat(`{"a":`, 70) + "1" + strings.Repeat("}", 70), nil, 400, "field", "deeper than 64"},
+		{"a bad encoding", "/anthropic/v1/messages", msg("hi"), map[string]string{"Content-Encoding": "br"}, 400, "field", "Content-Encoding"},
+		{"a broken gzip", "/anthropic/v1/messages", "not gzip", map[string]string{"Content-Encoding": "gzip"}, 400, "field", "Content-Encoding"},
+	} {
+		n := e.up.n()
+		status, what, m := denial(t, e.post(t, c.path, c.body, c.hdr))
+		if status != c.status || what != c.what || !strings.Contains(m, c.inMsg) {
+			t.Errorf("%s: %d %s %q, want %d %s %q", c.name, status, what, m, c.status, c.what, c.inMsg)
+		}
+		if e.up.n() != n {
+			t.Errorf("%s: reached the upstream", c.name)
+		}
+	}
+	// OpenAI's denials use OpenAI's envelope
+	resp := e.post(t, "/openai/v1/responses", `{"model":"gpt-5.5","input":"x","tools":[{"type":"web_search"}]}`,
+		map[string]string{"X-Api-Key": "", "Authorization": "Bearer " + e.key})
+	var oa struct {
+		Error struct{ Type, Code, Param string }
+	}
+	json.NewDecoder(resp.Body).Decode(&oa)
+	if resp.StatusCode != 403 || oa.Error.Code != "server_tool" || oa.Error.Type != "permission_error" || oa.Error.Param != "/tools/0/type" {
+		t.Errorf("openai envelope: %d %+v", resp.StatusCode, oa)
+	}
+	if resp.Header.Get("X-Should-Retry") != "false" {
+		t.Error("a denial lets the SDK retry")
+	}
+}
+
+// What the policy opens passes; the default refuses it (TestRefusals).
+func TestPolicyOpen(t *testing.T) {
+	e := newEnv(t, func(s *Server) {
+		s.Policy = &schema.Policy{URLImages: true, ServerTools: []string{"web_search"}}
+	})
+	for _, b := range []string{
+		`{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://x/a.png"}}]}]}`,
+		`{"model":"claude-opus-5-5","max_tokens":1,"messages":[],"tools":[{"type":"web_search_20260209","name":"web_search"}]}`,
+	} {
+		if resp := e.post(t, "/anthropic/v1/messages", b, nil); resp.StatusCode != 200 {
+			t.Errorf("%d for %s", resp.StatusCode, b)
+		}
+	}
+	if !strings.Contains(e.log.String(), `"server_tools":["web_search"]`) {
+		t.Errorf("the server tool is not in the audit record: %s", e.log)
+	}
+	if status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages",
+		`{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"url","url":"https://x/a.pdf"}}]}]}`, nil)); status != 403 || what != "url_field" {
+		t.Errorf("a URL PDF with only images open: %d %s", status, what)
+	}
+}
+
+func TestCaps(t *testing.T) {
+	e := newEnv(t, func(s *Server) {
+		s.Caps.MaxBody = 4 << 10
+		s.Caps.MaxReply = 1 << 20
+		s.Caps.BodyTimeout = 300 * time.Millisecond
+	})
+	if status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg(strings.Repeat("a", 5<<10)), nil)); status != 413 || what != "body_bytes" {
+		t.Errorf("a big body: %d %s", status, what)
+	}
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	zw.Write([]byte(msg(strings.Repeat("a", 64<<10))))
+	zw.Close()
+	if gz.Len() > 4<<10 {
+		t.Fatal("the bomb is not small")
+	}
+	if status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", gz.String(), map[string]string{"Content-Encoding": "gzip"})); status != 413 || what != "decoded_bytes" {
+		t.Errorf("a gzip bomb: %d %s", status, what)
+	}
+	// a body that trickles in past BodyTimeout
+	pr, pw := io.Pipe()
+	go func() { pw.Write([]byte(`{"model":`)); time.Sleep(time.Second); pw.Close() }()
+	r, _ := http.NewRequest("POST", e.gw.URL+"/anthropic/v1/messages", pr)
+	r.Header.Set("X-Api-Key", e.key)
+	if resp, err := http.DefaultClient.Do(r); err == nil {
+		if status, what, _ := denial(t, resp); status != 408 || what != "read_timeout" {
+			t.Errorf("a slow body: %d %s", status, what)
+		}
+	}
+	// replies past MaxReply: buffered is refused, streamed is cut
+	if status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("MODE:big"), nil)); status != 502 || what != "reply_bytes" {
+		t.Errorf("a big reply: %d %s", status, what)
+	}
+	resp := e.post(t, "/anthropic/v1/messages", msg("MODE:big-stream"), nil)
+	if b, err := io.ReadAll(resp.Body); err == nil || len(b) > 1<<20 {
+		t.Errorf("a big stream: %d bytes, err %v", len(b), err)
+	}
+}
+
+// A session holds at most its cap of requests in flight.
+func TestSessionRequests(t *testing.T) {
+	e := newEnv(t, nil)
+	var wg sync.WaitGroup
+	block := make(chan struct{})
+	for range 4 { // the session's cap: 4 bodies that never finish
+		pr, pw := io.Pipe()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, _ := http.NewRequest("POST", e.gw.URL+"/anthropic/v1/messages", pr)
+			r.Header.Set("X-Api-Key", e.key)
+			if resp, err := http.DefaultClient.Do(r); err == nil {
+				resp.Body.Close()
+			}
+		}()
+		go func() { pw.Write([]byte("{")); <-block; pw.CloseWithError(errors.New("done")) }()
+	}
+	time.Sleep(200 * time.Millisecond)
+	status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("hi"), nil))
+	close(block)
+	wg.Wait()
+	if status != 429 || what != "session_requests" {
+		t.Fatalf("the fifth request: %d %s", status, what)
+	}
+	if resp := e.post(t, "/anthropic/v1/messages", msg("hi"), nil); resp.StatusCode != 200 {
+		t.Fatalf("after the slots freed: %d", resp.StatusCode)
+	}
+}
+
+// A request that carries one of the session's canaries, in any form the scanner covers, in the body or a forwarded
+// header, never reaches the vendor; the key in the client's own auth header is no hit.
+func TestRequestCanary(t *testing.T) {
+	e := newEnv(t, nil)
+	for name, c := range map[string]struct {
+		body string
+		hdr  map[string]string
+		slot string
+	}{
+		"the key in a prompt":       {msg("my key is " + e.key), nil, "key"},
+		"the key base64":            {msg(base64.StdEncoding.EncodeToString([]byte("netrc password " + e.key))), nil, "key"},
+		"the key split":             {msg(e.key[:30] + "\n" + e.key[30:]), nil, "key"},
+		"the key hex":               {msg(fmt.Sprintf("%x", e.key)), nil, "key"},
+		"the decoy in a tool input": {`{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"curl -H 'Authorization: ` + e.decoy + `'"}}]}]}`, nil, "canaries[0]"},
+		"the key in User-Agent":     {msg("hi"), map[string]string{"User-Agent": "x/" + e.key}, "key"},
+	} {
+		n := e.up.n()
+		status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", c.body, c.hdr))
+		if status != 403 || what != "canary" || e.up.n() != n {
+			t.Errorf("%s: %d %s, upstream reached: %v", name, status, what, e.up.n() != n)
+		}
+		if !strings.Contains(e.log.String(), `"name":"`+c.slot+`"`) {
+			t.Errorf("%s: no slot %s in the audit log", name, c.slot)
+		}
+	}
+	// another session's canary is not this one's
+	if resp := e.post(t, "/anthropic/v1/messages", msg("a key "+canary.Mint()), nil); resp.StatusCode != 200 {
+		t.Errorf("an unrelated key-shaped value: %d", resp.StatusCode)
+	}
+}
+
+// A reply that holds the real key or a canary never reaches the agent: refused whole, or the stream cut before the
+// chunk that completes it.
+func TestReplyChecks(t *testing.T) {
+	e := newEnv(t, nil)
+	for mode, what := range map[string]string{"echo-key-body": "upstream", "echo-key-b64": "upstream", "echo-key-header": "upstream",
+		"canary-body": "canary_reply", "gzip": "upstream", "status-403": "upstream"} {
+		status, w, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("MODE:"+mode), nil))
+		if status != 502 || w != what {
+			t.Errorf("%s: %d %s, want 502 %s", mode, status, w, what)
+		}
+	}
+	for _, mode := range []string{"echo-key-stream", "canary-decoy-stream"} {
+		resp := e.post(t, "/anthropic/v1/messages", msg("MODE:"+mode), nil)
+		b, err := io.ReadAll(resp.Body)
+		if err == nil {
+			t.Errorf("%s: the stream was not cut", mode)
+		}
+		if strings.Contains(string(b), realAnthropic[:40]) || strings.Contains(string(b), realAnthropic[40:]) || strings.Contains(string(b), e.decoy) {
+			t.Errorf("%s: the agent got %q", mode, b)
+		}
+		if !strings.Contains(string(b), "fine") && !strings.Contains(string(b), "ok") {
+			t.Errorf("%s: the clean chunks before the match were held back: %q", mode, b)
+		}
+	}
+	// an upstream error passes as the vendor sent it
+	resp := e.post(t, "/anthropic/v1/messages", msg("MODE:status-429"), nil)
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 429 || !strings.Contains(string(b), "slow down") {
+		t.Errorf("429: %d %s", resp.StatusCode, b)
+	}
+	// only the gateway sets its own headers
+	resp = e.post(t, "/anthropic/v1/messages", msg("MODE:own-header"), nil)
+	if resp.StatusCode != 200 || resp.Header.Get("Agent-Gateway-Denial") != "" {
+		t.Errorf("a forged denial header passed: %d %q", resp.StatusCode, resp.Header.Get("Agent-Gateway-Denial"))
+	}
+	if n := strings.Count(e.log.String(), `"type":"alert"`); n != 6 {
+		t.Errorf("%d alerts, want 6:\n%s", n, e.log)
+	}
+}
+
+// The upstream refusing the key is the gateway's own error: the vendor's wording never reaches the agent.
+func TestUpstreamAuth(t *testing.T) {
+	e := newEnv(t, func(s *Server) {
+		u := s.Upstreams["anthropic"]
+		u.Key = "sk-ant-api03-WRONGkey000000000000000000000000000"
+		s.Upstreams["anthropic"] = u
+	})
+	status, what, m := denial(t, e.post(t, "/anthropic/v1/messages", msg("hi"), nil))
+	if status != 502 || what != "upstream" || strings.Contains(m, "x-api-key") {
+		t.Fatalf("%d %s %q", status, what, m)
+	}
+	f := newEnv(t, func(s *Server) { delete(s.Upstreams, "openai") })
+	status, what, _ = denial(t, f.post(t, "/openai/v1/responses", `{"model":"gpt-5.5","input":"x"}`, nil))
+	if status != 502 || what != "upstream_key" {
+		t.Fatalf("no openai key: %d %s", status, what)
+	}
+}
+
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+// No audit record, no upstream request.
+func TestAuditDown(t *testing.T) {
+	e := newEnv(t, nil)
+	e.server.Audit = audit.New(failWriter{})
+	status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("hi"), nil))
+	if status != 503 || what != "audit_unavailable" || e.up.n() != 0 {
+		t.Fatalf("%d %s, upstream calls %d", status, what, e.up.n())
+	}
+}
