@@ -5,9 +5,10 @@ docker build) runs on every push, and the `main` ruleset requires `test` and `li
 the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are the medium-priority #41 to #50, #51 (caps past
 their most are refused), #52 (a second `serve` no longer takes a running gateway's socket), #53 (shutdown keeps its
 10 s budget with every connection slot held), #55, #56 and #57 (`scripts/e2e-cli.sh -record` records only a passing
-run), and the low-priority #58 (the body slots bound the canary scans) and #59 (each vendor gets only its own beta
-header), each with a regression test that failed before its fix, and so are #40 and #54. The other 12 findings are
-open in [milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Work is tracked in issues and on the project
+run), and the low-priority #58 (the body slots bound the canary scans), #59 (each vendor gets only its own beta
+header) and #60 (a body that can't be read gets 400 and a record), each with a regression test that failed before its
+fix, and so are #40 and #54. The other 11 findings are open in
+[milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Work is tracked in issues and on the project
 board; the wiki is synced from `docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)

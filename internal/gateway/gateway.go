@@ -193,8 +193,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errEncoding):
 		s.deny(w, q, http.StatusBadRequest, "field", "/", "Content-Encoding: only identity and gzip are accepted", "")
 		return
-	case err != nil:
-		return // the client went away
+	case err != nil: // a body cut short, or a bad chunk; if the client left, the refusal's write fails, and its record stays
+		s.deny(w, q, http.StatusBadRequest, "field", "/", "the request body could not be read", "")
+		return
 	}
 	// the canaries first: a refusal of the betas or the schema would quote a canary used as a beta or a key name
 	if slot != "" {
@@ -223,6 +224,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := s.send(r, ep, c, up)
+	if err != nil && r.Context().Err() != nil { // the agent's leaving canceled the upstream request
+		s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "outcome": "client_gone",
+			"bytes": 0, "ms": time.Since(q.start).Milliseconds()})
+		return
+	}
 	if err != nil {
 		what := "unreachable"
 		var ne net.Error
@@ -230,9 +236,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			what = "timeout"
 		}
 		log.Printf("%s: %s %s: %v", q.id, ep.Vendor, ep.Path, err)
-		if r.Context().Err() == nil {
-			s.deny(w, q, http.StatusBadGateway, "upstream", "", "", what)
-		}
+		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", what)
 		return
 	}
 	defer resp.Body.Close()

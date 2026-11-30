@@ -287,3 +287,12 @@ Each decision, and why. Newest last.
     checked; the other is dropped, not refused, since it means nothing to the vendor the request goes to. The client's
     `Content-Type` stayed as sent too, though the body is checked only as UTF-8 JSON: a POST now goes with
     `Content-Type: application/json`, and a GET with none (results/gateway/cross-vendor-beta/).
+43. **A body that can't be read is refused and recorded, and an agent that leaves before the vendor answers ends as
+    `client_gone`** (#60). `serve` took any body read error that was not a cap or an encoding for the client gone,
+    and wrote nothing, so `net/http` answered `200 OK` with an empty body: a still-connected client that sent a bad
+    chunk got that, and the request, its session known, left no audit record. Now any such error gets 400 `field` at
+    `/`, `the request body could not be read`, and its deny record. A client that has left gets the refusal nowhere,
+    and the record stays. The error itself is not logged: a chunked body's trailer error can quote the client's bytes.
+    And a vendor request that failed because the agent left (its context canceled) wrote neither a refusal nor an
+    end, so the `allow` record stood alone. It now gets an `llm_end` record, `client_gone`, with no `status` and no
+    log line, as a stream the agent leaves does (36) (results/gateway/bad-chunk/).

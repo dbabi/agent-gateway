@@ -556,6 +556,50 @@ func TestCaps(t *testing.T) {
 	}
 }
 
+// A body that can't be read gets 400 field at / and a deny record of its session, not an empty 200 with no record
+// (#60): one with a bad chunk size line, and one the client ends short with its half of the connection closed.
+func TestBadChunkDenied(t *testing.T) {
+	e := newEnv(t, nil)
+	head := "POST /anthropic/v1/messages HTTP/1.1\r\nHost: gw\r\nX-Api-Key: " + e.key + "\r\nContent-Type: application/json\r\n"
+	for name, raw := range map[string]string{
+		"a bad chunk size line":   head + "Transfer-Encoding: chunked\r\n\r\nzz\r\n",
+		"a body the client ended": head + "Content-Length: 100\r\n\r\n" + msg("hi")[:10],
+	} {
+		conn, err := net.Dial("tcp", e.gw.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		io.WriteString(conn, raw)
+		conn.(*net.TCPConn).CloseWrite()
+		resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: "POST"})
+		if err != nil {
+			t.Fatalf("%s: no reply: %v", name, err)
+		}
+		status, what, m := denial(t, resp)
+		conn.Close()
+		t.Logf("%s: %d %s %q", name, status, what, m)
+		if status != 400 || what != "field" || !strings.Contains(m, "could not be read") {
+			t.Errorf("%s: %d %s %q, want 400 field, the body could not be read", name, status, what, m)
+		}
+	}
+	type record struct {
+		Decision, What, Ptr, Session string
+		Status                       int
+	}
+	denies := 0
+	for _, ln := range strings.Split(strings.TrimSpace(e.log.String()), "\n") {
+		var r record
+		if json.Unmarshal([]byte(ln), &r) == nil && r == (record{"deny", "field", "/", "s1", 400}) {
+			denies++
+		}
+	}
+	t.Logf("audit:\n%s", e.log)
+	if denies != 2 || e.up.n() != 0 {
+		t.Errorf("%d deny records with status 400, what field, ptr / and session s1, want 2; the upstream got %d requests", denies, e.up.n())
+	}
+}
+
 // A session holds at most its cap of requests in flight. The test waits for the state it needs, never for a time
 // (#54): the handlers take their slots, and give them back, on their own time.
 func TestSessionRequests(t *testing.T) {
@@ -1397,7 +1441,8 @@ type ctxReader struct{ ctx context.Context }
 func (c ctxReader) Read([]byte) (int, error) { <-c.ctx.Done(); return 0, c.ctx.Err() }
 
 // An upstream that breaks mid-stream breaks the agent's stream too, as it would straight from the vendor: a clean end
-// lets a client take a cut-off tool call as complete (#41). A stream the agent stops reading ends as client_gone.
+// lets a client take a cut-off tool call as complete (#41). A stream the agent stops reading ends as client_gone, and
+// so does a request whose agent leaves before the upstream answers (#60).
 func TestUpstreamCutErrors(t *testing.T) {
 	e := newEnv(t, nil)
 	resp := e.post(t, "/anthropic/v1/messages", stream(msg("MODE:cut-stream")), nil)
@@ -1438,9 +1483,33 @@ func TestUpstreamCutErrors(t *testing.T) {
 	if got := end(f.log); got != "client_gone" {
 		t.Errorf("the agent went away mid-stream: outcome %s, want client_gone", got)
 	}
+	// An agent that goes away before the upstream answers cancels the upstream request, and that ends as client_gone
+	// too, with no refusal (#60): before, the allow record stood alone, with no outcome.
+	asked := make(chan struct{})
+	g := newEnv(t, func(s *Server) {
+		s.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+			close(asked)
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { <-asked; cancel() }()
+	r, _ := http.NewRequestWithContext(ctx, "POST", g.gw.URL+"/anthropic/v1/messages", strings.NewReader(msg("hi")))
+	r.Header.Set("X-Api-Key", g.key)
+	if resp, err := http.DefaultClient.Do(r); err == nil {
+		resp.Body.Close()
+		t.Fatalf("a request whose agent left: %d", resp.StatusCode)
+	}
+	got := end(g.log)
+	t.Logf("the agent went away before the upstream answered: outcome %s, audit:\n%s", got, g.log)
+	if got != "client_gone" || strings.Contains(g.log.String(), `"decision":"deny"`) {
+		t.Errorf("the agent went away before the upstream answered: outcome %s, want client_gone and no deny record", got)
+	}
 }
 
-// The upstream refusing the key is the gateway's own error: the vendor's wording never reaches the agent.
+// The upstream refusing the key is the gateway's own error: the vendor's wording never reaches the agent. So are no
+// key for a vendor, and an upstream that can't be reached.
 func TestUpstreamAuth(t *testing.T) {
 	e := newEnv(t, func(s *Server) {
 		u := s.Upstreams["anthropic"]
@@ -1455,6 +1524,14 @@ func TestUpstreamAuth(t *testing.T) {
 	status, what, _ = denial(t, f.post(t, "/openai/v1/responses", `{"model":"gpt-5.5","input":"x"}`, nil))
 	if status != 502 || what != "upstream_key" {
 		t.Fatalf("no openai key: %d %s", status, what)
+	}
+	// an upstream that can't be reached, while the agent still waits, gets the gateway's own refusal (#60)
+	g := newEnv(t, func(s *Server) {
+		s.Transport = roundTrip(func(*http.Request) (*http.Response, error) { return nil, errors.New("connection refused") })
+	})
+	status, what, _ = denial(t, g.post(t, "/anthropic/v1/messages", msg("hi"), nil))
+	if status != 502 || what != "upstream" || !strings.Contains(g.log.String(), `"name":"unreachable"`) {
+		t.Fatalf("an upstream that can't be reached: %d %s, audit:\n%s", status, what, g.log)
 	}
 }
 

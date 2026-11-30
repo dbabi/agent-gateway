@@ -201,6 +201,7 @@ So one session that stalls its bodies holds only its share, and the other sessio
 `config.Parse` refuses a cap below 0 or past its most (1 GiB for bytes, a day for seconds) before it uses it, so no cap can overflow and turn itself off.
 `Content-Encoding` may be absent, `identity`, or `gzip` once.
 Anything else, or a broken gzip stream, gets 400 `field`: `Content-Encoding: only identity and gzip are accepted`.
+A body that can't be read, such as one cut short or with a bad chunk, gets 400 `field`: `the request body could not be read`. If the client has left, the refusal goes nowhere, and its audit record stays.
 The gateway checks and forwards the decoded body.
 Once the body is in, `readBody` lifts the read deadline, so a long reply is not cut.
 
@@ -455,7 +456,7 @@ What was held back stays held.
 
 ### How a reply ends
 
-When the vendor has answered, the request ends with an `llm_end` record. Its `outcome` says how:
+When the vendor has answered, or the agent has gone away before it did, the request ends with an `llm_end` record. Its `outcome` says how:
 
 | `outcome` | What happened |
 |---|---|
@@ -470,7 +471,7 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 | `event_lines` | A stream's event has `data:` lines that read as one text joined and as another one by one. |
 | `upstream_read` | Reading a buffered reply failed. |
 | `upstream_cut` | The vendor's stream broke, so the agent's broke too. |
-| `client_gone` | The agent stopped reading, or went away mid-stream. |
+| `client_gone` | The agent stopped reading, or went away mid-stream, or before the vendor answered, which cancels the vendor request. That last record has no `status`. |
 
 | Known limit | Issue |
 |---|---|
@@ -633,7 +634,7 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 | `start` | `serve` starts | `version`, `listeners`, `proxy_listeners` |
 | `stop` | `serve` stops | none |
 | `llm` | The gateway allows or refuses a request. | `id`, `decision`. Allow: `session`, `vendor`, `endpoint`, `model`, `stream`, `server_tools`, `body.sha256`, `body.len`. Refusal: `status`, `what`, `vendor`, and when known `endpoint`, `session`, `ptr`, `name`. Refusals before the session check past 10 a second: only `decision` and `suppressed`, their count, with no `id`. |
-| `llm_end` | The vendor's reply ends. | `id`, `session`, `status` (the vendor's), `outcome`, `bytes` (what reached the agent), `ms` |
+| `llm_end` | The vendor's reply ends, or the agent goes away before it comes. | `id`, `session`, `status` (the vendor's, if it answered), `outcome`, `bytes` (what reached the agent), `ms` |
 | `alert` | A reply is refused or cut for the real key or a canary, or a stream for its size or an event's, or for an event that reads as two texts. | `id`, `session`, `reason` (`reflect`, `canary_reply`, `reply_bytes`, `event_bytes` or `event_lines`), `where` (`header`, `body` or `stream`) |
 | `connect` | The proxy allows or refuses a CONNECT. A tunnel refused at a ClientHello gets a second one, a refusal with `code` `sni_mismatch`, after its allow record. | `decision`, `session` (empty with no session key). Allow: `entry`, `addr`. Refusal: `code`, and when known `entry`, `what`. |
 | `connect_end` | A tunnel closes. A tunnel refused at a ClientHello has none. | `session`, `entry`, `up` and `down` (bytes), `ms` |
@@ -658,7 +659,6 @@ It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway (
 |---|---|
 | The file grows with no end. Reopening it on SIGHUP, for log rotation, is planned. | [#19](https://github.com/dbabi/agent-gateway/issues/19) |
 | Nothing shows an edited or truncated log. A hash chain over the records is planned. | [#20](https://github.com/dbabi/agent-gateway/issues/20) |
-| A body read error that is not a cap gets an empty 200 and no record. A vendor call that fails after the agent left leaves an allow record with no outcome. | [#60](https://github.com/dbabi/agent-gateway/issues/60) |
 
 ## Package map
 
