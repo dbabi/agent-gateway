@@ -1,0 +1,12 @@
+# go test -count=1 -run 'TestShutdownHonorsBudget' -v ./cmd/agent-gateway/
+# before the fix: cmd/agent-gateway/main.go as at 965f5e7, with this branch's test. limit(ln, 2) with both slots held,
+# one by an idle keep-alive connection and one by a request still in its handler. Serve waits in limited.Accept for a
+# slot, and Close does not wake it, so Shutdown with a 500 ms context waits for Serve. The test gives up after 5 s and
+# frees the slots.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 10.72 11.99 13.81
+=== RUN   TestShutdownHonorsBudget
+    main_test.go:382: Shutdown with a 500 ms budget had not returned after 5 s
+--- FAIL: TestShutdownHonorsBudget (5.11s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	5.303s
+FAIL

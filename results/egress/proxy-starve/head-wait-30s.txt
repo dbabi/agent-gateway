@@ -1,0 +1,9 @@
+# go test -overlay <a mutant proxy.go> -race -count=1 -v -run '^TestHeadWait$' ./internal/egress/
+# the fix with headTimeout set back to 30 s, as before #49's fix; MaxConns 2; go version go1.26.11 darwin/arm64
+=== RUN   TestHeadWait
+    egress_test.go:535: a silent connection, while 4 others sent their heads and 1 more waits for its own: read 0, read tcp 127.0.0.1:57504->127.0.0.1:57503: i/o timeout after 10s
+    egress_test.go:538: the silent connection ended after 10s with read tcp 127.0.0.1:57504->127.0.0.1:57503: i/o timeout, want EOF at its 5s head timeout
+--- FAIL: TestHeadWait (10.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	10.258s
+FAIL

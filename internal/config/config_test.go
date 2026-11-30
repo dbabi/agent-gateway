@@ -23,7 +23,7 @@ func base() string {
 	"sessions":[{"name":"one","key":"` + k1 + `","canaries":["ghp_` + strings.Repeat("Ab", 18) + `"]},{"name":"two","key":"` + k2 + `"}],
 	"policy":{"server_tools":["web_search"],"url_images":true},
 	"caps":{"max_body_bytes":1024,"session_requests":2,"proxy_idle_s":9},
-	"proxy":{"allow":["registry.npmjs.org:443","PyPI.org:443"]}}`
+	"proxy":{"allow":["registry.npmjs.org:443","PyPI.org:443"],"nat64_prefixes":["2a00:1:64::/96"]}}`
 }
 
 func env(k string) string {
@@ -56,6 +56,9 @@ func TestParse(t *testing.T) {
 	if len(c.ProxyAllow) != 2 || c.ProxyAllow[1].String() != "pypi.org:443" || !c.RequireSession {
 		t.Errorf("proxy %v %v", c.ProxyAllow, c.RequireSession)
 	}
+	if len(c.NAT64) != 1 || c.NAT64[0].String() != "2a00:1:64::/96" {
+		t.Errorf("nat64_prefixes %v", c.NAT64)
+	}
 	if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "unsafe_test_hosts") {
 		t.Errorf("warnings %v", c.Warnings)
 	}
@@ -84,7 +87,10 @@ func TestParseRefuses(t *testing.T) {
 		"a vendor on the proxy":    {`"registry.npmjs.org:443"`, `"api.openai.com:443"`},
 		"an IP on the proxy":       {`"registry.npmjs.org:443"`, `"1.2.3.4:443"`},
 		"a negative cap":           {`"max_body_bytes":1024`, `"max_body_bytes":-1`},
-		"trailing data":            {`"PyPI.org:443"]}}`, `"PyPI.org:443"]}}{}`},
+		"trailing data":            {`"2a00:1:64::/96"]}}`, `"2a00:1:64::/96"]}}{}`},
+		"a NAT64 prefix of /33":    {`"2a00:1:64::/96"`, `"2a00:1:64::/33"`},
+		"an IPv4 NAT64 prefix":     {`"2a00:1:64::/96"`, `"10.0.0.0/8"`},
+		"a NAT64 address, no /len": {`"2a00:1:64::/96"`, `"2a00:1:64::1"`},
 	} {
 		b := strings.Replace(base(), edit[0], edit[1], 1)
 		if b == base() {
@@ -104,6 +110,34 @@ func TestParseRefuses(t *testing.T) {
 	}
 	if _, err := Parse([]byte(base()), func(k string) string { return map[string]string{"A_KEY": "bad\x01key", "O_KEY": "x"}[k] }); err == nil {
 		t.Error("a key with a control byte: accepted")
+	}
+}
+
+// A cap past its most is refused before it is converted (#51). Unchecked, max_reply_bytes 2^63-1 wrapped the reply
+// cap's +1 negative, so every buffered reply went out empty, and body_timeout_s 9300000000 overflowed time.Duration to
+// a negative timeout, which turned the body timeout off. Each cap's most is still taken, and converts exactly.
+func TestCapOverflowRejected(t *testing.T) {
+	caps := `"caps":{"max_body_bytes":1024,"session_requests":2,"proxy_idle_s":9}`
+	for _, edit := range []string{`"max_reply_bytes":9223372036854775807`, `"body_timeout_s":9300000000`,
+		`"max_body_bytes":9223372036854775807`, `"proxy_idle_s":9300000000`, `"max_bodies":9223372036854775807`,
+		`"max_conns":9223372036854775807`, `"session_requests":9223372036854775807`, `"session_conns":9223372036854775807`} {
+		b := strings.Replace(base(), caps, `"caps":{`+edit+`}`, 1)
+		if b == base() {
+			t.Fatal("the edit changed nothing")
+		}
+		if c, err := Parse([]byte(b), env); err == nil {
+			t.Errorf("%s: accepted, as %+v, max_conns %d, proxy_idle %v", edit, c.Caps, c.MaxConns, c.ProxyIdle)
+		}
+	}
+	most := `"caps":{"max_body_bytes":1073741824,"max_reply_bytes":1073741824,"max_bodies":1048576,"body_timeout_s":86400,
+		"max_conns":1048576,"session_requests":1048576,"session_conns":1048576,"proxy_idle_s":86400}`
+	c, err := Parse([]byte(strings.Replace(base(), caps, most, 1)), env)
+	if err != nil {
+		t.Fatalf("each cap at its most: %v", err)
+	}
+	if c.Caps.MaxBody != 1<<30 || c.Caps.MaxReply != 1<<30 || c.Caps.MaxBodies != 1<<20 || c.Caps.BodyTimeout != 24*time.Hour ||
+		c.MaxConns != 1<<20 || c.ProxyIdle != 24*time.Hour {
+		t.Errorf("each cap at its most: %+v, max_conns %d, proxy_idle %v", c.Caps, c.MaxConns, c.ProxyIdle)
 	}
 }
 

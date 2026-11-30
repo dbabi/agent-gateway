@@ -1,0 +1,12 @@
+# go test -count=1 -run 'TestShutdownHonorsBudget|TestLimit' -v ./cmd/agent-gateway/
+# after the fix (#53): limited.Close closes a channel that ends Accept's wait for a slot, so Serve returns at once and
+# Shutdown closes the idle connection, then returns at its 500 ms budget while the other request is still in its
+# handler. The cap still holds a connection past it until one closes (TestLimit).
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 66.89 29.50 20.13
+=== RUN   TestShutdownHonorsBudget
+    main_test.go:377: Shutdown with a 500 ms budget and both slots held: context deadline exceeded after 500ms
+--- PASS: TestShutdownHonorsBudget (0.60s)
+=== RUN   TestLimit
+--- PASS: TestLimit (0.10s)
+PASS
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	1.328s

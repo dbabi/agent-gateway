@@ -1,0 +1,8 @@
+# go test -count=1 -run 'TestToolChoice' -v ./internal/schema/
+# after the fix (#45): tool_choice.tools is checked as a tools list, opaque() matches a client tool schema's own
+# positions, and the URL scan skips a replay only where the schemas route one (replayAt). Fake ids only.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 15.31 36.29 30.85
+=== RUN   TestToolChoice
+--- PASS: TestToolChoice (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/schema	0.163s

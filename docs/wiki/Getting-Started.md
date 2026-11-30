@@ -100,7 +100,7 @@ The shell fills in `$PWD` and the session key. The file then holds the session k
 - An unknown field is refused. [Configuration](Configuration.md) has every field.
 - The gateway reads the config only when it starts. To add a session, edit the file and restart `serve`. Reload on `SIGHUP` ([#17](https://github.com/dbabi/agent-gateway/issues/17)) and short-lived session keys over an admin socket ([#15](https://github.com/dbabi/agent-gateway/issues/15)) are planned.
 
-Any process on this machine can connect to a loopback port, including another user's. Without the session key it gets only refusals, but it can still hold connections: the proxy's ([#49](https://github.com/dbabi/agent-gateway/issues/49)), and the gateway's, 30 seconds at a time, with request headers it never finishes. On a shared machine, use [Part 2](#part-2-the-docker-quickstart).
+Any process on this machine can connect to a loopback port, including another user's. Without the session key it gets only refusals, but it can still hold the gateway's connections, 30 seconds at a time, with request headers it never finishes. On a shared machine, use [Part 2](#part-2-the-docker-quickstart).
 
 ### Step 4: check the config
 
@@ -140,8 +140,8 @@ It runs in the foreground and logs to stderr, with times in UTC:
 ```
 
 - Each refused model request adds a `DENY` line. Past 10 a second, refusals with no known session key share one `DENY suppressed=` line a second.
-- Ctrl-C stops the gateway. It writes a `stop` record to the audit log.
-- Run one `serve` per socket path. A second `serve` on the same Unix socket path removes the first one's socket ([#52](https://github.com/dbabi/agent-gateway/issues/52)).
+- Ctrl-C, or SIGTERM, stops the gateway within 10 s. It closes every listener and the idle model-API connections at once, gives model requests in flight up to 10 s, then cuts what is left, tunnels included. It writes a `stop` record to the audit log.
+- Run one `serve` per socket path. A second `serve` on a Unix socket path that a running gateway serves stops with `<path> is in use: another listener serves it`, and leaves that socket alone.
 
 These are the base URLs for any client:
 
@@ -463,9 +463,9 @@ pip install <package>
 - The proxy accepts only `CONNECT`. A plain-HTTP request through it gets 405 `plain_http`, so `http://` registries do not work through it. Plain HTTP inside a tunnel gets 403 `sni_mismatch`.
 - The proxy never opens the TLS. It cannot see or check what a package holds.
 - The proxy resolves each name itself, and refuses the name if any answer is not a public address. It refuses IP literals and the vendors' API hosts.
-- The IPv6 check refuses only the ranges it lists, so some IPv6 forms of a private address count as public, and the proxy dials them. Examples are `::127.0.0.1`, `::169.254.169.254`, `::ffff:0:127.0.0.1`, and a private IPv4 address under a NAT64 prefix other than `64:ff9b::/96` ([#50](https://github.com/dbabi/agent-gateway/issues/50)).
+- An IPv6 answer is public only in `2000::/3` and outside the special-purpose ranges, or under NAT64 with a public IPv4 address in it. On an IPv6-only host whose NAT64 uses a prefix of its own, name that prefix in [`proxy.nat64_prefixes`](Configuration.md#nat64_prefixes).
 - The proxy checks the TLS server name (SNI) that the tool sends first in the tunnel. A tool that sends none, or another name, gets 403 `sni_mismatch` inside the tunnel.
-- The idle timer runs per direction. A tunnel closes when one direction moves no byte for `caps.proxy_idle_s`, 300 seconds by default, even while the other direction is busy. So a long download can be cut ([#47](https://github.com/dbabi/agent-gateway/issues/47)). A higher `proxy_idle_s` makes this less likely ([Configuration](Configuration.md#caps)).
+- A tunnel closes when no byte has moved either way for `caps.proxy_idle_s`, 300 seconds by default ([Configuration](Configuration.md#caps)). A long download is not idle, even when the tool sends nothing while it runs.
 
 The measured probes used curl, through the proxy to the stand-in upstream in place of a registry ([Testing](Testing.md#probes)). npm and pip have not run through the proxy against the real registries yet. They take the session key from `HTTPS_PROXY` in the same way ([DECISIONS.md](../../DECISIONS.md), decision 8).
 

@@ -1,0 +1,16 @@
+# go test -count=1 -run 'TestShutdownStopsEveryListener|TestShutdownHonorsBudget' -v ./cmd/agent-gateway/
+# after the fix (#53): serve closes every listener, the proxy's too, then shuts its servers down at once. A dial to
+# the second listener or the proxy listener is refused, and the second listener's idle keep-alive connection is
+# closed, while the first listener's request is still in flight; serve returns once it ends. With every slot held,
+# Shutdown still returns at its 500 ms budget.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 24.46 29.26 27.69
+=== RUN   TestShutdownHonorsBudget
+    main_test.go:377: Shutdown with a 500 ms budget and both slots held: context deadline exceeded after 502ms
+--- PASS: TestShutdownHonorsBudget (0.61s)
+=== RUN   TestShutdownStopsEveryListener
+2026/11/30 13:57:07 gateway on tcp:127.0.0.1:55749
+2026/11/30 13:57:07 gateway on tcp:127.0.0.1:55750
+2026/11/30 13:57:07 proxy on tcp:127.0.0.1:55751, 1 entries
+--- PASS: TestShutdownStopsEveryListener (0.11s)
+PASS
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	1.280s

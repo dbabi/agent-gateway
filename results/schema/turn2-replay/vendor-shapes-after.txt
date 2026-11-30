@@ -1,0 +1,8 @@
+# go test -count=1 -run 'TestReplayTurn2' -v ./internal/schema/
+# after (review of #44): the replays take the shapes of the vendors' SDKs (openai-python d46cf5b, anthropic-sdk-typescript
+# 3ece9e3): callers, image generation's settings, a batch of computer actions, nulls, and OpenAI's server-run tool_search.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 20.09 30.91 31.99
+=== RUN   TestReplayTurn2
+--- PASS: TestReplayTurn2 (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/schema	0.225s
