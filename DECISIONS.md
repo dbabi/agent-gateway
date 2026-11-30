@@ -54,7 +54,7 @@ Each decision, and why. Newest last.
     holds one (raw or JSON-escaped) is replaced with an `audit_redacted` line, and the write fails. The request path
     treats any audit failure as "do not forward" (503).
 16. **The e2e runs the real CLIs on the host, with an empty HOME and `env -i`.** This means no login, no Bedrock, and
-    no user config. The toolbox `codex` shim needs the real HOME, so the script runs the binary it wraps.
+    no user config. A wrapper script that needs the real HOME is skipped by pointing `CODEX=` or `CLAUDE=` at the binary itself.
 17. **The Docker quickstart was measured in my own Lima VM** (vz, 2 vCPU, 4 GiB, Ubuntu 24.04, `docker.io`). colima was
     stopped and must not be touched, and the podman machine is shared. Guest port forwarding is off. The gateway image
     is FROM scratch, uid 10001. The agent runs as uid 10002 with `--group-add 10001`, so it can use the sockets

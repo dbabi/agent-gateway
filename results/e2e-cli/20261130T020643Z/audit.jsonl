@@ -1,0 +1,14 @@
+{"listeners":2,"proxy_listeners":1,"ts":"2026-11-30T02:06:37.490Z","type":"start","version":"dev"}
+{"decision":"deny","endpoint":"/v1/messages","id":"gw_a7f78fd9b9451f95","name":"per-turn-control-2026-07-01","session":"e2e","status":400,"ts":"2026-11-30T02:06:41.990Z","type":"llm","vendor":"anthropic","what":"beta_header"}
+{"decision":"deny","endpoint":"/v1/messages","id":"gw_f5fb53d52d39c3f5","name":"mid-conversation-tool-changes-2026-07-01","session":"e2e","status":400,"ts":"2026-11-30T02:06:42.005Z","type":"llm","vendor":"anthropic","what":"beta_header"}
+{"decision":"deny","endpoint":"/v1/messages","id":"gw_0bae214208955727","name":"thinking-token-count-2026-05-13","session":"e2e","status":400,"ts":"2026-11-30T02:06:42.010Z","type":"llm","vendor":"anthropic","what":"beta_header"}
+{"decision":"deny","endpoint":"/v1/messages","id":"gw_a48b30af014f2474","name":"advanced-tool-use-2025-11-20","session":"e2e","status":400,"ts":"2026-11-30T02:06:42.015Z","type":"llm","vendor":"anthropic","what":"beta_header"}
+{"body":{"len":78688,"sha256":"b4d7d346d0e325818c06ba296097b7fd5ba10e552196884e90ef13b79a29e07b"},"decision":"allow","endpoint":"/v1/messages","id":"gw_5dde86e6a78ba3f4","model":"claude-opus-5-5","server_tools":null,"session":"e2e","stream":true,"ts":"2026-11-30T02:06:42.030Z","type":"llm","vendor":"anthropic"}
+{"bytes":1424,"id":"gw_5dde86e6a78ba3f4","ms":8,"outcome":"ok","session":"e2e","status":200,"ts":"2026-11-30T02:06:42.034Z","type":"llm_end"}
+{"body":{"len":79021,"sha256":"673b4af48fd037c8703f5c8d70233ada73edb68700ffc7e336ee967732748da7"},"decision":"allow","endpoint":"/v1/messages","id":"gw_33ec1065660fde9b","model":"claude-opus-5-5","server_tools":null,"session":"e2e","stream":true,"ts":"2026-11-30T02:06:42.296Z","type":"llm","vendor":"anthropic"}
+{"bytes":866,"id":"gw_33ec1065660fde9b","ms":7,"outcome":"ok","session":"e2e","status":200,"ts":"2026-11-30T02:06:42.299Z","type":"llm_end"}
+{"body":{"len":38064,"sha256":"ad7fd74331143c100a1ec8ac4629de03bf28157dc9befb0e6b101c2b01e4a51b"},"decision":"allow","endpoint":"/v1/responses","id":"gw_9746ce21f10ad9fe","model":"gpt-5.5","server_tools":null,"session":"e2e","stream":true,"ts":"2026-11-30T02:06:42.976Z","type":"llm","vendor":"openai"}
+{"bytes":1722,"id":"gw_9746ce21f10ad9fe","ms":4,"outcome":"ok","session":"e2e","status":200,"ts":"2026-11-30T02:06:42.979Z","type":"llm_end"}
+{"body":{"len":38469,"sha256":"0ab240cd20512f4841b3b9c3e3fed4e25f8c54b26a4457ea9546a9d47aa9b072"},"decision":"allow","endpoint":"/v1/responses","id":"gw_589e82bfde6a25ee","model":"gpt-5.5","server_tools":null,"session":"e2e","stream":true,"ts":"2026-11-30T02:06:43.232Z","type":"llm","vendor":"openai"}
+{"bytes":1867,"id":"gw_589e82bfde6a25ee","ms":3,"outcome":"ok","session":"e2e","status":200,"ts":"2026-11-30T02:06:43.234Z","type":"llm_end"}
+{"ts":"2026-11-30T02:06:43.289Z","type":"stop"}
