@@ -532,8 +532,8 @@ Every answer must be public. One answer that is not refuses the whole name.
 | Kind | Ranges |
 |---|---|
 | IPv4 | `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `224.0.0.0/3` |
-| IPv6 | `::/127`, `::ffff:0:0/96`, `64:ff9b:1::/48`, `100::/64`, `2001::/23`, `2001:db8::/32`, `3fff::/20`, `5f00::/16`, `fc00::/7`, `fe80::/10`, `fec0::/10`, `ff00::/8` |
-| IPv6 that carries an IPv4 address | NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`), when the IPv4 address is in the IPv4 row |
+| IPv6 | Anything outside `2000::/3`, the global unicast space, such as `::127.0.0.1` (IPv4-compatible), `::ffff:0:127.0.0.1` (IPv4-translated), `1::1` and `e000::1`. Named among them: `::/127`, `::ffff:0:0/96`, `64:ff9b:1::/48`, `100::/64`, `fc00::/7`, `fe80::/10`, `fec0::/10`, `ff00::/8`. Inside `2000::/3`: `2001::/23`, `2001:db8::/32`, `3fff::/20`, `5f00::/16` |
+| IPv6 that carries an IPv4 address | NAT64 (`64:ff9b::/96`, or a prefix in [`proxy.nat64_prefixes`](Configuration.md#nat64_prefixes)) or 6to4 (`2002::/16`), when the IPv4 address is in the IPv4 row. Under a NAT64 prefix, an answer whose IPv4 address is public is public, wherever the prefix is. |
 | Zoned | Any address with a zone, such as `fe80::1%en0` |
 
 An IPv4-mapped IPv6 answer is checked as IPv4.
@@ -597,7 +597,6 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 
 | Known limit | Issue |
 |---|---|
-| `CheckAddr` passes some IPv6 forms of private IPv4 addresses, and NAT64 prefixes other than `64:ff9b::/96`. | [#50](https://github.com/dbabi/agent-gateway/issues/50) |
 | Lookups use the name as written, so a search domain in `resolv.conf` can answer for it. | [#64](https://github.com/dbabi/agent-gateway/issues/64) |
 
 ## The audit log

@@ -463,7 +463,7 @@ pip install <package>
 - The proxy accepts only `CONNECT`. A plain-HTTP request through it gets 405 `plain_http`, so `http://` registries do not work through it. Plain HTTP inside a tunnel gets 403 `sni_mismatch`.
 - The proxy never opens the TLS. It cannot see or check what a package holds.
 - The proxy resolves each name itself, and refuses the name if any answer is not a public address. It refuses IP literals and the vendors' API hosts.
-- The IPv6 check refuses only the ranges it lists, so some IPv6 forms of a private address count as public, and the proxy dials them. Examples are `::127.0.0.1`, `::169.254.169.254`, `::ffff:0:127.0.0.1`, and a private IPv4 address under a NAT64 prefix other than `64:ff9b::/96` ([#50](https://github.com/dbabi/agent-gateway/issues/50)).
+- An IPv6 answer is public only in `2000::/3` and outside the special-purpose ranges, or under NAT64 with a public IPv4 address in it. On an IPv6-only host whose NAT64 uses a prefix of its own, name that prefix in [`proxy.nat64_prefixes`](Configuration.md#nat64_prefixes).
 - The proxy checks the TLS server name (SNI) that the tool sends first in the tunnel. A tool that sends none, or another name, gets 403 `sni_mismatch` inside the tunnel.
 - A tunnel closes when no byte has moved either way for `caps.proxy_idle_s`, 300 seconds by default ([Configuration](Configuration.md#caps)). A long download is not idle, even when the tool sends nothing while it runs.
 

@@ -140,3 +140,12 @@ Each decision, and why. Newest last.
     session's CONNECT is lost only if `max_conns` connections arrive while its head is on its way. Silent
     connections no longer get a refusal or an audit record each. Not done: the config does not refuse a
     `max_conns` below sessions times `session_conns`, so two sessions at the defaults can still fill the 64 slots.
+29. **An IPv6 answer is public only in global unicast, or under NAT64 with a public IPv4 address in it** (#50). The
+    IPv6 check was a list of special-purpose ranges, so any address it did not list passed: `::169.254.169.254` and
+    `::127.0.0.1` (IPv4-compatible), `::ffff:0:127.0.0.1` (IPv4-translated), `1::1`, `e000::1`. An address outside
+    `2000::/3` is now refused as `not_global6`, after the named ranges, so their names stay. Under the well-known NAT64
+    prefix, or one in the new `proxy.nat64_prefixes`, an answer is judged by the IPv4 address it carries alone, even
+    when the prefix is unique-local: a network's own NAT64 prefix is no less a way to the internet. Without that
+    setting, an answer of `<prefix>::a9fe:a9fe` under a network-specific prefix in `2000::/3` still looks global:
+    only the network knows the prefix. Each prefix must be /32, /40, /48, /56, /64 or /96 (RFC 6052), the lengths
+    the check can read, and it applies to every pinned dial, the vendors' too (results/egress/ipv6-check/).

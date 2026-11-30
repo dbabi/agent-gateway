@@ -23,7 +23,7 @@ func base() string {
 	"sessions":[{"name":"one","key":"` + k1 + `","canaries":["ghp_` + strings.Repeat("Ab", 18) + `"]},{"name":"two","key":"` + k2 + `"}],
 	"policy":{"server_tools":["web_search"],"url_images":true},
 	"caps":{"max_body_bytes":1024,"session_requests":2,"proxy_idle_s":9},
-	"proxy":{"allow":["registry.npmjs.org:443","PyPI.org:443"]}}`
+	"proxy":{"allow":["registry.npmjs.org:443","PyPI.org:443"],"nat64_prefixes":["2a00:1:64::/96"]}}`
 }
 
 func env(k string) string {
@@ -56,6 +56,9 @@ func TestParse(t *testing.T) {
 	if len(c.ProxyAllow) != 2 || c.ProxyAllow[1].String() != "pypi.org:443" || !c.RequireSession {
 		t.Errorf("proxy %v %v", c.ProxyAllow, c.RequireSession)
 	}
+	if len(c.NAT64) != 1 || c.NAT64[0].String() != "2a00:1:64::/96" {
+		t.Errorf("nat64_prefixes %v", c.NAT64)
+	}
 	if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "unsafe_test_hosts") {
 		t.Errorf("warnings %v", c.Warnings)
 	}
@@ -84,7 +87,10 @@ func TestParseRefuses(t *testing.T) {
 		"a vendor on the proxy":    {`"registry.npmjs.org:443"`, `"api.openai.com:443"`},
 		"an IP on the proxy":       {`"registry.npmjs.org:443"`, `"1.2.3.4:443"`},
 		"a negative cap":           {`"max_body_bytes":1024`, `"max_body_bytes":-1`},
-		"trailing data":            {`"PyPI.org:443"]}}`, `"PyPI.org:443"]}}{}`},
+		"trailing data":            {`"2a00:1:64::/96"]}}`, `"2a00:1:64::/96"]}}{}`},
+		"a NAT64 prefix of /33":    {`"2a00:1:64::/96"`, `"2a00:1:64::/33"`},
+		"an IPv4 NAT64 prefix":     {`"2a00:1:64::/96"`, `"10.0.0.0/8"`},
+		"a NAT64 address, no /len": {`"2a00:1:64::/96"`, `"2a00:1:64::1"`},
 	} {
 		b := strings.Replace(base(), edit[0], edit[1], 1)
 		if b == base() {

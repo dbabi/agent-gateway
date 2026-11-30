@@ -1,0 +1,24 @@
+# go test -race -count=1 -v -run '^TestCheckAddrIPv6Reserved$' ./internal/egress/
+# branch issue-47-egress (the fix); go version go1.26.11 darwin/arm64
+=== RUN   TestCheckAddrIPv6Reserved
+    egress_test.go:83: ::169.254.169.254            no prefix of its own  "not_global6"
+    egress_test.go:83: ::127.0.0.1                  no prefix of its own  "not_global6"
+    egress_test.go:83: ::93.184.216.34              no prefix of its own  "not_global6"
+    egress_test.go:83: ::ffff:0:127.0.0.1           no prefix of its own  "not_global6"
+    egress_test.go:83: 100:0:0:1::1                 no prefix of its own  "not_global6"
+    egress_test.go:83: 1::1                         no prefix of its own  "not_global6"
+    egress_test.go:83: e000::1                      no prefix of its own  "not_global6"
+    egress_test.go:83: 2a00:1:64::a9fe:a9fe         no prefix of its own  ""
+    egress_test.go:83: 2a00:1:64::a9fe:a9fe         under 2a00:1:64::/96  "nat64_private"
+    egress_test.go:83: 2a00:1:64::5db8:d822         under 2a00:1:64::/96  ""
+    egress_test.go:83: 2a00:1:64:0:a9:fea9:fe00:0   under 2a00:1:64::/64  "nat64_private"
+    egress_test.go:83: 2a00:1:64:5db8:d8:2200::     under 2a00:1:64::/48  ""
+    egress_test.go:83: 2a00:1:a9:fea9:fe::          under 2a00:1::/40     "nat64_private"
+    egress_test.go:83: 2a00:1:a9fe:a9fe::           under 2a00:1::/32     "nat64_private"
+    egress_test.go:83: fd00:64::a9fe:a9fe           under fd00:64::/96    "nat64_private"
+    egress_test.go:83: fd00:64::5db8:d822           under fd00:64::/96    ""
+    egress_test.go:83: fd00:64::5db8:d822           no prefix of its own  "private6"
+    egress_test.go:83: 64:ff9b::a9fe:a9fe           under 2a00:1:64::/96  "nat64_private"
+--- PASS: TestCheckAddrIPv6Reserved (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/egress	1.532s

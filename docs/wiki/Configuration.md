@@ -389,12 +389,24 @@ Open bugs:
 ## `proxy`
 
 The proxy is a CONNECT proxy for package registries.
-These settings apply only when `proxy_listen` has an entry.
+These settings apply only when `proxy_listen` has an entry, except `nat64_prefixes`, which the gateway's own connections to the vendors use too.
 
 | Field | Type | Default | What it is |
 |---|---|---|---|
 | `allow` | list of strings | `[]` | The `host:port` targets a CONNECT may reach, and no others |
 | `require_session` | boolean | `true` | Whether a CONNECT must carry a session key |
+| `nat64_prefixes` | list of strings | `[]` | Your network's own NAT64 prefixes, such as `2001:db8:64::/96`. See [`nat64_prefixes`](#nat64_prefixes). |
+
+### `nat64_prefixes`
+
+On an IPv6-only host, NAT64 reaches IPv4 hosts through IPv6 addresses that carry the IPv4 address under a prefix (RFC 6052).
+The proxy knows the well-known prefix, `64:ff9b::/96`: an answer under it is public only if the IPv4 address it carries is public.
+If your NAT64 uses a prefix of its own, list it here, and its answers get the same check.
+Without it, an answer under that prefix that carries a private address, such as `169.254.169.254`, counts as public when the prefix is in `2000::/3`.
+An answer under a listed prefix is checked by its IPv4 address alone, even when the prefix is a unique-local one such as `fd00:64::/96`.
+
+Each entry is an IPv6 prefix of length 32, 40, 48, 56, 64 or 96, with no bits set past its length.
+`2001:db8:64::/33` gives `config: proxy.nat64_prefixes: "2001:db8:64::/33": a NAT64 prefix is /32, /40, /48, /56, /64 or /96 (RFC 6052)`.
 
 ### `allow`
 

@@ -45,6 +45,58 @@ func TestCheckAddr(t *testing.T) {
 	}
 }
 
+// TestCheckAddrIPv6Reserved: an IPv6 address is public only in 2000::/3 and outside the special-purpose ranges, or
+// under a NAT64 prefix with a public IPv4 address in it (#50).
+func TestCheckAddrIPv6Reserved(t *testing.T) {
+	// a network's own NAT64 prefix, as proxy.nat64_prefixes names it. The addresses under one carry 169.254.169.254
+	// (a9fe:a9fe) or 93.184.216.34 (5db8:d822), placed as RFC 6052 2.2 says, with bits 64-71 skipped.
+	own := func(s string) []netip.Prefix { return []netip.Prefix{netip.MustParsePrefix(s)} }
+	for _, k := range []struct {
+		addr  string
+		nat64 []netip.Prefix
+		want  string
+	}{
+		{"::169.254.169.254", nil, "not_global6"}, // IPv4-compatible, ::/96 (deprecated)
+		{"::127.0.0.1", nil, "not_global6"},
+		{"::93.184.216.34", nil, "not_global6"},    // even with a public IPv4 address in it
+		{"::ffff:0:127.0.0.1", nil, "not_global6"}, // IPv4-translated, ::ffff:0:0:0/96
+		{"100:0:0:1::1", nil, "not_global6"},       // past 100::/64
+		{"1::1", nil, "not_global6"},
+		{"e000::1", nil, "not_global6"},
+		{"2a00:1:64::a9fe:a9fe", nil, ""}, // it looks global: only its network knows the prefix is NAT64
+		{"2a00:1:64::a9fe:a9fe", own("2a00:1:64::/96"), "nat64_private"},
+		{"2a00:1:64::5db8:d822", own("2a00:1:64::/96"), ""},
+		{"2a00:1:64:0:a9:fea9:fe00:0", own("2a00:1:64::/64"), "nat64_private"},
+		{"2a00:1:64:5db8:d8:2200::", own("2a00:1:64::/48"), ""},
+		{"2a00:1:a9:fea9:fe::", own("2a00:1::/40"), "nat64_private"},
+		{"2a00:1:a9fe:a9fe::", own("2a00:1::/32"), "nat64_private"},
+		{"fd00:64::a9fe:a9fe", own("fd00:64::/96"), "nat64_private"},
+		{"fd00:64::5db8:d822", own("fd00:64::/96"), ""}, // a unique-local prefix of the network's own reaches the internet
+		{"fd00:64::5db8:d822", nil, "private6"},
+		{"64:ff9b::a9fe:a9fe", own("2a00:1:64::/96"), "nat64_private"}, // the well-known prefix still counts
+	} {
+		got := CheckAddr(netip.MustParseAddr(k.addr), k.nat64...)
+		under := "no prefix of its own"
+		if len(k.nat64) > 0 {
+			under = "under " + k.nat64[0].String()
+		}
+		t.Logf("%-28s %-21s %q", k.addr, under, got)
+		if got != k.want {
+			t.Errorf("%s under %v: %q, want %q", k.addr, k.nat64, got, k.want)
+		}
+	}
+	for _, s := range []string{"2a00:1:64::/96", "2a00:1::/32", "fd00:64::/56"} {
+		if _, err := ParseNAT64(s); err != nil {
+			t.Errorf("%s: %v", s, err)
+		}
+	}
+	for _, s := range []string{"2a00:1:64::/33", "2a00:1:64::/128", "10.0.0.0/8", "::ffff:0:0/96", "2a00:1:64::1/96", "fe80::%eth0/64", "x"} {
+		if p, err := ParseNAT64(s); err == nil {
+			t.Errorf("%s: accepted as %v", s, p)
+		}
+	}
+}
+
 func TestParseEntry(t *testing.T) {
 	for in, want := range map[string]string{"registry.npmjs.org:443": "registry.npmjs.org:443", "PyPI.org:443": "pypi.org:443",
 		"a-b.c.example:8443": "a-b.c.example:8443"} {
@@ -88,6 +140,7 @@ var names = resolver{
 	"empty.example":  {},
 	"two.example":    {"93.184.216.1", "93.184.216.2"},
 	"kelvin.example": {"93.184.216.34"},
+	"nat64.example":  {"2a00:1:64::5db8:d822", "2a00:1:64::a9fe:a9fe"},
 }
 
 func TestAddrs(t *testing.T) {
@@ -106,6 +159,12 @@ func TestAddrs(t *testing.T) {
 	}
 	if as, err := d.Addrs(context.Background(), "stand-in.test"); err != nil || as[0].String() != "127.0.0.1" {
 		t.Errorf("a fixed name: %v %v", as, err)
+	}
+	// under the network's own NAT64 prefix, an answer that carries 169.254.169.254 refuses the whole name (#50)
+	d.NAT64 = []netip.Prefix{netip.MustParsePrefix("2a00:1:64::/96")}
+	var rf *Refused
+	if as, err := d.Addrs(context.Background(), "nat64.example"); !errors.As(err, &rf) || rf.Reason != NonPublic {
+		t.Errorf("an answer under nat64_prefixes that carries 169.254.169.254: %v %v", as, err)
 	}
 }
 
