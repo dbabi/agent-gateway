@@ -761,3 +761,23 @@ func TestDenyFloodBounded(t *testing.T) {
 		t.Errorf("the audit log counts %d refusals before a session, want %d or %d", total, want-1, want)
 	}
 }
+
+// A refusal of a known session always gets its own record and DENY line (#28), even once refusals with no session
+// have used up the second's: a flood can't hide a session's canary refusal.
+func TestSessionDenyNotSuppressed(t *testing.T) {
+	e := newEnv(t, nil)
+	for range 2 * preAuthPerSec {
+		denial(t, e.post(t, "/x", `{}`, nil))
+	}
+	for range 3 {
+		if status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("my key is "+e.key), nil)); status != 403 || what != "canary" {
+			t.Fatalf("a canary: %d %s", status, what)
+		}
+	}
+	e.server.Flush()
+	records, lines := strings.Count(e.log.String(), `"session":"s1"`), strings.Count(e.stderr.String(), "what=canary")
+	t.Logf("%d refusals with no session, then 3 canary refusals of s1: %d records and %d DENY lines of s1", 2*preAuthPerSec, records, lines)
+	if records != 3 || lines != 3 {
+		t.Errorf("s1's 3 canary refusals in a flood: %d records and %d DENY lines", records, lines)
+	}
+}
