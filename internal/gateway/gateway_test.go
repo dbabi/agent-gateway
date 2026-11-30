@@ -496,11 +496,14 @@ func TestCaps(t *testing.T) {
 	}
 }
 
-// A session holds at most its cap of requests in flight.
+// A session holds at most its cap of requests in flight. The test waits for the state it needs, never for a time
+// (#54): the handlers take their slots, and give them back, on their own time.
 func TestSessionRequests(t *testing.T) {
-	e := newEnv(t, nil)
+	e := newEnv(t, func(s *Server) { s.Caps.MaxBodies = 8 }) // a share of 4 body slots, one for each request below
 	var wg sync.WaitGroup
 	block := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(block) })
+	defer unblock()
 	for range 4 { // the session's cap: 4 bodies that never finish
 		pr, pw := io.Pipe()
 		wg.Add(1)
@@ -514,15 +517,29 @@ func TestSessionRequests(t *testing.T) {
 		}()
 		go func() { pw.Write([]byte("{")); <-block; pw.CloseWithError(errors.New("done")) }()
 	}
-	time.Sleep(200 * time.Millisecond)
+	// A request takes its session slot before its body slots, so once the 4 hold 4 body slots they hold the session's
+	// 4 slots. A TryLLM probe would hold a slot itself, and a request that tried for one then would get 429.
+	share := e.server.shares[e.server.Sessions.Find(e.key)]
+	for deadline := time.Now().Add(5 * time.Second); len(share) < 4; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("after 5 s, %d of the 4 requests hold a body slot", len(share))
+		}
+	}
 	status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("hi"), nil))
-	close(block)
+	unblock()
 	wg.Wait()
 	if status != 429 || what != "session_requests" {
 		t.Fatalf("the fifth request: %d %s", status, what)
 	}
-	if resp := e.post(t, "/anthropic/v1/messages", msg("hi"), nil); resp.StatusCode != 200 {
-		t.Fatalf("after the slots freed: %d", resp.StatusCode)
+	// wg.Wait saw the clients end; each handler gives its slot back once it sees its client gone, which can be later
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		status, what, _ = denial(t, e.post(t, "/anthropic/v1/messages", msg("hi"), nil))
+		if status == 200 || time.Now().After(deadline) {
+			break
+		}
+	}
+	if status != 200 {
+		t.Fatalf("after the slots freed: %d %s, for 2 s", status, what)
 	}
 }
 

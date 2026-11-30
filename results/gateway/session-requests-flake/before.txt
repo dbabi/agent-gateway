@@ -1,0 +1,38 @@
+# TestSessionRequests before the fix (#54): a fixed 200 ms sleep before the fifth request, and the last request sent as
+# soon as wg.Wait saw the four clients end. Each "go test" line is one run of go test -v; its passes and fails are
+# counted from the "--- PASS" and "--- FAIL" lines, and each failure message is tallied below it.
+# Apple M5 Pro, go1.26.11 darwin/arm64
+
+# 1. The test as at 7e31a27 (this branch's #40 commit: main's 2acf6fc but for #40, which this race does not touch).
+# Load averages 11.19 10.41 14.13 at the start, 15.30 13.49 14.23 at the end.
+go test -count=100 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 100 pass, 0 fail
+go test -count=100 -cpu 2 -run 'TestSessionRequests$' ./internal/gateway/: 100 pass, 0 fail
+go test -count=100 -cpu 4 -run 'TestSessionRequests$' ./internal/gateway/: 100 pass, 0 fail
+go test -race -count=100 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 100 pass, 0 fail
+go test -race -count=100 -cpu 2 -run 'TestSessionRequests$' ./internal/gateway/: 100 pass, 0 fail
+go test -race -count=100 -cpu 4 -run 'TestSessionRequests$' ./internal/gateway/: 100 pass, 0 fail
+# 500 more at -race -cpu 1. Load averages 12.78 13.20 14.08 at the start, 58.82 46.12 29.51 at the end.
+go test -race -count=500 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 499 pass, 1 fail
+       1 after the slots freed: 429
+# 4 such processes at once, 100 runs each. Load averages 47.09 24.51 23.48 at the start, 45.32 29.73 25.60 at the end.
+go test -race -count=100 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 100 pass, 0 fail
+go test -race -count=100 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 100 pass, 0 fail
+go test -race -count=100 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 100 pass, 0 fail
+go test -race -count=100 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 100 pass, 0 fail
+total: 400 pass, 0 fail
+
+# 2. The same test at ab01d90, where #54 was measured.
+# Load averages 57.81 46.31 29.77 at the start, 38.25 48.51 33.69 at the end.
+go test  -count=100 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 95 pass, 5 fail
+       5 after the slots freed: 429
+go test -race -count=100 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 79 pass, 21 fail
+      21 after the slots freed: 429
+
+# 3. Why main fails less often than ab01d90. Since 99a4968 (#77) the fifth request's 429 closes its connection, so the
+# last request dials a new one, and the handlers get that long to give their slots back. 2acf6fc with a 429 that keeps
+# its connection, as at ab01d90 (deny's `if !q.read` became `if !q.read && status != http.StatusTooManyRequests`):
+# Load averages 31.92 46.42 33.28 at the start, 13.19 33.14 29.94 at the end.
+go test  -count=100 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 97 pass, 3 fail
+       3 after the slots freed: 429
+go test -race -count=100 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 83 pass, 17 fail
+      17 after the slots freed: 429

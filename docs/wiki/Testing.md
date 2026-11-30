@@ -132,7 +132,6 @@ A nightly fuzz job is planned, with new fuzz tests for the stream view, the JSON
 
 | Issue | Gap |
 |---|---|
-| [#54](https://github.com/dbabi/agent-gateway/issues/54) | `TestSessionRequests` races the release of its slots. On one CPU it fails with `after the slots freed: 429` in about 14 of 100 runs, and about 30 of 100 with `-race`. |
 | [#61](https://github.com/dbabi/agent-gateway/issues/61) | The reply tests send OpenAI requests only for buffered tool-call replies and Chat Completions streams. No Responses stream, upstream break or canary in a reply header goes through the reply path. |
 | [#62](https://github.com/dbabi/agent-gateway/issues/62) | `FuzzValidate` checks a property that its own policy can break, and it never fuzzes the default policy. |
 | [#67](https://github.com/dbabi/agent-gateway/issues/67) | `TestCaps` skips its read-timeout check when the client gets a transport error. |
@@ -466,7 +465,6 @@ A later commit can change a result, so run the test again before you rely on it.
 - **`FAIL: <file> holds a key value`.** A file the run kept holds one of its keys. Delete that run's directory under `results/`, and do not commit it.
 - **`scripts/e2e-cli.sh -record` ends with `FAIL`, `FAIL	github.com/dbabi/agent-gateway/internal/schema	<time>` and `FAIL`, with no `PASS:` line.** `TestReplay` failed on the corpus the run just wrote. The script shows only the last 3 lines of `go test`, so run `go test ./internal/schema/` to see why. If it reports `the corpus has no request with a tool_use block or item`, or names `tool_result`, `thinking`, `function_call` or `function_call_output`, a CLI took no tool turn. The first three types are Claude Code's, the last two Codex's. The stand-in found no tool it knows: it calls Claude Code's `Bash`, and Codex's `exec`, `exec_command`, `shell_command` or `shell`. If a new CLI version renamed its tool, add the new name to `toolTurn` in [`cmd/fake-upstream/main.go`](../../cmd/fake-upstream/main.go). Do not commit the corpus from this run.
 - **`... was recorded with ..., but scripts/e2e-cli.sh pins ...`** from `TestReplayPins`. A pin changed and the corpus did not. Record it again.
-- **`after the slots freed: 429`** from `TestSessionRequests`. A known race on one CPU ([#54](https://github.com/dbabi/agent-gateway/issues/54)). Run the test again.
 - **`gofmt: <files>`** from `scripts/check.sh`. Run `gofmt -w` on those files.
 - **`probes differ from the expected`** from the quickstart. Compare `probes.out` with the [probe table](#probes).
 

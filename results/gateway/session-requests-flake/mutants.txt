@@ -1,0 +1,18 @@
+# The test before and after the fix (#54), against two changes to serve that only move when a handler takes or gives
+# back its session slot, as a slow scheduler would. Counted as in before.txt. "old" is the test as at 7e31a27, "new"
+# this branch's; the request path is 7e31a27's plus the change.
+# M1: the session slot goes back 50 ms after the handler ends:
+#     defer func() { time.Sleep(50 * time.Millisecond); release() }()
+# M2: a request with a streamed body (the test's 4 are) reaches its session slot 300 ms late:
+#     if r.ContentLength < 0 { time.Sleep(300 * time.Millisecond) }
+# Apple M5 Pro, go1.26.11 darwin/arm64
+== M1, old
+go test -race -count=20 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 0 pass, 20 fail
+      20 after the slots freed: 429
+== M1, new
+go test -race -count=20 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 20 pass, 0 fail
+== M2, old
+go test -race -count=20 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 0 pass, 20 fail
+      20 the fifth request: 200
+== M2, new
+go test -race -count=20 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 20 pass, 0 fail
