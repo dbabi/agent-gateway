@@ -21,9 +21,10 @@ docker build) runs on every push, and the `main` ruleset requires `test` and `li
   log is checked for secret values, and an audit failure fails closed. Run `scripts/check.sh`
   (`results/check-20261130.txt`).
 - **The Docker quickstart from README.md, measured in a Lima VM**: Claude Code in a `--network none` container reached
-  the stand-in only through the gateway's sockets, and the proxy and gateway probes all answered as expected.
-  Evidence: `scripts/docker-quickstart.sh` and `results/docker-quickstart/`. The VM was deleted afterwards. To run it
-  again: `limactl start --name agent-gateway scripts/vm/lima.yaml`, then the command at the top of the script.
+  the stand-in only through the gateway's sockets, and the proxy and gateway probes all answered as expected. That run
+  predates the SNI check (#36), which changed the proxy probes, so it is due a re-run. Evidence:
+  `scripts/docker-quickstart.sh` and `results/docker-quickstart/`. The VM was deleted afterwards. To run it again:
+  `limactl start --name agent-gateway scripts/vm/lima.yaml`, then the command at the top of the script.
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks run at
   about 24 MB/s on a loaded shared host.
 

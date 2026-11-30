@@ -1,0 +1,1 @@
+{"body": {"max_tokens": 16, "mcp_servers": [{"name": "m", "type": "url", "url": "https://mcp.example/sse"}], "messages": [{"content": "hi", "role": "user"}], "model": "claude-opus-5-5", "tools": [{"mcp_server_name": "m", "type": "mcp_toolset"}]}, "path": "/v1/messages"}

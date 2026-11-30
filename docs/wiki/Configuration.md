@@ -265,8 +265,8 @@ Open only what an agent needs.
 
 ### `server_tools`
 
-The families are `web_search`, `web_fetch`, `code_execution`, `tool_search`, `advisor`, `mcp`, `file_search`, `code_interpreter`, `image_generation` and `computer_use`.
-Any other value is refused: `config: policy.server_tools: "web_crawl": want one of web_search, web_fetch, code_execution, tool_search, advisor, mcp, file_search, code_interpreter, image_generation, computer_use`.
+The families are `web_search`, `web_fetch`, `code_execution`, `tool_search`, `advisor`, `file_search`, `code_interpreter`, `image_generation` and `computer_use`.
+Any other value is refused: `config: policy.server_tools: "web_crawl": want one of web_search, web_fetch, code_execution, tool_search, advisor, file_search, code_interpreter, image_generation, computer_use`.
 
 - A tool type belongs to a family by its name, or by the family name and `_` as a prefix: `web_search_20250305` is `web_search`.
 - A family you open is open for both vendors.
@@ -274,7 +274,7 @@ Any other value is refused: `config: policy.server_tools: "web_crawl": want one 
 - Opening `web_fetch` or `code_execution` also forwards that family's betas. The table under [`extra_betas`](#extra_betas) lists them.
 - The audit record of each forwarded request lists the families it used, in `server_tools`.
 - Codex's own search tool, `{"type": "tool_search", "execution": "client"}`, runs inside Codex. It passes without this field. Only a vendor-run `tool_search` needs it.
-- `mcp` is the family that `mcp_servers` opens. See [`mcp_servers`](#mcp_servers).
+- `mcp` is not a family here, and is refused like any other unknown value. Only [`mcp_servers`](#mcp_servers) opens MCP, and only for Anthropic.
 
 Open bugs:
 
@@ -301,7 +301,7 @@ The vendor connects to those servers.
 
 With `false`, the default, a request that holds `mcp_servers` is refused with 403 `field`, at `/mcp_servers`.
 
-Open bug: the `mcp` family is not limited to Anthropic. `mcp_servers: true`, or `mcp` in `server_tools`, also opens OpenAI's hosted `mcp` tool, and its settings are not checked. `mcp` in `server_tools` opens it even while `mcp_servers` is `false`. Fix planned: [#35](https://github.com/dbabi/agent-gateway/issues/35).
+`mcp_servers` opens nothing for OpenAI. OpenAI's hosted `mcp` tool (`{"type": "mcp", "server_url": ...}` in a Responses or Chat Completions `tools` list) is refused with 403 `server_tool`, at `/tools/<n>/type`, whatever the policy.
 
 ### `models`
 
@@ -342,7 +342,7 @@ It knows a built-in list, `Betas` in [internal/schema/schema.go](../../internal/
 |---|---|
 | `web_fetch` in `server_tools` | `web-fetch-2025-09-10` |
 | `code_execution` in `server_tools` | `code-execution-2025-05-22`, `code-execution-2025-08-25` |
-| `mcp_servers: true`, or `mcp` in `server_tools` | `mcp-client-2025-04-04`, `mcp-client-2025-11-20` |
+| `mcp_servers: true` | `mcp-client-2025-04-04`, `mcp-client-2025-11-20` |
 
 - Any other value is refused with 400 and the vendor's own wording: `capability_rejected: beta_header:<value>`. Claude Code then retries without that beta.
 - `extra_betas` adds values to the list. `check` accepts any value.
@@ -424,7 +424,8 @@ At each CONNECT:
 
 - The proxy resolves the name itself. If any answer is not a public address, it refuses the whole name.
 - It connects only to the addresses it checked. A name that changes its answer after the check is never reached at the new address.
-- It relays the tunnel's bytes as they are. It never terminates TLS.
+- After the 200, the tunnel's first record must be a TLS ClientHello whose server name (SNI) is the CONNECT host, within 10 s, or `caps.proxy_idle_s` if that is shorter. Case does not matter. If the server answers with a HelloRetryRequest, the second ClientHello is checked the same way. So every entry must be a TLS port: plain HTTP or SSH inside a tunnel is refused.
+- It relays the tunnel's bytes as they are, that ClientHello first. It never terminates TLS.
 - It takes only CONNECT. A plain HTTP proxy request is refused with 405 `plain_http`, so point tools at it with `HTTPS_PROXY`.
 
 Each refusal carries an `Agent-Gateway-Denial: code=<code>` header:
@@ -435,11 +436,13 @@ Each refusal carries an `Agent-Gateway-Denial: code=<code>` header:
 | 403 `not_allowlisted` | The target is not in `allow` |
 | 403 `llm_vendor` | The target is a vendor API host |
 | 403 `non_public` | An answer for the name is not a public address |
+| 403 `sni_mismatch` | The tunnel's first record is not a TLS ClientHello for the host. This one comes inside the tunnel, after the 200, so a TLS client sees only a failed handshake. [How It Works](How-It-Works.md#first-record-the-tls-server-name) lists its `what` values. |
 | 429 `session_conns`, 503 `too_many_conns` | A cap. See [caps](#caps). |
+
+The proxy cannot see the HTTP `Host` header inside the TLS session. A CDN that routes by that header (domain fronting) can still serve another site through a tunnel. The npm and PyPI hosts in the examples are on shared CDNs.
 
 Open bugs:
 
-- The proxy does not check the TLS server name (SNI) inside the tunnel. So a tunnel to a host on a shared CDN can carry TLS to another name on that CDN. The npm and PyPI hosts in the examples are on shared CDNs. Fix planned: [#36](https://github.com/dbabi/agent-gateway/issues/36).
 - The proxy looks up the name as written, so the system's DNS search domains can answer for it. Fix planned: [#64](https://github.com/dbabi/agent-gateway/issues/64).
 
 ### `require_session`

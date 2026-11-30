@@ -1,0 +1,37 @@
+# go test -run '^$' -fuzz '^FuzzHelloSNI$' -fuzztime 90s ./internal/egress/
+# branch issue-36-proxy-sni; go version go1.26.11 darwin/arm64; Apple M5 Pro
+fuzz: elapsed: 0s, gathering baseline coverage: 0/58 completed
+fuzz: elapsed: 0s, gathering baseline coverage: 58/58 completed, now fuzzing with 18 workers
+fuzz: elapsed: 3s, execs: 241839 (80597/sec), new interesting: 6 (total: 64)
+fuzz: elapsed: 6s, execs: 387420 (48525/sec), new interesting: 9 (total: 67)
+fuzz: elapsed: 9s, execs: 560242 (57620/sec), new interesting: 12 (total: 70)
+fuzz: elapsed: 12s, execs: 710949 (50234/sec), new interesting: 15 (total: 73)
+fuzz: elapsed: 15s, execs: 830268 (39761/sec), new interesting: 16 (total: 74)
+fuzz: elapsed: 18s, execs: 914454 (28070/sec), new interesting: 18 (total: 76)
+fuzz: elapsed: 21s, execs: 971270 (18937/sec), new interesting: 19 (total: 77)
+fuzz: elapsed: 24s, execs: 1048500 (25745/sec), new interesting: 22 (total: 80)
+fuzz: elapsed: 27s, execs: 1116914 (22803/sec), new interesting: 23 (total: 81)
+fuzz: elapsed: 30s, execs: 1144300 (9127/sec), new interesting: 23 (total: 81)
+fuzz: elapsed: 33s, execs: 1154792 (3497/sec), new interesting: 23 (total: 81)
+fuzz: elapsed: 36s, execs: 1154792 (0/sec), new interesting: 23 (total: 81)
+fuzz: elapsed: 39s, execs: 1154792 (0/sec), new interesting: 23 (total: 81)
+fuzz: elapsed: 42s, execs: 1154792 (0/sec), new interesting: 23 (total: 81)
+fuzz: elapsed: 45s, execs: 1154792 (0/sec), new interesting: 23 (total: 81)
+fuzz: elapsed: 48s, execs: 1154792 (0/sec), new interesting: 23 (total: 81)
+fuzz: elapsed: 51s, execs: 1154792 (0/sec), new interesting: 23 (total: 81)
+fuzz: elapsed: 54s, execs: 1154792 (0/sec), new interesting: 23 (total: 81)
+fuzz: elapsed: 57s, execs: 1154792 (0/sec), new interesting: 23 (total: 81)
+fuzz: elapsed: 1m0s, execs: 1154792 (0/sec), new interesting: 23 (total: 81)
+fuzz: elapsed: 1m3s, execs: 1198777 (14662/sec), new interesting: 24 (total: 82)
+fuzz: elapsed: 1m6s, execs: 1286007 (29077/sec), new interesting: 25 (total: 83)
+fuzz: elapsed: 1m9s, execs: 1361817 (25268/sec), new interesting: 26 (total: 84)
+fuzz: elapsed: 1m12s, execs: 1460287 (32817/sec), new interesting: 28 (total: 86)
+fuzz: elapsed: 1m15s, execs: 1583688 (41142/sec), new interesting: 31 (total: 89)
+fuzz: elapsed: 1m18s, execs: 1689859 (35382/sec), new interesting: 32 (total: 90)
+fuzz: elapsed: 1m21s, execs: 1821935 (44033/sec), new interesting: 32 (total: 90)
+fuzz: elapsed: 1m24s, execs: 1892285 (23446/sec), new interesting: 33 (total: 91)
+fuzz: elapsed: 1m27s, execs: 1995344 (34361/sec), new interesting: 35 (total: 93)
+fuzz: elapsed: 1m30s, execs: 2143330 (49328/sec), new interesting: 36 (total: 94)
+fuzz: elapsed: 1m31s, execs: 2143330 (0/sec), new interesting: 36 (total: 94)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/egress	91.833s

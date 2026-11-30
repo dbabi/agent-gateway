@@ -21,7 +21,7 @@ It has a gateway for model requests, a CONNECT proxy for package registries, and
 |                    |       |                                      |
 | npm, pip, go, curl |CONNECT| proxy: proxy.sock                    |  TCP
 | proxy password:    |------>| auth, allowlist, DNS check,          |------> allowlisted
-| the session key    |<------| pinned dial, tunnel                  |<------ registries
+| the session key    |<------| pinned dial, SNI check, tunnel       |<------ registries
 +--------------------+       |                                      |
                              | audit.jsonl: one line per decision   |
                              +--------------------------------------+
@@ -221,7 +221,7 @@ Once the body is in, `readBody` lifts the read deadline, so a long reply is not 
 | One of the six fields of check 3 | `field` | 403 | `policy.mcp_servers`, for Anthropic's `mcp_servers` only |
 | The URL of an image or a document | `url_field` | 403 | `policy.url_images`, `policy.url_documents` |
 | Any other URL key, or a file id | `url_field` | 403 | nothing |
-| A server tool | `server_tool` | 403 | `policy.server_tools`, by family (`schema.Families`) |
+| A server tool | `server_tool` | 403 | `policy.server_tools`, by family (`schema.Families`). An `mcp` tool: `policy.mcp_servers`, for Anthropic only |
 | An unknown block, source or tool type | `block_type`, `source_type`, `tool_type` | 403 | nothing |
 | A model not on the allowlist | `model` | 403 | `policy.models` |
 | An output token limit above the model's | `max_tokens` | 403 | `policy.models` |
@@ -236,7 +236,6 @@ Every `go test` checks them against the default policy, so a schema change that 
 
 | Known limit | Issue |
 |---|---|
-| `policy.mcp_servers` also opens OpenAI's hosted `mcp` tool, and its config is not checked. | [#35](https://github.com/dbabi/agent-gateway/issues/35) |
 | An allowed server tool's own config is not checked, so container ids and file ids pass inside it. | [#46](https://github.com/dbabi/agent-gateway/issues/46) |
 | `tool_choice.tools` is not checked, and the URL scan skips subtrees by key name, not by position. | [#45](https://github.com/dbabi/agent-gateway/issues/45) |
 | With `tool_search` allowed, Codex's turn after a search is refused. Other allowed server tools fail on their second turn. | [#44](https://github.com/dbabi/agent-gateway/issues/44) |
@@ -455,7 +454,7 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 ## The CONNECT proxy
 
 `Proxy.ServeConn` in [internal/egress/proxy.go](../../internal/egress/proxy.go) answers one request on each connection: a tunnel or a refusal.
-The proxy holds no secrets, and it reads no tunnel byte.
+The proxy holds no secrets. Of a tunnel's bytes it reads only the TLS ClientHello and the server's answer to it (twice, if the server asks for a retry).
 With no `proxy_listen` in the config, there is no proxy.
 
 | # | Step | Function | Refusal: status and `code` |
@@ -471,7 +470,8 @@ With no `proxy_listen` in the config, there is no proxy.
 | 9 | [DNS check of every answer](#dns-check-of-every-answer) | `Dialer.Addrs`, `CheckAddr` | 403 `non_public`, 502 `resolve_failed` |
 | 10 | [Pinned dial](#pinned-dial) | `Dialer.Dial` | 502 `dial_failed` |
 | 11 | Audit: a `connect` record with `decision: allow`, before any byte flows | `audit.Log.Write` | 503 `audit_unavailable` |
-| 12 | [Tunnel](#tunnel-and-idle) | `tunnel` | none |
+| 12 | [First record](#first-record-the-tls-server-name): after the 200, a TLS ClientHello whose SNI is the host, and a second one if the server asks for a retry | `peekRecord`, `helloSNI`, `helloRetry` | 403 `sni_mismatch`, inside the tunnel |
+| 13 | [Tunnel](#tunnel-and-idle) | `tunnel` | none |
 
 A proxy refusal is a plain HTTP reply, and the connection then closes.
 `Agent-Gateway-Denial` holds the `code`, and a `what` when there is one. For a CONNECT to `api.openai.com:443`:
@@ -542,10 +542,37 @@ The gateway's vendor connections use the same dialer.
 | The last address tried refused the connection | 502 `dial_failed`, `what=refused` |
 | Anything else, such as no route | 502 `dial_failed`, `what=blocked` |
 
-### Tunnel and idle
+### First record: the TLS server name
 
 After the `connect` record is written, the proxy answers `HTTP/1.1 200 Connection established`.
-`tunnel` then relays bytes both ways.
+A CDN serves many sites on the same addresses, and picks one by the SNI, the server name in the TLS ClientHello.
+So the proxy checks it before it relays a byte.
+
+- It peeks the tunnel's first record: at most 16 KiB, the size limit of a TLS record, within 10 s, or within `caps.proxy_idle_s` if that is shorter.
+- `helloSNI` in [internal/egress/hello.go](../../internal/egress/hello.go) parses it. It must be one whole ClientHello, and its `server_name` extension must hold exactly one `host_name`.
+- That name must be the CONNECT host. Case does not matter, in ASCII only. A trailing dot never matches.
+- The record was peeked, not read, so it goes up as it came.
+- The proxy then peeks the server's first record, within the same time, before it relays it. `helloRetry` reads it. A HelloRetryRequest asks the client for a second ClientHello. That one gets the same check, after at most one ChangeCipherSpec, because OpenSSL's server picks its site again by its name ([results/egress/sni/hrr-openssl.txt](../../results/egress/sni/hrr-openssl.txt)).
+
+Anything else gets 403 `sni_mismatch`, and the proxy closes both connections.
+The refusal is written inside the tunnel. A client that speaks plain HTTP in the tunnel reads it. A TLS client only sees its handshake fail: curl, for example, reports a TLS error, not the 403.
+
+| `what` | The first record |
+|---|---|
+| `not_tls` | Is not a TLS ClientHello: plain HTTP, another protocol, or nothing within the time. Or it is malformed, or split across two records. Or the server's answer to it did not come within the time, or is too short to show whether it asks for a retry. |
+| `no_sni` | Is a ClientHello with no server name. |
+| `ech` | Is a ClientHello with Encrypted ClientHello (ECH). Its outer name says nothing about the encrypted inner one, which is what picks the site. |
+| none | Is a ClientHello for another name. The name is not logged, because the agent picks it. |
+
+Limits of the check:
+
+- Inside the TLS session the proxy sees nothing. An HTTP `Host` header for another site behind the same CDN (domain fronting) stays invisible to it. Whether the CDN serves that site is up to the CDN.
+- Every tunnel must carry TLS. An entry for SSH, or for a plain-HTTP port such as `:80`, cannot work. Checking plain HTTP would need a `Host` header check, which the proxy does not have.
+- The proxy dials the registry before it sees the ClientHello, so a refused tunnel has opened a TCP connection to the allowlisted address. No byte goes up it.
+
+### Tunnel and idle
+
+`tunnel` relays bytes both ways, from where the checks left off: the server's first record down, and whatever the client sent after its ClientHello up.
 The proxy never terminates TLS: the agent's TLS runs end to end with the registry.
 An EOF from one side half-closes the other, so an agent that finished sending still gets its answer.
 An error on either side closes both.
@@ -555,7 +582,6 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 
 | Known limit | Issue |
 |---|---|
-| The proxy never checks the TLS SNI, the host name in the TLS hello. A tunnel to an allowlisted CDN host can reach any other name that CDN serves. | [#36](https://github.com/dbabi/agent-gateway/issues/36) |
 | The idle wait is per direction. A download is cut after 5 minutes in which the agent sent nothing, even while bytes still flow down. | [#47](https://github.com/dbabi/agent-gateway/issues/47) |
 | Connections that send no head hold every connection slot for 30 s, with no session key needed. | [#49](https://github.com/dbabi/agent-gateway/issues/49) |
 | `CheckAddr` passes some IPv6 forms of private IPv4 addresses, and NAT64 prefixes other than `64:ff9b::/96`. | [#50](https://github.com/dbabi/agent-gateway/issues/50) |
@@ -581,8 +607,8 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 | `llm` | The gateway allows or refuses a request. | `id`, `decision`. Allow: `session`, `vendor`, `endpoint`, `model`, `stream`, `server_tools`, `body.sha256`, `body.len`. Refusal: `status`, `what`, `vendor`, and when known `endpoint`, `session`, `ptr`, `name`. |
 | `llm_end` | The vendor's reply ends. | `id`, `session`, `status` (the vendor's), `outcome`, `bytes` (what reached the agent), `ms` |
 | `alert` | A reply is refused or cut for the real key or a canary, or a stream for its size. | `id`, `session`, `reason` (`reflect`, `canary_reply` or `reply_bytes`), `where` (`header`, `body` or `stream`) |
-| `connect` | The proxy allows or refuses a CONNECT. | `decision`, `session` (empty with no session key). Allow: `entry`, `addr`. Refusal: `code`, and when known `entry`, `what`. |
-| `connect_end` | A tunnel closes. | `session`, `entry`, `up` and `down` (bytes), `ms` |
+| `connect` | The proxy allows or refuses a CONNECT. A tunnel refused at a ClientHello gets a second one, a refusal with `code` `sni_mismatch`, after its allow record. | `decision`, `session` (empty with no session key). Allow: `entry`, `addr`. Refusal: `code`, and when known `entry`, `what`. |
+| `connect_end` | A tunnel closes. A tunnel refused at a ClientHello has none. | `session`, `entry`, `up` and `down` (bytes), `ms` |
 | `audit_redacted` | A record held a forbidden value. | `of`: the `type` of the record it replaced |
 
 `endpoint` is the vendor's own path, such as `/v1/messages`.
@@ -626,6 +652,7 @@ It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway, 
 | [internal/egress/check.go](../../internal/egress/check.go) | Address checks and allowlist entries | `CheckAddr`, `Private4`, `Private6`, `ParseEntry` |
 | [internal/egress/dial.go](../../internal/egress/dial.go) | DNS in the process, and pinned dialing | `Dialer.Addrs`, `Dialer.Dial`, `Dialer.Transport` |
 | [internal/egress/proxy.go](../../internal/egress/proxy.go) | The CONNECT proxy | `Proxy.Serve`, `Proxy.ServeConn`, `proxyKey`, `tunnel`, `refuse` |
+| [internal/egress/hello.go](../../internal/egress/hello.go) | A tunnel's first record and its SNI, and whether the server asks for a retry. New code, not from agentbox. | `peekRecord`, `helloSNI`, `helloRetry`, `tlsReader` |
 | [internal/audit/audit.go](../../internal/audit/audit.go) | The audit log | `Open`, `Forbid`, `Write`, `ErrSecret` |
 | [scripts/](../../scripts/) | `check.sh`, `e2e-cli.sh`, `docker-quickstart.sh`, `bench.sh`, and the Lima VM config in `vm/` | |
 | [examples/docker/](../../examples/docker/) | The Docker quickstart's config, agent image and entrypoint | |
