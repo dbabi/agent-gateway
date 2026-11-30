@@ -1,0 +1,46 @@
+# Status
+
+Updated 2026-11-29. v0 is done. It has not been published: there is no GitHub repo and no push, pending the owner's yes.
+
+## What works (each item measured, with evidence under results/)
+
+- **Claude Code 2.1.332 and Codex 0.172.0 through the gateway**, against `cmd/fake-upstream`, which checks the
+  injected key. Both CLIs ran a tool turn and exited 0, and all 4 upstream requests carried the real key.
+  Evidence: `scripts/e2e-cli.sh` and `results/e2e-cli/20261130T014605Z/`.
+- **The replay corpus** (`internal/schema/testdata/replay/`, 4 scrubbed requests) passes the default policy on every
+  `go test`. `TestReplayPins` ties it to the CLI versions pinned in `scripts/e2e-cli.sh`.
+- **Tests cover every schema refusal, cap and canary case**: URL image and PDF (both vendors), `mcp_servers`,
+  `container`, `previous_response_id`, `background`, file ids, server tools (both vendors, inside Codex namespaces and
+  search results), unknown fields and betas (with the vendor's wording), models, `max_tokens`, bad JSON, depth, value
+  count, encodings, body and gunzipped-body caps, read timeout, reply caps (buffered and streamed), per-session request
+  and tunnel caps, the box-wide connection cap, and listener limits. Canaries are tested raw, split, base64, hex,
+  JSON-escaped, in a forwarded header, in a tool input, in a reply body, and in a stream. The real key is tested
+  reflected in a body, base64, a header, and split across SSE events. The audit log is checked for secret values, and
+  an audit failure fails closed. Run `scripts/check.sh` (`results/check-20261130.txt`).
+- **The Docker quickstart from README.md, measured in a Lima VM**: Claude Code in a `--network none` container reached
+  the stand-in only through the gateway's sockets, and the proxy and gateway probes all answered as expected.
+  Evidence: `scripts/docker-quickstart.sh` and `results/docker-quickstart/`. The VM was deleted afterwards. To run it
+  again: `limactl start --name agent-gateway scripts/vm/lima.yaml`, then the command at the top of the script.
+- **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks run at
+  about 24 MB/s on a loaded shared host.
+
+## Next (in priority order)
+
+1. **Make the canary scanner faster.** At ~24 MB/s, a 1 MiB request costs 45 ms and the 32 MiB cap costs about 1.4 s.
+   The fix is one pass over the bytes for every canary and view, instead of 4 scanners × 3 views, each byte by byte.
+   About half a day.
+2. **Short-lived per-session keys**: a `session.mint` op on an admin socket, with a TTL, so sessions don't have to
+   live in the config file (brief: later).
+3. **A policy file per session**, instead of one global policy (brief: later).
+4. **Prometheus metrics**: requests, denials by `what`, upstream latency, open tunnels (brief: later).
+5. **Unescape across event boundaries**: a JSON escape split across two `partial_json` deltas is not decoded in the
+   joined-stream view (DECISIONS 6).
+6. **Run against the real vendors**, once the owner provides keys. Everything so far used fake keys and stand-ins.
+
+## Blocked / for the owner
+
+- **Publishing**: create github.com/dbabi/agent-gateway and push? It waits for a yes.
+- **Name**: agentgateway.dev is an existing project with a near-identical name. Keep the name or rename before
+  publishing?
+- **KVM**: nested virtualization works here. The Lima VM (vz, `nestedVirtualization: true`) had `/dev/kvm`. This
+  project needs no KVM run, so none are queued for the x86 PC.

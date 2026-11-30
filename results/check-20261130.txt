@@ -1,0 +1,12 @@
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	1.686s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.848s
+ok  	github.com/dbabi/agent-gateway/internal/audit	2.482s
+ok  	github.com/dbabi/agent-gateway/internal/canary	2.089s
+ok  	github.com/dbabi/agent-gateway/internal/config	2.520s
+ok  	github.com/dbabi/agent-gateway/internal/egress	2.228s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	6.578s
+ok  	github.com/dbabi/agent-gateway/internal/schema	3.460s
+ok  	github.com/dbabi/agent-gateway/internal/session	2.950s
+shellcheck: ok

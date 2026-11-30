@@ -212,6 +212,9 @@ func (s *Server) requestCanary(r *http.Request, ss *session.Session, body []byte
 	if h := sc.Hit(); h != "" {
 		return h
 	}
+	if bytes.IndexByte(body, '\\') < 0 {
+		return "" // no escape: the decoded view is the same bytes
+	}
 	u := ss.Scanner() // the body as the vendor's JSON parser reads it: escapes such as \n decoded
 	u.Write(unescapeJSON(body))
 	return u.Hit()
