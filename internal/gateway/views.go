@@ -104,8 +104,8 @@ func hex4(b []byte) (rune, int) {
 const maxLine = 4 << 20
 
 // sseText is the text a client assembles from an SSE stream's delta events: Anthropic's delta.text, partial_json and
-// thinking, OpenAI Responses' delta strings, and Chat Completions' choices[].delta content, refusal and tool-call
-// arguments.
+// thinking, OpenAI Responses' delta strings, and Chat Completions' choices[].delta content, refusal, and the name
+// and arguments of each tool call and of the deprecated function_call.
 // feed takes raw stream bytes and returns the delta text of the lines they complete.
 type sseText struct {
 	line []byte
@@ -145,12 +145,11 @@ func deltaText(line []byte) []byte {
 		Delta   json.RawMessage `json:"delta"`
 		Choices []struct {
 			Delta struct {
-				Content   *string `json:"content"`
-				Refusal   *string `json:"refusal"` // the SDKs join it into message.refusal, as content into message.content
-				ToolCalls []struct {
-					Function struct {
-						Arguments string `json:"arguments"`
-					} `json:"function"`
+				Content      *string `json:"content"`
+				Refusal      *string `json:"refusal"` // the SDKs join it into message.refusal, as content into message.content
+				FunctionCall call    `json:"function_call"`
+				ToolCalls    []struct {
+					Function call `json:"function"`
 				} `json:"tool_calls"`
 			} `json:"delta"`
 		} `json:"choices"`
@@ -180,9 +179,17 @@ func deltaText(line []byte) []byte {
 		if c.Delta.Refusal != nil {
 			out = append(out, *c.Delta.Refusal...)
 		}
+		out = append(append(out, c.Delta.FunctionCall.Name...), c.Delta.FunctionCall.Arguments...)
 		for _, t := range c.Delta.ToolCalls {
-			out = append(out, t.Function.Arguments...)
+			out = append(append(out, t.Function.Name...), t.Function.Arguments...)
 		}
 	}
 	return out
+}
+
+// call is a Chat Completions function call in a delta: a tool call's, or the deprecated function_call. The SDKs join
+// its arguments across deltas, and the Python SDK its name too.
+type call struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
 }

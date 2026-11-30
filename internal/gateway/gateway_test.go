@@ -192,14 +192,18 @@ func upstreamReply(w http.ResponseWriter, mode string, e *env) {
 		sse(text("ends with sk-ant"), "event: message_stop\ndata: {}\n\n")
 	case "canary-decoy-stream":
 		sse(text("ok"), text("token "+e.decoy))
-	case "chat-content-key-stream", "chat-refusal-key-stream", "chat-refusal-decoy-stream": // a secret split across two Chat deltas
+	case "chat-content-key-stream", "chat-refusal-key-stream", "chat-refusal-decoy-stream", "chat-toolname-key-stream",
+		"chat-toolname-decoy-stream", "chat-callname-key-stream", "chat-callargs-key-stream": // a secret split across two Chat deltas
 		field, secret := strings.Split(mode, "-")[1], realOpenAI
 		if strings.Contains(mode, "decoy") {
 			secret = e.decoy
 		}
 		delta := func(s string) string {
-			b, _ := json.Marshal(map[string]string{field: s})
-			return `data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":` + string(b) + `}]}` + "\n\n"
+			b, _ := json.Marshal(s)
+			d := fmt.Sprintf(map[string]string{"content": `{"content":%s}`, "refusal": `{"refusal":%s}`,
+				"toolname": `{"tool_calls":[{"index":0,"function":{"name":%s}}]}`, "callname": `{"function_call":{"name":%s}}`,
+				"callargs": `{"function_call":{"arguments":%s}}`}[field], b)
+			return `data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":` + d + `}]}` + "\n\n"
 		}
 		sse(delta("I can't"), delta(" help: "+secret[:20]), delta(secret[20:]))
 	case "chat-args-key", "chat-args-decoy", "responses-args-key", "responses-args-decoy":
@@ -603,8 +607,10 @@ func TestReplyChecks(t *testing.T) {
 			t.Errorf("%s: the clean chunks before the match were held back: %q", mode, b)
 		}
 	}
-	// a secret split across two Chat Completions deltas is cut, in refusal deltas as in content deltas (#34)
-	for _, mode := range []string{"chat-content-key-stream", "chat-refusal-key-stream", "chat-refusal-decoy-stream"} {
+	// a secret split across two Chat Completions deltas is cut, in refusal deltas as in content deltas, and in tool-call
+	// names and the deprecated function_call, which the SDKs join too (#34)
+	for _, mode := range []string{"chat-content-key-stream", "chat-refusal-key-stream", "chat-refusal-decoy-stream",
+		"chat-toolname-key-stream", "chat-toolname-decoy-stream", "chat-callname-key-stream", "chat-callargs-key-stream"} {
 		resp := e.post(t, "/openai/v1/chat/completions", openai("/openai/v1/chat/completions", "MODE:"+mode), nil)
 		b, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
@@ -655,8 +661,8 @@ func TestReplyChecks(t *testing.T) {
 	if resp.StatusCode != 200 || resp.Header.Get("Agent-Gateway-Denial") != "" {
 		t.Errorf("a forged denial header passed: %d %q", resp.StatusCode, resp.Header.Get("Agent-Gateway-Denial"))
 	}
-	if n := strings.Count(e.log.String(), `"type":"alert"`); n != 13 {
-		t.Errorf("%d alerts, want 13:\n%s", n, e.log)
+	if n := strings.Count(e.log.String(), `"type":"alert"`); n != 17 {
+		t.Errorf("%d alerts, want 17:\n%s", n, e.log)
 	}
 }
 
