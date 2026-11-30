@@ -1,0 +1,21 @@
+# go test -overlay <a mutant proxy.go> -race -count=1 -v -run '^TestUnauthDoesNotStarve$' ./internal/egress/
+# go test -overlay <a mutant proxy.go> -race -count=1 -v -run '^TestHeadWait$' ./internal/egress/
+# branch issue-47-egress at 8ca88d1 with one line taken out: headCame leaves the connection in the list of those that
+# wait for their head (p.heads.Remove(w)). A tunnel then still counts as waiting, so a later connection that finds
+# MaxConns of them closes it, tunnel and all, and a connection that waits alone is closed once MaxConns others have
+# come, though they sent their heads. Replaces ring-mutant.txt, recorded on f7fa65e's ring of MaxConns places, which
+# fc192c7 made this list. go version go1.26.11 darwin/arm64
+=== RUN   TestUnauthDoesNotStarve
+    egress_test.go:494: 16 silent connections (9 of them closed by now), then a session's CONNECT: 200 Connection established
+    egress_test.go:504: the tunnel after 8 more silent connections: unexpected EOF
+--- FAIL: TestUnauthDoesNotStarve (0.12s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.769s
+FAIL
+=== RUN   TestHeadWait
+    egress_test.go:535: a silent connection, while 4 others sent their heads and 1 more waits for its own: read 0, EOF after 54ms
+    egress_test.go:538: the silent connection ended after 54ms with EOF, want EOF at its 5s head timeout
+--- FAIL: TestHeadWait (0.05s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.338s
+FAIL
