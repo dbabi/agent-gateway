@@ -22,9 +22,9 @@ issues and on the project board; the wiki is synced from `docs/wiki`.
   and tunnel caps, the box-wide connection cap, and listener limits. Canaries are tested raw, split, split across
   numbered lines (`cat -n`, `nl`, `grep -n` with context lines), in `xxd` (`-e` too) and `hexdump -C` dumps (also
   after a piped command), base64, hex, JSON-escaped, in a forwarded header, in a tool input, in a reply body, and in
-  a stream. The real key is tested reflected in a body, base64, hex, the other forms the canary scan reads, a header, and split across SSE events. The audit
-  log is checked for secret values, and an audit failure fails closed. Run `scripts/check.sh`
-  (`results/check-20261130.txt`).
+  a stream. The real key is tested reflected in a body, base64, hex, the other forms the canary scan reads, a header,
+  and split across SSE events. The audit log is checked for secret values, and an audit failure fails closed. Run
+  `scripts/check.sh` (`results/check-20261130.txt`).
 - **The Docker quickstart from README.md, measured in a Lima VM**: Claude Code in a `--network none` container reached
   the stand-in only through the gateway's sockets, and the proxy and gateway probes all answered as expected. Re-run
   on main 99a4968 with the SNI check (#36): TLS that names the allowlisted host passes, plain HTTP in a tunnel is
