@@ -44,16 +44,16 @@ Each decision, and why. Newest last.
 12. **`unsafe_test_hosts`** maps names to loopback with no DNS and no check, so stand-in upstreams go through the same
     pinned-dial path. It is loopback-only, and every name logs a warning at start.
 13. **Denials use the vendor's error envelope**, with an `agent_gateway` member, an `Agent-Gateway-Denial` header and
-    `x-should-retry: false` (true only for 429 and 503 `body_slots`). A beta or unknown field gets 400 with the vendor's wording, so Claude
-    Code retries without it (measured: 4 betas, 4 retries). Everything else gets 403. Unknown endpoints get 404.
+    `x-should-retry: false` (true only for 429 and 503 `body_slots`). A beta or unknown field gets 400 with the
+    vendor's wording, so Claude Code retries without it (measured: 4 betas, 4 retries). Everything else gets 403.
+    Unknown endpoints get 404.
 14. **Codex's client-run `tool_search` is admitted.** Codex 0.172 sends `{"type":"tool_search","execution":"client"}`
     and runs the search itself over its own deferred tools, so the vendor fetches nothing. Only that exact shape
     passes. A replayed `tool_search_output` has its tools checked like a tools list, so a server tool can't come back
     in a search result.
 15. **The audit log refuses secrets.** Every configured real key, session key and canary is forbidden. A record that
     holds one (raw, JSON-escaped, or as the canary scanner finds it: split, base64 or hex) is replaced with an
-    `audit_redacted` line, and the write fails. The request path
-    treats any audit failure as "do not forward" (503).
+    `audit_redacted` line, and the write fails. The request path treats any audit failure as "do not forward" (503).
 16. **The e2e runs the real CLIs on the host, with an empty HOME and `env -i`.** This means no login, no Bedrock, and
     no user config. A wrapper script that needs the real HOME is skipped by pointing `CODEX=` or `CLAUDE=` at the binary itself.
 17. **The Docker quickstart was measured in my own Lima VM** (vz, 2 vCPU, 4 GiB, Ubuntu 24.04, `docker.io`). colima was
