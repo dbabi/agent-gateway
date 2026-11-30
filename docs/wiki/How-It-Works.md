@@ -470,9 +470,9 @@ With no `proxy_listen` in the config, there is no proxy.
 
 | # | Step | Function | Refusal: status and `code` |
 |---|---|---|---|
-| 1 | Connection cap: `caps.max_conns` connections at once, across the proxy's listeners (default 64) | `Proxy.Serve` | 503 `too_many_conns` |
-| 2 | Request head: one request, at most 16 KiB, within 30 s | `Proxy.ServeConn` | none: the connection closes |
-| 3 | [Auth](#auth) | `proxyKey`, `session.Store.Find` | 407 `proxy_auth` |
+| 1 | Request head: one request, at most 16 KiB, within 5 s. At most `caps.max_conns` connections wait for theirs at once (default 64): a new one closes the one that has waited longest. | `Proxy.ServeConn`, `awaitHead` | none: the connection closes |
+| 2 | [Auth](#auth) | `proxyKey`, `session.Store.Find` | 407 `proxy_auth` |
+| 3 | Connection cap: `caps.max_conns` connections whose session key checked out, across the proxy's listeners (default 64) | `Proxy.ServeConn` | 503 `too_many_conns` |
 | 4 | Method: CONNECT only | `Proxy.ServeConn` | 405 `plain_http` |
 | 5 | [Target](#allowlist-and-vendor-refusal) | `ParseEntry` | 403 `not_allowlisted` |
 | 6 | [Vendor refusal](#allowlist-and-vendor-refusal) | `Proxy.ServeConn` | 403 `llm_vendor` |
@@ -503,6 +503,10 @@ Connection: close
 It reads the password of `Basic`, or its user name when the password is empty, or a `Bearer` token.
 npm, pip, go and curl send it from `HTTPS_PROXY`, as in `HTTPS_PROXY=http://agent:<session key>@127.0.0.1:18121`.
 With no valid session key, the reply is 407, with `Proxy-Authenticate: Basic realm="agent-gateway"`.
+
+A connection takes one of the `caps.max_conns` slots only once its session key checks out, so a client with no key never holds one.
+Until its head comes, a connection waits among at most `caps.max_conns` others that have sent none yet. A new one closes the one that has waited longest: a client sends its CONNECT at once, so that one is likely to send none.
+So silent connections with no key can't starve a session of tunnels. The sessions share the slots, though: two sessions at the default `session_conns` (32) can fill the default 64.
 
 `proxy.require_session: false` lets a CONNECT through with no session key.
 Then any local process that can reach the socket can use the proxy, with no tunnel cap per session.
@@ -593,7 +597,6 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 
 | Known limit | Issue |
 |---|---|
-| Connections that send no head hold every connection slot for 30 s, with no session key needed. | [#49](https://github.com/dbabi/agent-gateway/issues/49) |
 | `CheckAddr` passes some IPv6 forms of private IPv4 addresses, and NAT64 prefixes other than `64:ff9b::/96`. | [#50](https://github.com/dbabi/agent-gateway/issues/50) |
 | Lookups use the name as written, so a search domain in `resolv.conf` can answer for it. | [#64](https://github.com/dbabi/agent-gateway/issues/64) |
 

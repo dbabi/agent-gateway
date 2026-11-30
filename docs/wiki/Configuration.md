@@ -360,7 +360,7 @@ A negative cap is refused: `config: caps: no cap may be negative`.
 | `max_reply_bytes` | 67108864 (64 MiB) | A reply, buffered or streamed | 502 `reply_bytes`, or the stream is cut |
 | `max_bodies` | 6 | Request bodies read and checked at once, across all sessions. One session holds at most half of them (at least 1). | The request waits up to 5 s, or half of `body_timeout_s` if that is shorter, then gets 503 `body_slots` |
 | `body_timeout_s` | 60 | Seconds for a request body to arrive in full, from the end of its headers. The headers have 30 s of their own. On the model API it is also the HTTP server's read timeout, from the start of a request: a last bound for a body that no handler reads. | 408 `read_timeout`, or the connection closes |
-| `max_conns` | 64 | On the model API: connections at once, on each listener. On the proxy: connections at once, across all proxy listeners. | On the model API, a new connection waits. On the proxy, it gets 503 `too_many_conns`. |
+| `max_conns` | 64 | On the model API: connections at once, on each listener. On the proxy: connections whose session key checked out, across all proxy listeners, and apart from those, connections that have not sent their CONNECT yet. | On the model API, a new connection waits. On the proxy, a CONNECT with a good key gets 503 `too_many_conns`, and a new connection closes the one that has waited longest for its CONNECT. |
 | `session_requests` | 8 | Model requests in flight, per session | 429 `session_requests` |
 | `session_conns` | 32 | Proxy tunnels open, per session | 429 `session_conns` |
 | `proxy_idle_s` | 300 (5 minutes) | Seconds a tunnel may go with no byte moving either way. A long one-way download or upload is not idle. | The tunnel closes |
@@ -374,7 +374,7 @@ Open bugs:
 - `check` accepts values so large that they overflow. At `max_reply_bytes` 9223372036854775807, every buffered reply reaches the agent with its status and an empty body, and the cap never cuts a stream. A `body_timeout_s` above 9223372036 wraps around to some other timeout, or to none. Keep caps near their defaults. Fix planned: [#51](https://github.com/dbabi/agent-gateway/issues/51).
 - `max_bodies`: the canary scans run after the slot is freed, so the cap does not bound them ([#58](https://github.com/dbabi/agent-gateway/issues/58)).
 - `max_conns` on the model API: a connection takes a slot before its request headers are read, and they have 30 seconds. So connections with no key can hold every slot, 30 seconds at a time, with headers they never finish.
-- `max_conns` on the proxy: a connection takes a slot before its session key is checked. So connections with no key can hold every slot, 30 seconds at a time. Two sessions at the default `session_conns` also fill the default 64. Fix planned: [#49](https://github.com/dbabi/agent-gateway/issues/49).
+- `max_conns` on the proxy is shared by every session: two sessions at the default `session_conns` (32) can fill the default 64, and starve a third. Set `max_conns` to at least the number of sessions times `session_conns`.
 
 ### Limits you cannot set
 
@@ -384,7 +384,7 @@ Open bugs:
 | JSON values in a request body | 262144 |
 | `Content-Encoding` of a request body | `identity` or `gzip` |
 | Request headers on the model API | 64 KiB, sent within 30 seconds |
-| A CONNECT request to the proxy | 16 KiB, sent within 30 seconds |
+| A CONNECT request to the proxy | 16 KiB, sent within 5 seconds |
 
 ## `proxy`
 

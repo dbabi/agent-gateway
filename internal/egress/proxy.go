@@ -34,7 +34,8 @@ type Proxy struct {
 	// RequireSession refuses a CONNECT with no session key in Proxy-Authorization (407).
 	RequireSession bool
 	Audit          *audit.Log
-	// MaxConns caps the connections served at once, box-wide; a session's own cap is its TryConn.
+	// MaxConns caps, box-wide, the connections whose session key checked out (a session's own cap is its TryConn),
+	// and apart from them the connections whose head has not come yet: past that, a new one closes the oldest.
 	MaxConns int
 	// Idle closes a tunnel that moved no byte either way for this long.
 	Idle time.Duration
@@ -43,11 +44,14 @@ type Proxy struct {
 
 	once  sync.Once
 	slots chan struct{}
+	mu    sync.Mutex
+	heads []net.Conn // a ring of the connections whose head has not come yet; heads[next] is the oldest
+	next  int
 }
 
 const (
 	maxHead        = 16 << 10
-	headTimeout    = 30 * time.Second
+	headTimeout    = 5 * time.Second // a client sends its CONNECT at once
 	connectTimeout = 30 * time.Second
 	helloTimeout   = 10 * time.Second // for a tunnel's first record, or Idle if that is shorter
 )
@@ -70,41 +74,41 @@ func Accept(ln net.Listener) (net.Conn, error) {
 
 // Serve accepts on ln until it is closed.
 func (p *Proxy) Serve(ln net.Listener) error {
-	p.once.Do(func() { p.slots = make(chan struct{}, max(p.MaxConns, 1)) })
 	for {
 		c, err := Accept(ln)
 		if err != nil {
 			return err
 		}
-		select {
-		case p.slots <- struct{}{}:
-			go func() {
-				defer func() { <-p.slots }()
-				p.ServeConn(c)
-			}()
-		default:
-			go func() {
-				p.refuse(c, nil, "", 503, "too_many_conns", "")
-				c.Close()
-			}()
-		}
+		go p.ServeConn(c)
 	}
 }
 
 // ServeConn answers one connection: one request, then a tunnel or a refusal.
 func (p *Proxy) ServeConn(c net.Conn) {
 	defer c.Close()
+	p.once.Do(func() {
+		n := max(p.MaxConns, 1)
+		p.slots, p.heads = make(chan struct{}, n), make([]net.Conn, n)
+	})
+	i := p.awaitHead(c)
 	lr := &io.LimitedReader{R: c, N: maxHead}
 	br := bufio.NewReaderSize(lr, maxRecord) // room to peek a tunnel's first record
 	c.SetReadDeadline(time.Now().Add(headTimeout))
 	req, err := http.ReadRequest(br)
-	if err != nil {
-		return // no request: nothing to answer
+	if !p.headCame(c, i) || err != nil {
+		return // no request, or a newer connection closed this one: nothing to answer
 	}
 	c.SetReadDeadline(time.Time{})
 	s := p.Sessions.Find(proxyKey(req.Header.Get("Proxy-Authorization")))
 	if s == nil && p.RequireSession {
 		p.refuse(c, nil, "", 407, "proxy_auth", "")
+		return
+	}
+	select { // a box-wide slot only now: a connection that sent no head, or a wrong key, never holds one
+	case p.slots <- struct{}{}:
+		defer func() { <-p.slots }()
+	default:
+		p.refuse(c, s, "", 503, "too_many_conns", "")
 		return
 	}
 	if req.Method != http.MethodConnect {
@@ -213,6 +217,31 @@ func (p *Proxy) ServeConn(c net.Conn) {
 	tsent, tgot := tunnel(c, br, up, ub, p.Idle)
 	p.Audit.Write(map[string]any{"type": "connect_end", "session": name(s), "entry": e.String(), "up": sent + tsent,
 		"down": got + tgot, "ms": time.Since(start).Milliseconds()})
+}
+
+// awaitHead puts c in the ring of connections whose head has not come yet, and returns its place. The one whose place
+// it takes is closed: the oldest, and a client sends its head at once, so that one is likely to send none.
+func (p *Proxy) awaitHead(c net.Conn) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	i := p.next
+	p.next = (i + 1) % len(p.heads)
+	if old := p.heads[i]; old != nil {
+		old.Close()
+	}
+	p.heads[i] = c
+	return i
+}
+
+// headCame takes c out of the ring. It is false if a newer connection took c's place, and closed it.
+func (p *Proxy) headCame(c net.Conn, i int) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.heads[i] != c {
+		return false
+	}
+	p.heads[i] = nil
+	return true
 }
 
 func name(s *session.Session) string {

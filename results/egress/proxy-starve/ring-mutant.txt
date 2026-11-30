@@ -1,0 +1,10 @@
+# go test -overlay <a mutant proxy.go> -race -count=1 -v -run '^TestUnauthDoesNotStarve$' ./internal/egress/
+# the fix with one line taken out: headCame leaves the connection in the ring (p.heads[i] = nil), so a later
+# connection that takes its place closes it, tunnel and all; go version go1.26.11 darwin/arm64
+=== RUN   TestUnauthDoesNotStarve
+    egress_test.go:435: 16 silent connections (9 of them closed by now), then a session's CONNECT: 200 Connection established
+    egress_test.go:445: the tunnel after 8 more silent connections: unexpected EOF
+--- FAIL: TestUnauthDoesNotStarve (0.12s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.339s
+FAIL

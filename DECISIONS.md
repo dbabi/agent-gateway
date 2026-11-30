@@ -131,3 +131,12 @@ Each decision, and why. Newest last.
     `net/http` does for the errors it calls temporary. A listener that still stops is logged and takes no other with
     it: `serve` goes on until a signal or until the last listener stops, then returns the error, so the process exits
     1 and a supervisor sees it.
+28. **A proxy connection takes a box-wide slot only once its session key checks out** (#49). It took one as it was
+    accepted, and had 30 s to send its head, so `max_conns` silent connections with no key starved every session
+    with 503 `too_many_conns`. The slot is now taken after the key check (after the head, with `require_session:
+    false`), and the head has 5 s: a client sends its CONNECT at once. Until then a connection waits in a ring of
+    `max_conns` places, and a new one closes the one whose place it takes, the oldest. A cap that refused new
+    connections once full would let silent ones starve the sessions again, 5 s at a time; with the ring, a
+    session's CONNECT is lost only if `max_conns` connections arrive while its head is on its way. Silent
+    connections no longer get a refusal or an audit record each. Not done: the config does not refuse a
+    `max_conns` below sessions times `session_conns`, so two sessions at the defaults can still fill the 64 slots.

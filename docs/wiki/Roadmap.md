@@ -57,7 +57,7 @@ Status: **next**. [Milestone 2 on GitHub](https://github.com/dbabi/agent-gateway
 The first code audit found 44 problems in v0: 12 high priority, 18 medium and 14 low. Until they are fixed, expect these limits:
 
 - Some splits and encodings of a secret get past the canary and real-key checks, for example [#56](https://github.com/dbabi/agent-gateway/issues/56).
-- Any client that can reach a listener can stall other sessions, even with no session key. It can hold the proxy's connections ([#49](https://github.com/dbabi/agent-gateway/issues/49)), or the gateway's, 30 seconds at a time, with request headers it never finishes.
+- Any client that can reach the gateway's listener can stall other sessions, even with no session key. It can hold the gateway's connections, 30 seconds at a time, with request headers it never finishes.
 
 ### High priority
 
@@ -89,7 +89,7 @@ The first code audit found 44 problems in v0: 12 high priority, 18 medium and 14
 | [#46](https://github.com/dbabi/agent-gateway/issues/46) | Schemas | The config of an allowed server tool is not checked, so container ids and `file_ids` pass. |
 | [#47](https://github.com/dbabi/agent-gateway/issues/47) | Proxy | **Fixed.** The idle timeout ran per direction, so it cut a long one-way download or upload, 5 minutes in by default. Now a tunnel is idle only when no byte moves either way. |
 | [#48](https://github.com/dbabi/agent-gateway/issues/48) | Proxy | **Fixed.** An accept error such as EMFILE (too many open files) stopped the whole gateway, with exit code 0. Now an accept error is retried after a pause that doubles from 5 ms to 1 s. A listener that still stops takes no other with it, and the process then exits non-zero. |
-| [#49](https://github.com/dbabi/agent-gateway/issues/49) | Proxy | Connections that never send a session key can fill the proxy's connection cap for 30 s at a time and starve every session. |
+| [#49](https://github.com/dbabi/agent-gateway/issues/49) | Proxy | **Fixed.** Connections that never sent a session key could fill the proxy's connection cap for 30 s at a time and starve every session. Now a connection takes a slot only once its key checks out. Until then it has 5 s to send its CONNECT, and a new connection closes the one that has waited longest, past `caps.max_conns` of them. |
 | [#50](https://github.com/dbabi/agent-gateway/issues/50) | Proxy | The address check passes some IPv6 forms of private IPv4 addresses: `::/96`, `::ffff:0:0:0/96`, and NAT64 prefixes other than `64:ff9b::/96`. |
 | [#51](https://github.com/dbabi/agent-gateway/issues/51) | Config | A very large cap value overflows and turns off the reply cap and the body timeout. `check` still says the config is ok. |
 | [#52](https://github.com/dbabi/agent-gateway/issues/52) | Binary | A second `serve` with the same config, or a failed bind, removes the running instance's Unix socket. |

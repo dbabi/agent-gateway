@@ -378,14 +378,13 @@ func TestProxyCaps(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("after the idle close: %d", resp.StatusCode)
 	}
-	// the box-wide cap
+	// the box-wide cap: a tunnel holds the one slot
 	g := newHarness(t, func(p *Proxy) { p.MaxConns = 1; p.RequireSession = false })
-	hold, err := net.Dial("tcp", g.addr) // holds the one slot: no request head yet
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, hold, hbr := g.connect(t, "pub.example:443", "", hello...)
 	defer hold.Close()
-	time.Sleep(50 * time.Millisecond)
+	if _, err := io.ReadFull(hbr, make([]byte, len(hello))); err != nil {
+		t.Fatalf("the tunnel that holds the slot: %v", err)
+	}
 	resp, c5, _ := g.connect(t, "pub.example:443", "")
 	c5.Close()
 	if resp.StatusCode != 503 {
@@ -399,6 +398,52 @@ func TestProxyCaps(t *testing.T) {
 		t.Fatal("an oversized head was answered")
 	}
 	c6.Close()
+}
+
+// TestUnauthDoesNotStarve: a connection takes a box-wide slot only once its session key checks out. Until its head
+// comes it waits among at most MaxConns others, and a new one closes the oldest, so connections that send nothing
+// can't starve a session's CONNECT (#49).
+func TestUnauthDoesNotStarve(t *testing.T) {
+	h := newHarness(t, nil)
+	n := h.p.MaxConns
+	var closed atomic.Int32
+	hold := func(k int) { // k connections that send nothing, each counted once the proxy closes it
+		for range k {
+			c, err := net.Dial("tcp", h.addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { c.Close() })
+			go func() { io.Copy(io.Discard, c); closed.Add(1) }()
+		}
+	}
+	// gone waits up to 2 s for want of the silent connections to close, then 50 ms more, and counts them
+	gone := func(want int) int {
+		for end := time.Now().Add(2 * time.Second); int(closed.Load()) < want && time.Now().Before(end); {
+			time.Sleep(10 * time.Millisecond)
+		}
+		time.Sleep(50 * time.Millisecond)
+		return int(closed.Load())
+	}
+	hold(2 * n) // as many as the box has slots, then as many again
+	if k := gone(n); k != n {
+		t.Fatalf("%d of %d silent connections closed, want %d", k, 2*n, n)
+	}
+	hello := record(sni("pub.example"))
+	resp, c, br := h.connect(t, "pub.example:443", basic(h.key), hello...)
+	defer c.Close()
+	t.Logf("%d silent connections (%d of them closed by now), then a session's CONNECT: %s", 2*n, closed.Load(),
+		strings.TrimSpace(resp.Status+" "+resp.Header.Get("Agent-Gateway-Denial")))
+	if resp.StatusCode != 200 {
+		t.Fatalf("a session's CONNECT after %d silent connections: %s", 2*n, resp.Status)
+	}
+	// a tunnel waits for no head, so a whole new round of silent connections leaves it open
+	hold(n)
+	gone(2 * n)
+	c.Write([]byte("still open"))
+	if _, err := io.ReadFull(br, make([]byte, len(hello)+len("still open"))); err != nil {
+		t.Fatalf("the tunnel after %d more silent connections: %v", n, err)
+	}
 }
 
 // TestProxyOneWayStream: a tunnel is idle only when no byte moves either way, so a download whose client sends nothing
