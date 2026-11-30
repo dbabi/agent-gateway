@@ -1,6 +1,7 @@
 # Status
 
-Updated 2026-11-29. v0 is done. It has not been published: there is no GitHub repo and no push, pending the owner's yes.
+Updated 2026-11-29. v0 is done and public at https://github.com/dbabi/agent-gateway. CI (unit on amd64 and arm64, lint,
+docker build) runs on every push, and the `main` ruleset requires `test` and `lint`.
 
 ## What works (each item measured, with evidence under results/)
 
@@ -39,7 +40,6 @@ Updated 2026-11-29. v0 is done. It has not been published: there is no GitHub re
 
 ## Blocked / for the owner
 
-- **Publishing**: create github.com/dbabi/agent-gateway and push? It waits for a yes.
 - **Name**: agentgateway.dev is an existing project with a near-identical name. Keep the name or rename before
   publishing?
 - **KVM**: nested virtualization works here. The Lima VM (vz, `nestedVirtualization: true`) had `/dev/kvm`. This
