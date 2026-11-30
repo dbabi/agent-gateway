@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -442,6 +443,60 @@ func TestSessionRequests(t *testing.T) {
 	}
 	if resp := e.post(t, "/anthropic/v1/messages", msg("hi"), nil); resp.StatusCode != 200 {
 		t.Fatalf("after the slots freed: %d", resp.StatusCode)
+	}
+}
+
+// A session that stalls its bodies holds only its share of the body slots (#29). Another session's request gets a
+// slot at once, and a request that waits for one gets 503 body_slots, retryable, once its wait is up.
+func TestCrossSessionBodySlots(t *testing.T) {
+	other := canary.Mint()
+	e := newEnv(t, func(s *Server) {
+		s1 := s.Sessions.All()[0]
+		st, err := session.NewStore([]session.Session{{Name: "s1", Key: s1.Key, Canaries: s1.Canaries}, {Name: "s2", Key: other}}, 8, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Sessions = st
+		s.Audit.Forbid(other)
+		s.Caps.BodyTimeout = 3 * time.Second
+	})
+	start := time.Now()
+	results := make(chan string, DefaultCaps.MaxBodies)
+	block := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(block) })
+	defer unblock()
+	for range DefaultCaps.MaxBodies { // s1: as many bodies as there are slots, each stalled after its first bytes
+		pr, pw := io.Pipe()
+		go func() { pw.Write([]byte(`{"model":`)); <-block; pw.Close() }()
+		go func() {
+			r, _ := http.NewRequest("POST", e.gw.URL+"/anthropic/v1/messages", pr)
+			r.Header.Set("X-Api-Key", e.key)
+			resp, err := http.DefaultClient.Do(r)
+			if err != nil {
+				results <- err.Error()
+				return
+			}
+			status, what, _ := denial(t, resp)
+			results <- fmt.Sprintf("%d %s retry=%s", status, what, resp.Header.Get("X-Should-Retry"))
+		}()
+	}
+	time.Sleep(300 * time.Millisecond)
+	t0 := time.Now()
+	resp := e.post(t, "/anthropic/v1/messages", msg("hi"), map[string]string{"X-Api-Key": other})
+	took := time.Since(t0)
+	resp.Body.Close()
+	t.Logf("s2's request while s1 stalls %d bodies: %d in %v", DefaultCaps.MaxBodies, resp.StatusCode, took.Round(time.Millisecond))
+	if resp.StatusCode != 200 || took > time.Second {
+		t.Fatalf("s2's request: %d after %v, while s1 stalls its bodies", resp.StatusCode, took)
+	}
+	time.Sleep(time.Until(start.Add(2 * time.Second))) // s1's waiters give up at 1.5 s; its bodies time out at 3 s
+	unblock()
+	got := map[string]int{}
+	for range DefaultCaps.MaxBodies {
+		got[<-results]++
+	}
+	if want := map[string]int{"503 body_slots retry=true": 3, "400 field retry=false": 3}; !maps.Equal(got, want) {
+		t.Errorf("s1's requests: %v, want %v", got, want)
 	}
 }
 

@@ -62,7 +62,7 @@ The first step that fails answers the agent, and the vendor gets nothing.
 | 1 | [Connection cap](#1-connection-cap) | `limit` in `cmd/agent-gateway/main.go` | none: the connection waits |
 | 2 | [Route](#2-route) | `Server.serve`, `schema.Endpoints` | 404 `endpoint` |
 | 3 | [Session](#3-session) | `clientKey`, `session.Store.Find` | 401 `session` |
-| 4 | [Slots](#4-slots) | `Session.TryLLM`, then a body slot | 429 `session_requests` |
+| 4 | [Slots](#4-slots) | `Session.TryLLM`, then a body slot | 429 `session_requests`, 503 `body_slots` |
 | 5 | [Body caps](#5-body-caps) | `Server.readBody` | 413 `body_bytes` or `decoded_bytes`, 408 `read_timeout`, 400 `field` |
 | 6 | [Schema](#6-schema) | `schema.Validate` | 400 or 403, with a `what` for each check |
 | 7 | [Betas](#7-betas) | `schema.CheckBetas` | 400 `beta_header` |
@@ -82,7 +82,7 @@ It uses the vendor's own error envelope, so the agent's SDK raises its usual err
 - `agent_gateway.what` and the `Agent-Gateway-Denial` header say what was refused.
 - `agent_gateway.id` is the request's id. The request's audit records carry the same `id`.
 - `ptr` is a JSON pointer to the refused field, such as `/messages/0/content/0/source/url`.
-- `X-Should-Retry` is `false`, except on a 429.
+- `X-Should-Retry` is `false`, except on a 429 and a 503 `body_slots`.
 - A refusal quotes the request only in the vendors' grammar: a beta name, a type name or `ptr`. `ptr` is built from the request's own key names.
 - A refusal made before the session check, 404 `endpoint` or 401 `session`, carries `Connection: close`, so one connection can't pipeline refusals. Past 10 a second, such a refusal gets no record or `DENY` line of its own: one `llm` record a second counts them in `suppressed`, with one `DENY suppressed=` line.
 
@@ -113,7 +113,7 @@ For an OpenAI request with the `web_search` server tool, the body is:
 | 413 | `request_too_large` | `body_bytes`, `decoded_bytes` |
 | 429 | `rate_limit_error` | `session_requests` |
 | 502 | `api_error` | `upstream`, `upstream_key`, `canary_reply`, `reply_bytes` |
-| 503 | `overloaded_error` | `audit_unavailable` |
+| 503 | `overloaded_error` | `body_slots`, `audit_unavailable` |
 
 ### 1. Connection cap
 
@@ -173,13 +173,13 @@ Sessions live in the config file. Short-lived session keys over an admin socket 
 | Slot | Config field | Default | Scope | When no slot is free |
 |---|---|---|---|---|
 | Model requests in flight | `caps.session_requests` | 8 | One session. The slot is held until the reply ends. | 429 `session_requests`, with `X-Should-Retry: true` |
-| Bodies read and checked at once | `caps.max_bodies` | 6 | All sessions | The request waits for a free slot. |
+| Bodies read and checked at once | `caps.max_bodies` | 6 | All sessions. One session holds at most half of them (at least 1). | The request waits up to 5 s, or half of `caps.body_timeout_s` if that is shorter, then gets 503 `body_slots`, with `X-Should-Retry: true`. |
 
-A request takes its body slot before `readBody`, and gives it back after `schema.Validate`.
+A request takes one of its session's share of the body slots, then a body slot, before `readBody`. It gives both back after `schema.Validate`.
+So one session that stalls its bodies holds only its share, and the other sessions still get slots.
 
 | Known limit | Issue |
 |---|---|
-| One session's slow bodies can hold every body slot, and stall all other sessions. | [#29](https://github.com/dbabi/agent-gateway/issues/29) |
 | A panic in `readBody` or `schema.Validate` never gives back its body slot. After `caps.max_bodies` such panics, every request waits at this step for a slot that never comes back. | [#40](https://github.com/dbabi/agent-gateway/issues/40) |
 | The canary scan runs after the body slot is given back, so `max_bodies` does not bound it. | [#58](https://github.com/dbabi/agent-gateway/issues/58) |
 
@@ -191,7 +191,7 @@ A request takes its body slot before `readBody`, and gives it back after `schema
 |---|---|---|---|
 | Body bytes as sent | `caps.max_body_bytes` | 32 MiB | 413 `body_bytes` |
 | Body bytes after gunzip | `caps.max_body_bytes` | 32 MiB | 413 `decoded_bytes` |
-| Time to send the whole body | `caps.body_timeout_s` | 60 s | 408 `read_timeout` |
+| Time to send the whole body, from the request's arrival | `caps.body_timeout_s` | 60 s | 408 `read_timeout` |
 
 `Content-Encoding` may be absent, `identity`, or `gzip` once.
 Anything else, or a broken gzip stream, gets 400 `field`: `Content-Encoding: only identity and gzip are accepted`.

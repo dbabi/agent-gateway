@@ -361,20 +361,20 @@ A negative cap is refused: `config: caps: no cap may be negative`.
 |---|---|---|---|
 | `max_body_bytes` | 33554432 (32 MiB) | A request body as sent, and again after gunzip | 413 `body_bytes`, or 413 `decoded_bytes` |
 | `max_reply_bytes` | 67108864 (64 MiB) | A reply, buffered or streamed | 502 `reply_bytes`, or the stream is cut |
-| `max_bodies` | 6 | Request bodies read and checked at once, across all sessions | The request waits for a free slot |
-| `body_timeout_s` | 60 | Seconds for a request body to arrive in full, once the gateway starts to read it | 408 `read_timeout` |
+| `max_bodies` | 6 | Request bodies read and checked at once, across all sessions. One session holds at most half of them (at least 1). | The request waits up to 5 s, or half of `body_timeout_s` if that is shorter, then gets 503 `body_slots` |
+| `body_timeout_s` | 60 | Seconds for a request body to arrive in full, from the request's arrival | 408 `read_timeout` |
 | `max_conns` | 64 | On the model API: connections at once, on each listener. On the proxy: connections at once, across all proxy listeners. | On the model API, a new connection waits. On the proxy, it gets 503 `too_many_conns`. |
 | `session_requests` | 8 | Model requests in flight, per session | 429 `session_requests` |
 | `session_conns` | 32 | Proxy tunnels open, per session | 429 `session_conns` |
 | `proxy_idle_s` | 300 (5 minutes) | Seconds either direction of a tunnel may go without a byte | The tunnel closes |
 
 The first four defaults are `DefaultCaps` in [internal/gateway/gateway.go](../../internal/gateway/gateway.go). The other four are set in [internal/config/config.go](../../internal/config/config.go).
-On the model API, a 429 refusal carries `x-should-retry: true`, and every other refusal carries `false`.
+On the model API, a 429 refusal and a 503 `body_slots` carry `x-should-retry: true`, and every other refusal carries `false`.
 
 Open bugs:
 
 - `check` accepts values so large that they overflow. At `max_reply_bytes` 9223372036854775807, every buffered reply reaches the agent with its status and an empty body, and the cap never cuts a stream. A `body_timeout_s` above 9223372036 wraps around to some other timeout, or to none. Keep caps near their defaults. Fix planned: [#51](https://github.com/dbabi/agent-gateway/issues/51).
-- `max_bodies`: one session with slow request bodies can hold every slot and stall the other sessions ([#29](https://github.com/dbabi/agent-gateway/issues/29)). The canary scans run after the slot is freed, so the cap does not bound them ([#58](https://github.com/dbabi/agent-gateway/issues/58)).
+- `max_bodies`: the canary scans run after the slot is freed, so the cap does not bound them ([#58](https://github.com/dbabi/agent-gateway/issues/58)).
 - `max_conns` on the model API: a client that sends its headers and then holds back the body keeps its slot. It needs no session key to do this. Fix planned: [#37](https://github.com/dbabi/agent-gateway/issues/37).
 - `max_conns` on the proxy: a connection takes a slot before its session key is checked. So connections with no key can hold every slot, 30 seconds at a time. Two sessions at the default `session_conns` also fill the default 64. Fix planned: [#49](https://github.com/dbabi/agent-gateway/issues/49).
 - `proxy_idle_s` times each direction alone. A download where the client sends nothing for longer than `proxy_idle_s` is cut while bytes still flow down. A long upload is cut the same way. Fix planned: [#47](https://github.com/dbabi/agent-gateway/issues/47).

@@ -500,7 +500,7 @@ Date: Mon, 30 Nov 2026 06:07:04 GMT
 |---|---|
 | Status | `400` for a beta, and for a `field` refusal with the vendor's own wording: an unknown field, a wrong type or value, JSON that is malformed or nested too deep, or a bad `Content-Encoding`. `403` for most other refusals, including the fields refused at any value, such as `mcp_servers` and `container`. [How It Works](How-It-Works.md#refusals) lists every status. |
 | `Agent-Gateway-Denial` | What was refused (`what`), and the request's `id`. |
-| `X-Should-Retry` | `false`, except on a 429. |
+| `X-Should-Retry` | `false`, except on a 429 and a 503 `body_slots`. |
 | `error` | The vendor's own error envelope, so the client raises its usual error. A refusal on an OpenAI route uses OpenAI's envelope. |
 | `agent_gateway.ptr` | A JSON pointer: the path to the refused field in the request body. |
 

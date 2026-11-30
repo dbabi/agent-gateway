@@ -45,9 +45,13 @@ type Upstream struct {
 type Caps struct {
 	MaxBody     int64         // a request body as sent, and decoded
 	MaxReply    int64         // a reply's bytes, buffered or streamed
-	MaxBodies   int           // request bodies read and checked at once, across every session
-	BodyTimeout time.Duration // a request body must arrive within this
+	MaxBodies   int           // request bodies read and checked at once, across every session; half (at least 1) per session
+	BodyTimeout time.Duration // a request body must arrive within this of the request's own arrival
 }
+
+// slotWait bounds the wait for a body slot, and so does half of BodyTimeout, so a body that got one late still has
+// at least half its time to arrive. Past it, the request gets 503 body_slots, which the client may retry.
+const slotWait = 5 * time.Second
 
 // DefaultCaps are agentbox's: Anthropic's own 32 MiB request limit, 64 MiB of reply, 6 bodies at once.
 var DefaultCaps = Caps{MaxBody: 32 << 20, MaxReply: 64 << 20, MaxBodies: 6, BodyTimeout: 60 * time.Second}
@@ -62,7 +66,8 @@ type Server struct {
 	Caps      Caps
 
 	once   sync.Once
-	bodies chan struct{}
+	bodies chan struct{}                      // the body slots
+	shares map[*session.Session]chan struct{} // each session's share of them
 	pre    preAuth
 }
 
@@ -79,9 +84,15 @@ type preAuth struct {
 	dropped int       // refusals given none, not yet in a suppressed record
 }
 
-// Handler serves every route.
+// Handler serves every route. Sessions and Caps must not change after it is called.
 func (s *Server) Handler() http.Handler {
-	s.once.Do(func() { s.bodies = make(chan struct{}, max(s.Caps.MaxBodies, 1)) })
+	s.once.Do(func() {
+		s.bodies = make(chan struct{}, max(s.Caps.MaxBodies, 1))
+		s.shares = map[*session.Session]chan struct{}{}
+		for _, ss := range s.Sessions.All() {
+			s.shares[ss] = make(chan struct{}, max(s.Caps.MaxBodies/2, 1))
+		}
+	})
 	return http.HandlerFunc(s.serve)
 }
 
@@ -131,18 +142,34 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	select {
-	case s.bodies <- struct{}{}:
-	case <-r.Context().Done():
+	// one of the session's share of the body slots, then a body slot: a session that stalls its bodies holds only
+	// its share
+	wait := slotWait
+	if s.Caps.BodyTimeout > 0 {
+		wait = min(wait, s.Caps.BodyTimeout/2)
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	share := s.shares[q.session]
+	ok = take(r.Context(), share, timer.C)
+	if ok && !take(r.Context(), s.bodies, timer.C) {
+		<-share
+		ok = false
+	}
+	if !ok {
+		if r.Context().Err() == nil {
+			s.deny(w, q, http.StatusServiceUnavailable, "body_slots", "", "", "")
+		}
 		return
 	}
-	body, err := s.readBody(w, r)
+	body, err := s.readBody(w, r, q.start)
 	var c schema.Checked
 	var rj *schema.Rejection
 	if err == nil {
 		c, rj = schema.Validate(ep, body, s.Policy)
 	}
 	<-s.bodies
+	<-share
 	var capped *capError
 	switch {
 	case errors.As(err, &capped):
@@ -202,6 +229,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		"outcome": outcome, "bytes": n, "ms": time.Since(q.start).Milliseconds()})
 }
 
+// take takes a slot of sem, unless wait fires or ctx ends first.
+func take(ctx context.Context, sem chan struct{}, wait <-chan time.Time) bool {
+	select {
+	case sem <- struct{}{}:
+		return true
+	case <-wait:
+	case <-ctx.Done():
+	}
+	return false
+}
+
 // clientKey is the placeholder key an agent sent: x-api-key, or a Bearer token (OpenAI's SDKs, and
 // ANTHROPIC_AUTH_TOKEN).
 func clientKey(h http.Header) string {
@@ -245,14 +283,14 @@ func (e *capError) Error() string { return "cap " + e.what }
 var errEncoding = errors.New("unsupported Content-Encoding")
 
 // readBody reads r's body within the caps: at most MaxBody bytes as sent and, for a gzip body, at most MaxBody
-// decoded, so a zip bomb stops at the cap; all within BodyTimeout. It then lifts the read deadline, so a long
-// streamed answer is not cut off.
+// decoded, so a zip bomb stops at the cap; all within BodyTimeout of start, when the request arrived. It then lifts
+// the read deadline, so a long streamed answer is not cut off.
 //
 // From agentbox internal/broker.ReadBody (Apache-2.0, same owner), with a plain deadline for its pacing.
-func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+func (s *Server) readBody(w http.ResponseWriter, r *http.Request, start time.Time) ([]byte, error) {
 	rc := http.NewResponseController(w)
 	if s.Caps.BodyTimeout > 0 {
-		rc.SetReadDeadline(time.Now().Add(s.Caps.BodyTimeout))
+		rc.SetReadDeadline(start.Add(s.Caps.BodyTimeout))
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.Caps.MaxBody))
 	var mb *http.MaxBytesError
@@ -376,7 +414,7 @@ func (s *Server) deny(w http.ResponseWriter, q *req, status int, what, ptr, word
 	h := w.Header()
 	h.Set("Agent-Gateway-Denial", "what="+what+" id="+q.id)
 	h.Set("Content-Type", "application/json")
-	h.Set("X-Should-Retry", strconv.FormatBool(status == http.StatusTooManyRequests))
+	h.Set("X-Should-Retry", strconv.FormatBool(status == http.StatusTooManyRequests || what == "body_slots"))
 	h.Set("Content-Length", strconv.Itoa(len(body)))
 	if q.session == nil {
 		h.Set("Connection", "close") // one connection can't pipeline refusals

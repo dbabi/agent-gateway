@@ -44,7 +44,7 @@ Each decision, and why. Newest last.
 12. **`unsafe_test_hosts`** maps names to loopback with no DNS and no check, so stand-in upstreams go through the same
     pinned-dial path. It is loopback-only, and every name logs a warning at start.
 13. **Denials use the vendor's error envelope**, with an `agent_gateway` member, an `Agent-Gateway-Denial` header and
-    `x-should-retry: false` (true only for 429). A beta or unknown field gets 400 with the vendor's wording, so Claude
+    `x-should-retry: false` (true only for 429 and 503 `body_slots`). A beta or unknown field gets 400 with the vendor's wording, so Claude
     Code retries without it (measured: 4 betas, 4 retries). Everything else gets 403. Unknown endpoints get 404.
 14. **Codex's client-run `tool_search` is admitted.** Codex 0.172 sends `{"type":"tool_search","execution":"client"}`
     and runs the search itself over its own deferred tools, so the vendor fetches nothing. Only that exact shape
@@ -72,3 +72,8 @@ Each decision, and why. Newest last.
     second. Such a refusal now closes its connection (`Connection: close`). Past 10 a second, it gets no record or `DENY`
     line of its own, and one `llm` record a second counts the rest (`"suppressed": n`). A refusal of a known session is
     never suppressed, so a flood can't hide a session's canary refusal.
+21. **A session holds at most half the body slots, and a wait for one is short** (#29). One session's 6 trickling
+    bodies held every slot, and another session's request waited 2.7 s of a 3 s body timeout. Each session now has a
+    share of `max_bodies / 2` (at least 1), taken before a body slot. The wait for both ends at 5 s, or half the body
+    timeout if that is shorter, with 503 `body_slots` and `x-should-retry: true`. The body timeout runs from the
+    request's arrival, so a body that waited still has at least half of it.
