@@ -264,6 +264,7 @@ Any other refused value, such as one with upper case or a space, gets only the m
 
 1. The values of the forwarded headers ([step 11](#11-key-injection)), then the checked body, as one stream.
 2. If the body holds a backslash, the body again with its JSON escapes decoded (`unescapeJSON`). That is the body as the vendor's JSON parser reads it.
+3. If that still holds a backslash, the body decoded a second time. That is how a tool reads OpenAI's tool-call arguments: a JSON document inside a JSON string.
 
 Each scan uses a `canary.Set` from `Session.Scanner`, with one scanner for each of the session's canaries.
 A hit gets 403 `canary`.
@@ -290,7 +291,6 @@ The scan is a detection aid, not a guarantee: a cipher, compression or a reverse
 | Known limit | Issue |
 |---|---|
 | Other letters or digits between the pieces hide a split canary, such as the file name that `grep -n` prints before each line when it reads several files. So do line numbers or a hex dump around the canary's base64 or hex: only the raw canary is read through them. | — |
-| A JSON escape inside a JSON string inside a JSON string is not decoded. OpenAI tool-call arguments are built that way. | [#32](https://github.com/dbabi/agent-gateway/issues/32) |
 | A canary used as a JSON key name fails the schema first. It then counts as a field refusal, and the name lands in `ptr`. | [#30](https://github.com/dbabi/agent-gateway/issues/30) |
 | The scan is the slowest check. One pass for every canary and view is planned. | [#10](https://github.com/dbabi/agent-gateway/issues/10) |
 
@@ -344,12 +344,12 @@ A match found later cuts the stream.
 |---|---|---|
 | 1 | Auth failure: the vendor answered 401 or 403. | 502 `upstream`, with no vendor byte |
 | 2 | Header scan: the vendor's `Agent-Gateway-*` headers are dropped. Every other header value is checked. | 502 `upstream` for the real key, 502 `canary_reply` for a canary, and an alert |
-| 3 | Encoding: `Content-Encoding` must be absent or `identity`. | 502 `upstream` |
+| 3 | Encoding: `Content-Encoding` must be absent or one `identity` value, and `Content-Type` must name at most one type. A client may decode each coding listed, or read the body as any type listed. It reads two `Content-Type` lines as one value, joined by a comma, so a comma refuses the reply too. The type still picks step 5 or 6, not the request's `stream`: a reply labelled `text/event-stream` to a request without `stream` gets the stream checks, while the agent's SDK reads it as JSON ([#42](https://github.com/dbabi/agent-gateway/issues/42), [#56](https://github.com/dbabi/agent-gateway/issues/56)). | 502 `upstream` |
 | 4 | Headers out: every header passes, except the connection-level ones (such as `Connection` and `Transfer-Encoding`), `Content-Length` and `Set-Cookie`. | none |
 | 5 | A buffered reply, one that is not SSE or not a 2xx: the gateway reads it whole, then checks it. | 502 `reply_bytes`, `upstream` or `canary_reply`. A key or a canary also raises an alert. |
 | 6 | A stream, a 2xx SSE reply: the status line goes out first. Each read is checked before it passes. | The stream is cut, and an alert is raised. |
 
-The refusal's audit record tells the 502 `upstream` cases apart by its `name`: `auth`, `reflect` (the real key), `encoding`, `timeout` or `unreachable`.
+The refusal's audit record tells the 502 `upstream` cases apart by its `name`: `auth`, `reflect` (the real key), `encoding`, `content_type`, `timeout` or `unreachable`.
 A vendor error such as a 429 reaches the agent as the vendor sent it, after the same checks.
 
 ### The reflect matcher
@@ -380,8 +380,8 @@ Two encodings sit between those bytes and what the agent reads.
 
 | View | Function | What it undoes |
 |---|---|---|
-| JSON-unescaped | `unescapeJSON` | JSON string escapes: `\n`, `\t`, `\r`, `\b`, `\f`, `\"`, `\\`, `\/` and `\uXXXX`, with surrogate pairs joined. An escape such as `\n` or `\u002d` inside a value breaks the raw form of a key. |
-| SSE-joined | `sseText.feed`, `deltaText` | The split into events. It joins the text of the delta events, as the agent's SDK does: Anthropic's `delta.text`, `delta.partial_json` and `delta.thinking`, OpenAI Responses' string `delta`, and Chat Completions' `choices[].delta.content` and `tool_calls[].function.arguments`. |
+| JSON-unescaped | `unescapeJSON` | JSON string escapes: `\n`, `\t`, `\r`, `\b`, `\f`, `\"`, `\\`, `\/` and `\uXXXX`, with surrogate pairs joined. An escape such as `\n` or `\u002d` inside a value breaks the raw form of a key. A buffered reply and a request body are decoded once and, while escapes are left, a second time (`unescapedViews`): OpenAI's tool-call arguments are a JSON document inside a JSON string. |
+| SSE-joined | `sseText.feed`, `deltaText` | The split into events. It joins the text of the delta events, as the agent's SDK does: Anthropic's `delta.text`, `delta.partial_json` and `delta.thinking`, OpenAI Responses' string `delta`, and Chat Completions' `choices[].delta.content`, `delta.refusal`, `tool_calls[].function.name` and `.arguments`, and the deprecated `function_call.name` and `.arguments`. |
 
 A line longer than 4 MiB is left out of the SSE-joined view. The raw view still scans it.
 
@@ -390,22 +390,26 @@ Where each check runs:
 | Check | Reply headers | Buffered reply | Stream |
 |---|---|---|---|
 | Reflect matcher, raw | yes | yes | yes |
-| Reflect matcher, JSON-unescaped | no | yes | no |
+| Reflect matcher, JSON-unescaped once and twice | no | yes | no |
 | Reflect matcher, SSE-joined and then JSON-unescaped | no | no | yes |
 | Canary scan, raw | yes | yes | yes |
-| Canary scan, JSON-unescaped | no | yes | no |
+| Canary scan, JSON-unescaped once and twice | no | yes | no |
 | Canary scan, SSE-joined and then JSON-unescaped | no | no | yes |
 
 ### Hold-back
 
-In a stream, bytes wait in the gateway in two cases:
+In a stream, bytes wait in the gateway in three cases:
 
 - The raw matcher holds back a tail that could start the real key.
+- Only whole lines go out. The SSE-joined view reads a line only when its newline arrives, so the rest of a line waits for it.
+  A read that ends inside a line passes none of that line.
 - While the SSE-joined text ends in what could start the real key, nothing more goes out.
   If the next event completes the key, the stream is cut, and the held bytes never reach the agent.
   If it does not, the held bytes go out.
 
-When the stream ends, everything held goes out, since nothing can complete the key any more.
+When the stream ends, a last line with no newline is read into the SSE-joined view too.
+If it completes the key, the stream is cut.
+Otherwise everything held goes out, since nothing can complete the key any more.
 
 Canary scans hold nothing back.
 A canary hit cuts the stream, but bytes before the match may already have reached the agent.
@@ -413,6 +417,8 @@ A canary is the agent's own value, so only the detection matters ([DECISIONS.md]
 
 To cut a stream, the gateway writes an `alert` record and the `llm_end` record, then aborts the connection (`http.ErrAbortHandler`).
 The agent's read of the reply fails.
+The `ALERT` line on stderr says that bytes before the cut may have reached the agent.
+For a refused header or buffered reply, it says that none of the reply did.
 
 ### Reply caps
 
@@ -432,7 +438,8 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 | `upstream_auth` | The vendor answered 401 or 403. |
 | `reflect` | The reply held the real key. |
 | `canary_reply` | The reply held a canary. |
-| `encoding` | The vendor sent a compressed reply. |
+| `encoding` | The vendor sent a compressed reply, or more than one `Content-Encoding` value. |
+| `content_type` | The vendor sent more than one `Content-Type` value: two lines, or one line that lists two types. |
 | `reply_bytes` | The reply passed `caps.max_reply_bytes`. |
 | `upstream_read` | Reading a buffered reply failed. |
 | `upstream_cut` | The vendor's stream broke. |
@@ -440,10 +447,6 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 
 | Known limit | Issue |
 |---|---|
-| The hold-back can release part of an SSE line. So the first part of a real key split across two events can reach the agent. | [#31](https://github.com/dbabi/agent-gateway/issues/31) |
-| Buffered replies are decoded one JSON level deep, but OpenAI tool-call arguments need two. | [#32](https://github.com/dbabi/agent-gateway/issues/32) |
-| Only the first `Content-Encoding` value is checked, and every value is forwarded. | [#33](https://github.com/dbabi/agent-gateway/issues/33) |
-| Chat Completions' `delta.refusal` is not in the SSE-joined view. | [#34](https://github.com/dbabi/agent-gateway/issues/34) |
 | A vendor stream that breaks ends the agent's reply as if it were complete. | [#41](https://github.com/dbabi/agent-gateway/issues/41) |
 | The SSE-joined view trusts the vendor's framing. A bare `\r`, an event with several `data:` lines, a long line, or a stream not labelled `text/event-stream` gets past it. | [#42](https://github.com/dbabi/agent-gateway/issues/42) |
 | The stream views decode text deltas twice. A backslash right before a decoy that starts with `n`, `t`, `r`, `b` or `f` hides it. | [#43](https://github.com/dbabi/agent-gateway/issues/43) |
@@ -647,7 +650,7 @@ It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway, 
 | [internal/schema/json.go](../../internal/schema/json.go) | The JSON depth and value caps | `decodeLimited`, `walkJSON`, `MaxDepth`, `MaxValues` |
 | [internal/gateway/gateway.go](../../internal/gateway/gateway.go) | The request path and the reply relay | `Server.serve`, `readBody`, `requestCanary`, `deny`, `send`, `relay`, `alert`, `DefaultCaps` |
 | [internal/gateway/reflect.go](../../internal/gateway/reflect.go) | The reflect matcher for the real key | `newMatcher`, `feed`, `rest`, `contains` |
-| [internal/gateway/views.go](../../internal/gateway/views.go) | The JSON-unescaped and SSE-joined views | `unescapeJSON`, `sseText.feed`, `deltaText` |
+| [internal/gateway/views.go](../../internal/gateway/views.go) | The JSON-unescaped and SSE-joined views | `unescapeJSON`, `unescapedViews`, `sseText.feed`, `deltaText` |
 | [internal/canary/canary.go](../../internal/canary/canary.go) | Minting canaries, and scanning for them | `Mint`, `Valid`, `New`, `NewSet`, `Set.Hit` |
 | [internal/egress/check.go](../../internal/egress/check.go) | Address checks and allowlist entries | `CheckAddr`, `Private4`, `Private6`, `ParseEntry` |
 | [internal/egress/dial.go](../../internal/egress/dial.go) | DNS in the process, and pinned dialing | `Dialer.Addrs`, `Dialer.Dial`, `Dialer.Transport` |

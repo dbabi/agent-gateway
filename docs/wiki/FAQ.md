@@ -13,7 +13,7 @@ No. Do not use it to protect anything that matters yet ([SECURITY.md](../../SECU
 At the time of writing (2026-11-30):
 
 - It has never run against the real Anthropic or OpenAI APIs. That run needs the owner's real keys ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
-- Most bugs from the first code audit are still open ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)). Some let a secret out: part of a split real key can reach the agent in a stream ([#31](https://github.com/dbabi/agent-gateway/issues/31)), and a canary can reach the gateway's stderr ([#30](https://github.com/dbabi/agent-gateway/issues/30)). Others let one client stall every session ([#29](https://github.com/dbabi/agent-gateway/issues/29)).
+- Most bugs from the first code audit are still open ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)). Some let a secret out: a canary can reach the gateway's stderr ([#30](https://github.com/dbabi/agent-gateway/issues/30)). Others let one client stall every session ([#29](https://github.com/dbabi/agent-gateway/issues/29)).
 - There is no release. You build it from source. Signed binaries and a container image are planned ([#22](https://github.com/dbabi/agent-gateway/issues/22)).
 - Sessions and the policy live in the config file, and one policy covers every session. Any change needs a restart, which cuts live streams and tunnels. Short-lived session keys ([#15](https://github.com/dbabi/agent-gateway/issues/15)), a policy per session ([#16](https://github.com/dbabi/agent-gateway/issues/16)) and reload on SIGHUP ([#17](https://github.com/dbabi/agent-gateway/issues/17)) are planned.
 - There are no metrics ([#18](https://github.com/dbabi/agent-gateway/issues/18)) and no threat model ([#23](https://github.com/dbabi/agent-gateway/issues/23)) yet.
@@ -75,13 +75,10 @@ Keep the agent away from the gateway's environment and key files. The Docker qui
 A reply that holds the real key is refused, or its stream is cut. The check covers the key raw, base64, percent-encoded, JSON-escaped, and split across stream events. These forms still get through. Each has an open issue:
 
 - hex ([#55](https://github.com/dbabi/agent-gateway/issues/55))
-- escaped twice, in OpenAI tool-call arguments of a reply that is not streamed ([#32](https://github.com/dbabi/agent-gateway/issues/32))
 - JSON-escaped, in a stream event that carries no text delta ([#56](https://github.com/dbabi/agent-gateway/issues/56))
-- part of a key split across two events, when a read ends at the wrong byte ([#31](https://github.com/dbabi/agent-gateway/issues/31))
-- split across Chat Completions `delta.refusal` events ([#34](https://github.com/dbabi/agent-gateway/issues/34))
+- JSON-escaped, in a reply labelled `text/event-stream` to a request that did not ask for a stream: the gateway checks it as a stream, and the agent's SDK reads it as JSON ([#42](https://github.com/dbabi/agent-gateway/issues/42), [#56](https://github.com/dbabi/agent-gateway/issues/56))
 - split across events by a broken or hostile upstream, in one of four SSE framings that the gateway misreads ([#42](https://github.com/dbabi/agent-gateway/issues/42))
 - JSON-escaped, with the escape split across two `partial_json` deltas ([#12](https://github.com/dbabi/agent-gateway/issues/12))
-- gzipped, in a reply that lists two `Content-Encoding` values, `identity` then `gzip` ([#33](https://github.com/dbabi/agent-gateway/issues/33))
 
 ### What if an agent leaks its session key?
 

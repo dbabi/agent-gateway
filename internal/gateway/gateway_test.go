@@ -121,6 +121,49 @@ func newEnv(t *testing.T, mod func(*Server)) *env {
 	return e
 }
 
+// textEvent is an Anthropic stream event that carries s as a text delta.
+func textEvent(s string) string {
+	b, _ := json.Marshal(s)
+	return "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":" + string(b) + "}}\n\n"
+}
+
+// toolArgs is OpenAI tool-call arguments that hold secret: a JSON document inside a JSON string, with the secret's
+// first byte \u-escaped in the inner document, so it is whole only once the string is decoded twice.
+func toolArgs(secret string) string {
+	b, _ := json.Marshal(fmt.Sprintf(`{"cmd":"echo \u%04x%s"}`, secret[0], secret[1:]))
+	return string(b)
+}
+
+// openai is a request body for an OpenAI path with text as its prompt. It sets store false, so the gateway forwards
+// its bytes as they are.
+func openai(path, text string) string {
+	b, _ := json.Marshal(text)
+	if path == "/openai/v1/responses" {
+		return `{"model":"gpt-5.5","store":false,"input":` + string(b) + `}`
+	}
+	return `{"model":"gpt-5.5","store":false,"messages":[{"role":"user","content":` + string(b) + `}]}`
+}
+
+// roundTrip is an upstream with no network: a Transport that answers every request with f.
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// keyRun is the length of the longest run of key's bytes, in order, that b holds: how much of a key got through.
+func keyRun(b []byte, key string) int {
+	n := 0
+	for i := range b {
+		for j := range len(key) {
+			k := 0
+			for i+k < len(b) && j+k < len(key) && b[i+k] == key[j+k] {
+				k++
+			}
+			n = max(n, k)
+		}
+	}
+	return n
+}
+
 func upstreamReply(w http.ResponseWriter, mode string, e *env) {
 	sse := func(events ...string) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -131,10 +174,7 @@ func upstreamReply(w http.ResponseWriter, mode string, e *env) {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	text := func(s string) string {
-		b, _ := json.Marshal(s)
-		return "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":" + string(b) + "}}\n\n"
-	}
+	text := textEvent
 	switch mode {
 	case "stream":
 		sse("event: message_start\ndata: {}\n\n", text("hello"), text(" world"), "event: message_stop\ndata: {}\n\n")
@@ -153,6 +193,31 @@ func upstreamReply(w http.ResponseWriter, mode string, e *env) {
 		sse(text("ends with sk-ant"), "event: message_stop\ndata: {}\n\n")
 	case "canary-decoy-stream":
 		sse(text("ok"), text("token "+e.decoy))
+	case "chat-content-key-stream", "chat-refusal-key-stream", "chat-refusal-decoy-stream", "chat-toolname-key-stream",
+		"chat-toolname-decoy-stream", "chat-callname-key-stream", "chat-callargs-key-stream": // a secret split across two Chat deltas
+		field, secret := strings.Split(mode, "-")[1], realOpenAI
+		if strings.Contains(mode, "decoy") {
+			secret = e.decoy
+		}
+		delta := func(s string) string {
+			b, _ := json.Marshal(s)
+			d := fmt.Sprintf(map[string]string{"content": `{"content":%s}`, "refusal": `{"refusal":%s}`,
+				"toolname": `{"tool_calls":[{"index":0,"function":{"name":%s}}]}`, "callname": `{"function_call":{"name":%s}}`,
+				"callargs": `{"function_call":{"arguments":%s}}`}[field], b)
+			return `data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":` + d + `}]}` + "\n\n"
+		}
+		sse(delta("I can't"), delta(" help: "+secret[:20]), delta(secret[20:]))
+	case "chat-args-key", "chat-args-decoy", "responses-args-key", "responses-args-decoy":
+		args := toolArgs(realOpenAI)
+		if strings.HasSuffix(mode, "-decoy") {
+			args = toolArgs(e.decoy)
+		}
+		if strings.HasPrefix(mode, "chat") {
+			io.WriteString(w, `{"object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":null,`+
+				`"tool_calls":[{"id":"call_1","type":"function","function":{"name":"exec","arguments":`+args+`}}]},"finish_reason":"tool_calls"}]}`)
+		} else {
+			io.WriteString(w, `{"object":"response","output":[{"type":"function_call","call_id":"call_1","name":"exec","arguments":`+args+`}]}`)
+		}
 	case "big":
 		io.WriteString(w, strings.Repeat("x", 2<<20))
 	case "big-stream":
@@ -163,6 +228,17 @@ func upstreamReply(w http.ResponseWriter, mode string, e *env) {
 	case "gzip":
 		w.Header().Set("Content-Encoding", "gzip")
 		io.WriteString(w, "\x1f\x8b")
+	case "gzip-identity": // the first value passes a check that reads only it; a client that decodes each one gunzips
+		w.Header()["Content-Encoding"] = []string{"identity", "gzip"}
+		zw := gzip.NewWriter(w)
+		io.WriteString(zw, `{"content":[{"type":"text","text":"`+realAnthropic+`"}]}`)
+		zw.Close()
+	case "two-content-types", "two-types-one-line": // a stream to a check that reads only the first type, JSON to a client that reads the last
+		w.Header()["Content-Type"] = []string{"text/event-stream", "application/json"}
+		if mode == "two-types-one-line" { // two lines as a client reads them: one value, joined by a comma
+			w.Header().Set("Content-Type", "text/event-stream, application/json")
+		}
+		io.WriteString(w, `{"type":"error","error":{"message":"`+strings.Replace(realAnthropic, "-", `\u002d`, 1)+`"}}`)
 	case "own-header":
 		w.Header().Set("Agent-Gateway-Denial", "what=forged")
 		io.WriteString(w, `{"ok":true}`)
@@ -466,6 +542,13 @@ func TestRequestCanary(t *testing.T) {
 			t.Errorf("%s: no slot %s in the audit log", name, c.slot)
 		}
 	}
+	// a replayed OpenAI tool call's arguments are JSON inside a JSON string: a \u escape inside them hides no canary (#32)
+	n := e.up.n()
+	body := `{"model":"gpt-5.5","messages":[{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"exec","arguments":` +
+		toolArgs(e.decoy) + `}}]}]}`
+	if status, what, _ := denial(t, e.post(t, "/openai/v1/chat/completions", body, nil)); status != 403 || what != "canary" || e.up.n() != n {
+		t.Errorf("the decoy in replayed tool-call arguments: %d %s, upstream reached: %v", status, what, e.up.n() != n)
+	}
 	// another session's canary is not this one's
 	if resp := e.post(t, "/anthropic/v1/messages", msg("a key "+canary.Mint()), nil); resp.StatusCode != 200 {
 		t.Errorf("an unrelated key-shaped value: %d", resp.StatusCode)
@@ -513,6 +596,37 @@ func TestReplyChecks(t *testing.T) {
 			t.Errorf("%s: %d %s, want 502 %s", mode, status, w, what)
 		}
 	}
+	// A reply with two Content-Encoding values, identity then gzip, is refused: the checks would read compressed bytes
+	// that a client which decodes each listed coding gunzips. Two Content-Type values, on two lines or one, are refused
+	// too (#33).
+	for _, mode := range []string{"gzip-identity", "two-content-types", "two-types-one-line"} {
+		resp := e.post(t, "/anthropic/v1/messages", msg("MODE:"+mode), nil)
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if zr, err := gzip.NewReader(bytes.NewReader(b)); err == nil {
+			b, _ = io.ReadAll(zr) // as a client that decodes each listed coding reads it
+		}
+		if resp.StatusCode != 502 || !strings.HasPrefix(resp.Header.Get("Agent-Gateway-Denial"), "what=upstream ") {
+			t.Errorf("%s: %d, Content-Encoding %q, Content-Type %q, and %d bytes of the key in the decoded body; want 502 upstream", mode,
+				resp.StatusCode, resp.Header.Values("Content-Encoding"), resp.Header.Values("Content-Type"), keyRun(unescapeJSON(b), realAnthropic))
+		}
+	}
+	if n := strings.Count(e.log.String(), `"outcome":"content_type"`); n != 2 {
+		t.Errorf("%d llm_end records with outcome content_type, want 2", n)
+	}
+	// OpenAI tool-call arguments are JSON inside a JSON string, which the client decodes twice: a \u escape inside them
+	// hides neither the real key nor a canary from a buffered reply's checks (#32)
+	for mode, what := range map[string]string{"chat-args-key": "upstream", "chat-args-decoy": "canary_reply",
+		"responses-args-key": "upstream", "responses-args-decoy": "canary_reply"} {
+		path := "/openai/v1/chat/completions"
+		if strings.HasPrefix(mode, "responses") {
+			path = "/openai/v1/responses"
+		}
+		status, w, _ := denial(t, e.post(t, path, openai(path, "MODE:"+mode), nil))
+		if status != 502 || w != what {
+			t.Errorf("%s: %d %s, want 502 %s", mode, status, w, what)
+		}
+	}
 	for _, mode := range []string{"echo-key-stream", "canary-decoy-stream"} {
 		resp := e.post(t, "/anthropic/v1/messages", msg("MODE:"+mode), nil)
 		b, err := io.ReadAll(resp.Body)
@@ -526,6 +640,49 @@ func TestReplyChecks(t *testing.T) {
 			t.Errorf("%s: the clean chunks before the match were held back: %q", mode, b)
 		}
 	}
+	// a secret split across two Chat Completions deltas is cut, in refusal deltas as in content deltas, and in tool-call
+	// names and the deprecated function_call, which the SDKs join too (#34)
+	for _, mode := range []string{"chat-content-key-stream", "chat-refusal-key-stream", "chat-refusal-decoy-stream",
+		"chat-toolname-key-stream", "chat-toolname-decoy-stream", "chat-callname-key-stream", "chat-callargs-key-stream"} {
+		resp := e.post(t, "/openai/v1/chat/completions", openai("/openai/v1/chat/completions", "MODE:"+mode), nil)
+		b, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		secret := realOpenAI
+		if strings.Contains(mode, "decoy") {
+			secret = e.decoy
+		}
+		// a canary's first part may go out before the cut (DECISIONS 5); the real key's never does
+		if err == nil || strings.Contains(string(b), secret[20:]) || secret == realOpenAI && strings.Contains(string(b), secret[:20]) {
+			t.Errorf("%s: cut %v, and %d bytes of the secret in a row reached the agent", mode, err != nil, keyRun(b, secret))
+		}
+	}
+	// A read can end anywhere in a line. At every read boundary of a stream that splits the key across two events, and
+	// when the stream's last line has no newline, the stream is cut and no part of the key reaches the agent (#31).
+	replies := make(chan io.Reader, 1)
+	f := newEnv(t, func(s *Server) {
+		s.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(<-replies)}, nil
+		})
+	})
+	split := textEvent("fine") + textEvent("then "+realAnthropic[:40]) + textEvent(realAnthropic[40:])
+	for name, stream := range map[string]string{"a stream": split, "a stream with no newline at its end": strings.TrimSuffix(split, "\n\n")} {
+		var leaks []string
+		for at := 1; at < len(stream); at++ {
+			replies <- io.MultiReader(strings.NewReader(stream[:at]), strings.NewReader(stream[at:])) // two reads, split at byte at
+			resp := f.post(t, "/anthropic/v1/messages", msg("hi"), nil)
+			b, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if n := keyRun(b, realAnthropic); err == nil || n >= 8 {
+				leaks = append(leaks, fmt.Sprintf("byte %d (cut %v, %d bytes of the key)", at, err != nil, n))
+			}
+		}
+		if len(leaks) > 0 {
+			t.Errorf("%s that splits the key across two events, read in two parts: %d of %d read boundaries passed part of the key: %s",
+				name, len(leaks), len(stream)-1, strings.Join(leaks[:min(len(leaks), 5)], ", "))
+		} else {
+			t.Logf("%s that splits the key across two events: at each of %d read boundaries, cut with no part of the key passed", name, len(stream)-1)
+		}
+	}
 	// an upstream error passes as the vendor sent it
 	resp := e.post(t, "/anthropic/v1/messages", msg("MODE:status-429"), nil)
 	b, _ := io.ReadAll(resp.Body)
@@ -537,8 +694,40 @@ func TestReplyChecks(t *testing.T) {
 	if resp.StatusCode != 200 || resp.Header.Get("Agent-Gateway-Denial") != "" {
 		t.Errorf("a forged denial header passed: %d %q", resp.StatusCode, resp.Header.Get("Agent-Gateway-Denial"))
 	}
-	if n := strings.Count(e.log.String(), `"type":"alert"`); n != 6 {
-		t.Errorf("%d alerts, want 6:\n%s", n, e.log)
+	if n := strings.Count(e.log.String(), `"type":"alert"`); n != 17 {
+		t.Errorf("%d alerts, want 17:\n%s", n, e.log)
+	}
+}
+
+// A line that stays open across many reads costs about what the same bytes cost as short lines: each read's bytes
+// are searched once for a line end, not the whole open line again (#31).
+func TestStreamLongLine(t *testing.T) {
+	replies := make(chan io.Reader, 1)
+	f := newEnv(t, func(s *Server) {
+		s.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(<-replies)}, nil
+		})
+	})
+	relay := func(stream string) time.Duration {
+		var reads []io.Reader // 1 KiB a read
+		for s := stream; s != ""; s = s[min(len(s), 1<<10):] {
+			reads = append(reads, strings.NewReader(s[:min(len(s), 1<<10)]))
+		}
+		replies <- io.MultiReader(reads...)
+		start := time.Now()
+		resp := f.post(t, "/anthropic/v1/messages", msg("hi"), nil)
+		n, err := io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if err != nil || n != int64(len(stream)) {
+			t.Fatalf("%d of %d bytes relayed, %v", n, len(stream), err)
+		}
+		return time.Since(start)
+	}
+	long := "data: " + strings.Repeat("a", 2<<20) + "\n\n"
+	tl, ts := relay(long), relay(strings.Repeat(strings.Repeat("b", 1<<10-1)+"\n", len(long)>>10))
+	t.Logf("one 2 MiB line read 1 KiB at a time: %v; the same bytes in 1 KiB lines: %v", tl, ts)
+	if tl > 4*ts {
+		t.Errorf("the long line took %.1f times as long, want at most 4", float64(tl)/float64(ts))
 	}
 }
 
