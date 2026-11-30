@@ -7,9 +7,10 @@ their most are refused), #52 (a second `serve` no longer takes a running gateway
 10 s budget with every connection slot held), #55, #56 and #57 (`scripts/e2e-cli.sh -record` records only a passing
 run), and the low-priority #58 (the body slots bound the canary scans), #59 (each vendor gets only its own beta
 header) and #60 (a body that can't be read gets 400 and a record), each with a regression test that failed before its
-fix, and so are #40 and #54, and #61 (the reply tests cover both vendors, and every line of the reply relay). The other
-10 findings are open in [milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Work is tracked in issues and
-on the project board; the wiki is synced from `docs/wiki`.
+fix, and so are #40 and #54, and the test gaps #61 (the reply tests cover both vendors, and every line of the reply
+relay) and #67 (`TestCaps` needs its 408, and a stream outlives the body timeout). The other 9 findings are open in
+[milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Work is tracked in issues and on the project board;
+the wiki is synced from `docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)
 

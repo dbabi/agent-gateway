@@ -261,6 +261,15 @@ func upstreamReply(w http.ResponseWriter, mode string, e *env) {
 		}
 	case "big":
 		io.WriteString(w, strings.Repeat("x", 2<<20))
+	case "slow-stream": // 6 events over 600 ms, longer than a test's body timeout
+		w.Header().Set("Content-Type", "text/event-stream")
+		for i := range 6 {
+			if i > 0 {
+				time.Sleep(120 * time.Millisecond)
+			}
+			io.WriteString(w, text(fmt.Sprint("part ", i)))
+			w.(http.Flusher).Flush()
+		}
 	case "big-stream":
 		w.Header().Set("Content-Type", "text/event-stream")
 		for range 64 {
@@ -550,23 +559,43 @@ func TestCaps(t *testing.T) {
 	if status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", gz.String(), map[string]string{"Content-Encoding": "gzip"})); status != 413 || what != "decoded_bytes" {
 		t.Errorf("a gzip bomb: %d %s", status, what)
 	}
-	// a body that trickles in past BodyTimeout
+	// a body that trickles in past BodyTimeout: the 408 must reach the client, not a dropped connection (#67)
 	pr, pw := io.Pipe()
 	go func() { pw.Write([]byte(`{"model":`)); time.Sleep(time.Second); pw.Close() }()
 	r, _ := http.NewRequest("POST", e.gw.URL+"/anthropic/v1/messages", pr)
 	r.Header.Set("X-Api-Key", e.key)
-	if resp, err := http.DefaultClient.Do(r); err == nil {
-		if status, what, _ := denial(t, resp); status != 408 || what != "read_timeout" {
-			t.Errorf("a slow body: %d %s", status, what)
-		}
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatalf("a slow body: %v, want 408 read_timeout", err)
+	}
+	if status, what, _ := denial(t, resp); status != 408 || what != "read_timeout" {
+		t.Errorf("a slow body: %d %s", status, what)
 	}
 	// replies past MaxReply: buffered is refused, streamed is cut
 	if status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("MODE:big"), nil)); status != 502 || what != "reply_bytes" {
 		t.Errorf("a big reply: %d %s", status, what)
 	}
-	resp := e.post(t, "/anthropic/v1/messages", stream(msg("MODE:big-stream")), nil)
+	resp = e.post(t, "/anthropic/v1/messages", stream(msg("MODE:big-stream")), nil)
 	if b, err := io.ReadAll(resp.Body); err == nil || len(b) > 1<<20 {
 		t.Errorf("a big stream: %d bytes, err %v", len(b), err)
+	}
+}
+
+// The body timeout bounds the request's body, never the reply (#67): a stream that lasts twice BodyTimeout arrives
+// whole. A deadline that bounded the gateway's writes too would cut it, and TestCaps's 408 with it.
+func TestCapsStreamOutlivesBodyTimeout(t *testing.T) {
+	e := newEnv(t, func(s *Server) { s.Caps.BodyTimeout = 300 * time.Millisecond })
+	start := time.Now()
+	resp := e.post(t, "/anthropic/v1/messages", stream(msg("MODE:slow-stream")), nil)
+	b, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	took := time.Since(start)
+	n := strings.Count(string(b), "event: content_block_delta")
+	t.Logf("a stream of 600 ms, with a body timeout of 300 ms: %d, %d of 6 events in %v, read error %v", resp.StatusCode, n,
+		took.Round(time.Millisecond), err)
+	if resp.StatusCode != 200 || n != 6 || err != nil || took < 600*time.Millisecond {
+		t.Errorf("a stream of 600 ms: %d, %d of 6 events in %v, read error %v; want 200, all 6 after at least 600 ms, and no error",
+			resp.StatusCode, n, took, err)
 	}
 }
 

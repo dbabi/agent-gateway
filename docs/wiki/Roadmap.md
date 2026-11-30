@@ -111,7 +111,7 @@ The first code audit found 44 problems in v0: 12 high priority, 18 medium and 14
 | [#64](https://github.com/dbabi/agent-gateway/issues/64) | Proxy | DNS lookups use the unrooted name, so a search domain from `resolv.conf` can answer for an allowlisted host. |
 | [#65](https://github.com/dbabi/agent-gateway/issues/65) | Config | The same listener path or address can appear twice. `check` passes it, and `serve` then fails. |
 | [#66](https://github.com/dbabi/agent-gateway/issues/66) | Config | `check` accepts configs that cannot serve: a socket mode with no owner write, an IP literal in `base_url`, a socket path that is too long, or an empty model list. |
-| [#67](https://github.com/dbabi/agent-gateway/issues/67) | Tests | `TestCaps` skips its read-timeout check whenever the client gets a transport error. |
+| [#67](https://github.com/dbabi/agent-gateway/issues/67) | Tests | **Fixed.** `TestCaps` skipped its read-timeout check whenever the client got a transport error. Now that error fails the test, and a stream that lasts twice the body timeout must arrive whole, so a deadline that also bounded the gateway's writes fails both. |
 | [#68](https://github.com/dbabi/agent-gateway/issues/68) | Docs | STATUS.md says every cap is tested. No test runs the value-count cap, fills the body slots, or runs the proxy's refusal when the audit log is down. |
 | [#69](https://github.com/dbabi/agent-gateway/issues/69) | Docker image | The gateway image also ships `fake-upstream`, so it is not the one static binary that README.md describes. |
 | [#70](https://github.com/dbabi/agent-gateway/issues/70) | Tests | The "no sessions" case in `TestParseRefuses` is refused for an unknown field, so it never tests the sessions check. |

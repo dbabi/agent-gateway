@@ -1,0 +1,29 @@
+# #67 after: TestCaps fails at once when the slow body's client gets no reply, and TestCapsStreamOutlivesBodyTimeout
+# wants a stream of 600 ms, under a body timeout of 300 ms, to arrive whole. Both pass on clean code and fail under
+# the write-deadline mutant (see before.txt), which cuts the stream after 3 of its 6 events.
+# code: branch issue-58-gateway-low, the commit that adds this file (gateway.go as at 81f6897), mutated in place and
+# restored
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 32.80 119.62 95.83, written 2026-11-30T23:36Z from the run below
+# fake keys only
+
+# clean code: go test -race -count=1 -v -run TestCaps ./internal/gateway/
+=== RUN   TestCaps
+--- PASS: TestCaps (0.91s)
+=== RUN   TestCapsStreamOutlivesBodyTimeout
+    gateway_test.go:594: a stream of 600 ms, with a body timeout of 300 ms: 200, 6 of 6 events in 608ms, read error <nil>
+--- PASS: TestCapsStreamOutlivesBodyTimeout (0.61s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	3.579s
+# under the write-deadline mutant: go test -race -count=1 -v -run TestCaps ./internal/gateway/
+=== RUN   TestCaps
+    gateway_test.go:569: a slow body: Post "http://127.0.0.1:PORT/anthropic/v1/messages": EOF, want 408 read_timeout
+--- FAIL: TestCaps (1.01s)
+=== RUN   TestCapsStreamOutlivesBodyTimeout
+    gateway_test.go:594: a stream of 600 ms, with a body timeout of 300 ms: 200, 3 of 6 events in 367ms, read error unexpected EOF
+    gateway_test.go:597: a stream of 600 ms: 200, 3 of 6 events in 367.148ms, read error unexpected EOF; want 200, all 6 after at least 600 ms, and no error
+--- FAIL: TestCapsStreamOutlivesBodyTimeout (0.61s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	2.137s
+FAIL
+# clean code again: go test -race -count=10 -run TestCaps ./internal/gateway/
+ok  	github.com/dbabi/agent-gateway/internal/gateway	16.417s
