@@ -17,12 +17,17 @@ var (
 	k2 = canary.Mint()
 )
 
+// sessions is base's sessions field, whole.
+func sessions() string {
+	return `"sessions":[{"name":"one","key":"` + k1 + `","canaries":["ghp_` + strings.Repeat("Ab", 18) + `"]},{"name":"two","key":"` + k2 + `"}]`
+}
+
 func base() string {
 	return `{"listen":["unix:/tmp/gw.sock","127.0.0.1:18120","[::1]:18120"],"proxy_listen":["127.0.0.1:18121"],
 	"audit_log":"/tmp/audit.jsonl",
 	"upstreams":{"anthropic":{"key_env":"A_KEY"},"openai":{"base_url":"http://stand-in.test:18129/v1x","key_env":"O_KEY"}},
 	"unsafe_test_hosts":{"stand-in.test":["127.0.0.1"]},
-	"sessions":[{"name":"one","key":"` + k1 + `","canaries":["ghp_` + strings.Repeat("Ab", 18) + `"]},{"name":"two","key":"` + k2 + `"}],
+	` + sessions() + `,
 	"policy":{"server_tools":["web_search"],"url_images":true},
 	"caps":{"max_body_bytes":1024,"session_requests":2,"proxy_idle_s":9},
 	"proxy":{"allow":["registry.npmjs.org:443","PyPI.org:443"],"nat64_prefixes":["2a00:1:64::/96"]}}`
@@ -66,52 +71,56 @@ func TestParse(t *testing.T) {
 	}
 }
 
+// TestParseRefuses: each config is refused, and for its own reason: each case names the start of the error it must
+// get, so a case refused by another check fails (#70). The no-sessions case once emptied the list by adding a field,
+// so it was refused for that field, and the sessions check never ran.
 func TestParseRefuses(t *testing.T) {
-	for name, edit := range map[string][2]string{
-		"an unknown field":         {`"audit_log"`, `"audt_log":"x","audit_log"`},
-		"a public listener":        {`"127.0.0.1:18120"`, `"0.0.0.0:18120"`},
-		"a LAN listener":           {`"127.0.0.1:18120"`, `"192.168.1.5:18120"`},
-		"localhost by name":        {`"127.0.0.1:18120"`, `"localhost:18120"`},
-		"a relative socket":        {`"unix:/tmp/gw.sock"`, `"unix:gw.sock"`},
-		"no port":                  {`"127.0.0.1:18120"`, `"127.0.0.1"`},
-		"a socket open to others":  {`"audit_log"`, `"socket_mode":"0666","audit_log"`},
-		"no audit log":             {`"audit_log":"/tmp/audit.jsonl",`, ``},
-		"plain http upstream":      {`"key_env":"A_KEY"`, `"base_url":"http://api.anthropic.com","key_env":"A_KEY"`},
-		"an unknown vendor":        {`"openai":{`, `"gemini":{`},
-		"no key source":            {`{"key_env":"A_KEY"}`, `{}`},
-		"two key sources":          {`{"key_env":"A_KEY"}`, `{"key_env":"A_KEY","key_file":"/x"}`},
-		"a missing key file":       {`{"key_env":"A_KEY"}`, `{"key_file":"/nonexistent/key"}`},
-		"a test host off loopback": {`["127.0.0.1"]`, `["10.0.0.1"]`},
-		"a short session key":      {k2, "short"},
-		"a duplicate session":      {`"name":"two"`, `"name":"one"`},
-		"an unknown server tool":   {`["web_search"]`, `["web_crawl"]`},
-		"mcp in server_tools":      {`["web_search"]`, `["mcp"]`}, // #35: only mcp_servers opens MCP
-		"a vendor on the proxy":    {`"registry.npmjs.org:443"`, `"api.openai.com:443"`},
-		"an IP on the proxy":       {`"registry.npmjs.org:443"`, `"1.2.3.4:443"`},
-		"a negative cap":           {`"max_body_bytes":1024`, `"max_body_bytes":-1`},
-		"trailing data":            {`"2a00:1:64::/96"]}}`, `"2a00:1:64::/96"]}}{}`},
-		"a NAT64 prefix of /33":    {`"2a00:1:64::/96"`, `"2a00:1:64::/33"`},
-		"an IPv4 NAT64 prefix":     {`"2a00:1:64::/96"`, `"10.0.0.0/8"`},
-		"a NAT64 address, no /len": {`"2a00:1:64::/96"`, `"2a00:1:64::1"`},
+	for name, k := range map[string]struct{ old, new, want string }{
+		"an unknown field":         {`"audit_log"`, `"audt_log":"x","audit_log"`, `json: unknown field "audt_log"`},
+		"a public listener":        {`"127.0.0.1:18120"`, `"0.0.0.0:18120"`, `listen: "0.0.0.0:18120": want unix:/path or a loopback`},
+		"a LAN listener":           {`"127.0.0.1:18120"`, `"192.168.1.5:18120"`, `listen: "192.168.1.5:18120": want unix:/path or a loopback`},
+		"localhost by name":        {`"127.0.0.1:18120"`, `"localhost:18120"`, `listen: "localhost:18120": want unix:/path or a loopback`},
+		"a relative socket":        {`"unix:/tmp/gw.sock"`, `"unix:gw.sock"`, `listen: "unix:gw.sock": a Unix socket needs an absolute path`},
+		"no port":                  {`"127.0.0.1:18120"`, `"127.0.0.1"`, `listen: "127.0.0.1": want unix:/path or a loopback`},
+		"a socket open to others":  {`"audit_log"`, `"socket_mode":"0666","audit_log"`, `socket_mode "0666": want octal like 0600 or 0660, never open to others`},
+		"no audit log":             {`"audit_log":"/tmp/audit.jsonl",`, ``, `audit_log is required`},
+		"plain http upstream":      {`"key_env":"A_KEY"`, `"base_url":"http://api.anthropic.com","key_env":"A_KEY"`, `upstreams.anthropic.base_url: https only`},
+		"an unknown vendor":        {`"openai":{`, `"gemini":{`, `upstreams: "gemini": only anthropic and openai`},
+		"no key source":            {`{"key_env":"A_KEY"}`, `{}`, `upstreams.anthropic: key_env or key_file is required`},
+		"two key sources":          {`{"key_env":"A_KEY"}`, `{"key_env":"A_KEY","key_file":"/x"}`, `upstreams.anthropic: key_env or key_file, not both`},
+		"a missing key file":       {`{"key_env":"A_KEY"}`, `{"key_file":"/nonexistent/key"}`, `upstreams.anthropic.key_file: open /nonexistent/key`},
+		"a test host off loopback": {`["127.0.0.1"]`, `["10.0.0.1"]`, `unsafe_test_hosts: stand-in.test: "10.0.0.1" is not a loopback address`},
+		"no sessions":              {sessions(), `"sessions":[]`, `sessions: at least one session is required`},
+		"a short session key":      {k2, "short", `sessions: session two: value 0 is not 24 to 512 URL-safe characters`},
+		"a duplicate session":      {`"name":"two"`, `"name":"one"`, `sessions: session 1: a unique name is required`},
+		"an unknown server tool":   {`["web_search"]`, `["web_crawl"]`, `policy.server_tools: "web_crawl": want one of`},
+		"mcp in server_tools":      {`["web_search"]`, `["mcp"]`, `policy.server_tools: "mcp": want one of`}, // #35: only mcp_servers opens MCP
+		"a vendor on the proxy":    {`"registry.npmjs.org:443"`, `"api.openai.com:443"`, `proxy.allow: api.openai.com:443: the vendors' APIs go through the gateway`},
+		"an IP on the proxy":       {`"registry.npmjs.org:443"`, `"1.2.3.4:443"`, `proxy.allow: "1.2.3.4:443": host is an IP address`},
+		"a negative cap":           {`"max_body_bytes":1024`, `"max_body_bytes":-1`, `caps.max_body_bytes: -1: want 0 (the default) to`},
+		"trailing data":            {`"2a00:1:64::/96"]}}`, `"2a00:1:64::/96"]}}{}`, `trailing data after the JSON object`},
+		"a NAT64 prefix of /33":    {`"2a00:1:64::/96"`, `"2a00:1:64::/33"`, `proxy.nat64_prefixes: "2a00:1:64::/33": a NAT64 prefix is /32`},
+		"an IPv4 NAT64 prefix":     {`"2a00:1:64::/96"`, `"10.0.0.0/8"`, `proxy.nat64_prefixes: "10.0.0.0/8" is no IPv6 prefix`},
+		"a NAT64 address, no /len": {`"2a00:1:64::/96"`, `"2a00:1:64::1"`, `proxy.nat64_prefixes: netip.ParsePrefix("2a00:1:64::1")`},
 	} {
-		b := strings.Replace(base(), edit[0], edit[1], 1)
+		b := strings.Replace(base(), k.old, k.new, 1)
 		if b == base() {
 			t.Fatalf("%s: the edit changed nothing", name)
 		}
-		if _, err := Parse([]byte(b), env); err == nil {
-			t.Errorf("%s: accepted", name)
+		_, err := Parse([]byte(b), env)
+		t.Logf("%-24s %v", name+":", err)
+		if err == nil || !strings.HasPrefix(err.Error(), "config: "+k.want) {
+			t.Errorf("%s: %v, want %q", name, err, "config: "+k.want)
 		}
-	}
-	if _, err := Parse([]byte(strings.Replace(base(), `"sessions":[{"name":"one"`, `"sessions":[],"x":[{"name":"one"`, 1)), env); err == nil {
-		t.Error("no sessions: accepted")
 	}
 	// a real key reused as a session key
 	b := strings.Replace(base(), k2, "sk-proj-real-0123456789abcdef", 1)
-	if _, err := Parse([]byte(b), env); err == nil || !strings.Contains(err.Error(), "real upstream key") {
+	if _, err := Parse([]byte(b), env); err == nil || !strings.Contains(err.Error(), "config: session two: a real upstream key used as a session value") {
 		t.Errorf("a real key as a session key: %v", err)
 	}
-	if _, err := Parse([]byte(base()), func(k string) string { return map[string]string{"A_KEY": "bad\x01key", "O_KEY": "x"}[k] }); err == nil {
-		t.Error("a key with a control byte: accepted")
+	if _, err := Parse([]byte(base()), func(k string) string { return map[string]string{"A_KEY": "bad\x01key", "O_KEY": "x"}[k] }); err == nil ||
+		!strings.Contains(err.Error(), "config: upstreams.anthropic: the key holds a byte outside printable ASCII") {
+		t.Errorf("a key with a control byte: %v", err)
 	}
 }
 

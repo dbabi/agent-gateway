@@ -114,7 +114,7 @@ The first code audit found 44 problems in v0: 12 high priority, 18 medium and 14
 | [#67](https://github.com/dbabi/agent-gateway/issues/67) | Tests | `TestCaps` skips its read-timeout check whenever the client gets a transport error. |
 | [#68](https://github.com/dbabi/agent-gateway/issues/68) | Docs | STATUS.md says every cap is tested. No test runs the value-count cap, fills the body slots, or runs the proxy's refusal when the audit log is down. |
 | [#69](https://github.com/dbabi/agent-gateway/issues/69) | Docker image | The gateway image also ships `fake-upstream`, so it is not the one static binary that README.md describes. |
-| [#70](https://github.com/dbabi/agent-gateway/issues/70) | Tests | The "no sessions" case in `TestParseRefuses` is refused for an unknown field, so it never tests the sessions check. |
+| [#70](https://github.com/dbabi/agent-gateway/issues/70) | Tests | **Fixed.** The "no sessions" case in `TestParseRefuses` was refused for an unknown field, so it never tested the sessions check. Now it empties the sessions list and nothing else, and every case checks that its error is its own check's. |
 | [#71](https://github.com/dbabi/agent-gateway/issues/71) | Scripts | `scripts/e2e-cli.sh` does not check the README.md claim that no upstream request carried the session key. |
 
 ## 3. Fast checks, fuzzing and CI e2e

@@ -7,9 +7,9 @@ their most are refused), #52 (a second `serve` no longer takes a running gateway
 10 s budget with every connection slot held), #55, #56 and #57 (`scripts/e2e-cli.sh -record` records only a passing
 run), and the low-priority #64 (a DNS lookup is rooted, so no search domain answers for it), #65 (a listener named
 twice is refused) and #66 (`check` refuses a config that cannot serve), each with a regression test that failed
-before its fix, and so are #40 and #54. The other 11 findings are open in
-[milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Work is tracked in issues and on the project
-board; the wiki is synced from `docs/wiki`.
+before its fix, and so are #40, #54 and #70 (each `TestParseRefuses` case is refused for its own reason). The other
+10 findings are open in [milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Work is tracked in issues
+and on the project board; the wiki is synced from `docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)
 
