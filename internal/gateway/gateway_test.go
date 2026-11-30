@@ -577,6 +577,33 @@ func TestPtrNoCanaryLeak(t *testing.T) {
 	}
 }
 
+// A session key split by '/' across nested JSON keys, with a sibling key between its parts so the request scan
+// misses it, reaches neither the audit log nor stderr (#38): the refusal's ptr would join the parts, and the audit
+// log's check finds a value split like that.
+func TestSplitSecretNotLogged(t *testing.T) {
+	e := newEnv(t, nil)
+	i := 44 // two pointer segments of at most 64, the second starting with a letter
+	for !(e.key[i] >= 'a' && e.key[i] <= 'z' || e.key[i] >= 'A' && e.key[i] <= 'Z') {
+		i++
+	}
+	a, b := e.key[:i], e.key[i:]
+	redact := strings.NewReplacer(e.key, "<session key>", a, "<session key part 1>", b, "<session key part 2>")
+	resp := e.post(t, "/anthropic/v1/messages", `{"model":"claude-opus-5-5","max_tokens":1,"messages":[],"`+a+`":{"x":1,"`+b+`":{"url":"https://x"}}}`, nil)
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	audit, stderr := e.log.String(), e.stderr.String()
+	t.Logf("reply: %d %s\naudit:\n%s\nstderr:\n%s", resp.StatusCode, redact.Replace(string(raw)), redact.Replace(audit), redact.Replace(stderr))
+	if resp.StatusCode != 403 || !strings.Contains(string(raw), `"what":"url_field"`) {
+		t.Errorf("%d %s, want 403 url_field", resp.StatusCode, redact.Replace(string(raw)))
+	}
+	if redact.Replace(audit) != audit || redact.Replace(stderr) != stderr || redact.Replace(string(raw)) != string(raw) {
+		t.Error("a part of the session key reached the audit log, stderr or the reply")
+	}
+	if strings.Contains(audit, "audit_redacted") || !strings.Contains(audit, `"session":"s1"`) {
+		t.Error("the refusal lost its record, or its session")
+	}
+}
+
 // A reply that holds the real key or a canary never reaches the agent: refused whole, or the stream cut before the
 // chunk that completes it.
 func TestReplyChecks(t *testing.T) {

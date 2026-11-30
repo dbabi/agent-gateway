@@ -13,7 +13,7 @@ No. Do not use it to protect anything that matters yet ([SECURITY.md](../../SECU
 At the time of writing (2026-11-29):
 
 - It has never run against the real Anthropic or OpenAI APIs. That run needs the owner's real keys ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
-- Most bugs from the first code audit are still open ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)). Some let a secret out: part of a split real key can reach the agent in a stream ([#31](https://github.com/dbabi/agent-gateway/issues/31)), and a split session key can reach the gateway's stderr ([#38](https://github.com/dbabi/agent-gateway/issues/38)). Others let one client stall every session ([#37](https://github.com/dbabi/agent-gateway/issues/37)), or let a proxy tunnel reach a host that is not on the allowlist ([#36](https://github.com/dbabi/agent-gateway/issues/36)).
+- Most bugs from the first code audit are still open ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)). Some let a secret out: part of a split real key can reach the agent in a stream ([#31](https://github.com/dbabi/agent-gateway/issues/31)). Others let one client stall every session ([#37](https://github.com/dbabi/agent-gateway/issues/37)), or let a proxy tunnel reach a host that is not on the allowlist ([#36](https://github.com/dbabi/agent-gateway/issues/36)).
 - There is no release. You build it from source. Signed binaries and a container image are planned ([#22](https://github.com/dbabi/agent-gateway/issues/22)).
 - Sessions and the policy live in the config file, and one policy covers every session. Any change needs a restart, which cuts live streams and tunnels. Short-lived session keys ([#15](https://github.com/dbabi/agent-gateway/issues/15)), a policy per session ([#16](https://github.com/dbabi/agent-gateway/issues/16)) and reload on SIGHUP ([#17](https://github.com/dbabi/agent-gateway/issues/17)) are planned.
 - There are no metrics ([#18](https://github.com/dbabi/agent-gateway/issues/18)) and no threat model ([#23](https://github.com/dbabi/agent-gateway/issues/23)) yet.
@@ -118,10 +118,9 @@ grep -E '"what":"canary|"type":"alert"' audit.jsonl
 
 You can plant more canaries in the session's `canaries`, such as a fake `GITHUB_TOKEN` or a `.netrc` password. Each must be 24 to 512 URL-safe characters. Each is checked like the session key.
 
-The canary scan is a detection aid, not a guarantee. It misses encodings it does not model, such as a cipher, compression or a reversed string. Open bugs leave more gaps. Two of them:
+The canary scan is a detection aid, not a guarantee. It misses encodings it does not model, such as a cipher, compression or a reversed string. Open bugs leave more gaps. One of them:
 
 - A canary shown through `xxd` or `hexdump -C` is missed. So is one split across lines and shown through `cat -n` ([#39](https://github.com/dbabi/agent-gateway/issues/39)).
-- A canary split across the JSON key names of a refused request, with other keys between its parts, reaches the audit log and the gateway's stderr ([#38](https://github.com/dbabi/agent-gateway/issues/38)).
 
 [Security Model](Security-Model.md) lists the rest.
 

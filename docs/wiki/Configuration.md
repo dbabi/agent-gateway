@@ -150,16 +150,12 @@ The path of the audit log. It is required: `config: audit_log is required`.
 
 - The log is one JSON object per line, and the gateway only appends to it.
 - `serve` creates the file with mode 0600 if it is missing. The directory must exist, or `serve` stops with `agent-gateway: audit log: open /var/lib/agent-gateway/audit.jsonl: no such file or directory`.
-- The log checks each record for the real keys, the session keys and the canaries. A record that holds one whole, raw or JSON-escaped, is written as an `audit_redacted` line instead. A real key shorter than 8 bytes is not checked.
+- The log checks each record for the real keys, the session keys and the canaries. A record that holds one, raw or JSON-escaped, is written as an `audit_redacted` line instead. So is a record that holds a session key or canary in a form the canary scan finds: split by other bytes, such as the `/` of a JSON pointer, in base64 or in hex. A real key gets that check too if all its bytes are in `A-Z a-z 0-9 _ -`. A real key shorter than 8 bytes is not checked.
 - A refusal's `ptr` or `name` that the same check finds a value in is left out, of the record, of the `DENY` line and of the reply. So the refusal keeps its record, with its session.
 - If the gateway cannot write the record of a request it would forward, it refuses the request with 503 `audit_unavailable`. The proxy does the same for a tunnel.
 - A refusal made before a session is known, 404 `endpoint` or 401 `session`, closes its connection. The first 10 each second get a record each. Past that, one record a second counts the rest: `{"decision":"deny","suppressed":n,"type":"llm"}`. A refusal of a known session always gets its own record.
 - Keep the log where agents cannot read or write it. The README's Docker quickstart keeps it in a volume that only the gateway mounts.
 - The gateway does not rotate the log. Reopening it on `SIGHUP`, for rotation, is planned ([#19](https://github.com/dbabi/agent-gateway/issues/19)).
-
-Open bugs:
-
-- The log's check misses a session key or canary split by a `/`. A refused field's JSON pointer is built from the request's own key names, so an agent can put a value in two of them. The audit record, and the `DENY` line on stderr, then hold the whole value with a `/` in the middle. Fix planned: [#38](https://github.com/dbabi/agent-gateway/issues/38).
 
 ## `upstreams`
 

@@ -565,7 +565,8 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 
 - `audit.Open` opens the file for append, and creates it with mode `0600`.
 - `Write` adds `ts`, the time in UTC to the millisecond, and writes the line under a lock.
-- At start, `serve` passes every real key, session key and decoy to `Forbid`. A record that holds one, raw or JSON-escaped, becomes an `audit_redacted` line, and `Write` returns an error.
+- At start, `serve` passes every real key, session key and decoy to `Forbid`. A record that holds one, raw or JSON-escaped, becomes an `audit_redacted` line, and `Write` returns an error. For a value that is a valid canary (every session key and decoy), the check also runs its canary scanner over the line, so a value split by other bytes, such as the `/` between `ptr` segments, or in base64 or hex, is found too.
+- `Holds` runs the same check on any text. `Server.deny` uses it to leave out a `ptr`, name or wording that holds a value, before it writes the record and the `DENY` line.
 - The gateway writes its `llm` allow record before it connects to the vendor. If that write fails, the request gets 503 `audit_unavailable`, and the vendor gets nothing.
 - The proxy writes its `connect` allow record after the pinned dial, so its TCP connection to the registry is already open. If that write fails, the proxy answers 503 `audit_unavailable` and closes that connection. No tunnel byte flows.
 - A failure to write any other record does not stop the request.
@@ -601,7 +602,6 @@ It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway (
 |---|---|
 | The file grows with no end. Reopening it on SIGHUP, for log rotation, is planned. | [#19](https://github.com/dbabi/agent-gateway/issues/19) |
 | Nothing shows an edited or truncated log. A hash chain over the records is planned. | [#20](https://github.com/dbabi/agent-gateway/issues/20) |
-| `ptr` comes from the request's key names. A session key split across two segments, with other keys between its parts in the body, gets past the canary scan and `Forbid`, and reaches the audit log and stderr. | [#38](https://github.com/dbabi/agent-gateway/issues/38) |
 | A body read error that is not a cap gets an empty 200 and no record. A vendor call that fails after the agent left leaves an allow record with no outcome. | [#60](https://github.com/dbabi/agent-gateway/issues/60) |
 
 ## Package map

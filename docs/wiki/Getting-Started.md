@@ -280,8 +280,8 @@ After step 7, the last two records are Codex's last request, which passed, and i
 ```
 
 - The records of one request share its `id`.
-- A record holds names, sizes and hashes. The log refuses to write a line that holds a real key, a session key or a canary whole, and writes an `audit_redacted` line instead ([How It Works](How-It-Works.md#the-audit-log)).
-- Open bug: that check finds a value only whole. A session key or canary split across the JSON key names of a refused request lands in the record's `ptr`, the path of the refused field, and in the `DENY` line on stderr, with a `/` between the parts ([#38](https://github.com/dbabi/agent-gateway/issues/38)).
+- A record holds names, sizes and hashes. The log refuses to write a line that holds a real key, a session key or a canary, and writes an `audit_redacted` line instead. It finds a session key or canary split by other bytes, or in base64 or hex, too ([How It Works](How-It-Works.md#the-audit-log)).
+- A refused request's `ptr`, the path of the refused field, is built from its own JSON key names. A `ptr` that holds a key or canary, even split across its parts, is left out of the record and the `DENY` line.
 - The log grows without limit. Reopening it on `SIGHUP`, for rotation, is planned ([#19](https://github.com/dbabi/agent-gateway/issues/19)).
 
 ## Part 2: the Docker quickstart

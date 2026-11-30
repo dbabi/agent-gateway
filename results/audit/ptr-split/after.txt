@@ -1,0 +1,23 @@
+# go test -count=1 -run 'TestSplitSecretNotLogged' -v ./internal/audit/ ./internal/gateway/
+# after the fix (#38): the audit log's check also reads the canary views (split by other bytes, base64, hex), and
+# deny's Holds runs the same check before the DENY line. The 5 redacted lines are the audit test's 5 secret forms.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 18.61 22.44 26.80
+=== RUN   TestSplitSecretNotLogged
+2026/11/30 08:50:03 audit: a llm record held a secret value; wrote a redacted line
+2026/11/30 08:50:03 audit: a llm record held a secret value; wrote a redacted line
+2026/11/30 08:50:03 audit: a llm record held a secret value; wrote a redacted line
+2026/11/30 08:50:03 audit: a llm record held a secret value; wrote a redacted line
+2026/11/30 08:50:03 audit: a llm record held a secret value; wrote a redacted line
+--- PASS: TestSplitSecretNotLogged (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/audit	0.160s
+=== RUN   TestSplitSecretNotLogged
+    gateway_test.go:595: reply: 403 {"agent_gateway":{"id":"gw_21d91d2a282b1cc2","what":"url_field"},"error":{"message":"agent-gateway url_field","type":"permission_error"},"type":"error"}
+        audit:
+        {"decision":"deny","endpoint":"/v1/messages","id":"gw_21d91d2a282b1cc2","session":"s1","status":403,"ts":"2026-11-30T15:50:04.491Z","type":"llm","vendor":"anthropic","what":"url_field"}
+        
+        stderr:
+        2026/11/30 08:50:04 DENY gw_21d91d2a282b1cc2 status=403 what=url_field ptr=
+--- PASS: TestSplitSecretNotLogged (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	0.509s

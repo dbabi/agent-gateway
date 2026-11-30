@@ -51,7 +51,8 @@ Each decision, and why. Newest last.
     passes. A replayed `tool_search_output` has its tools checked like a tools list, so a server tool can't come back
     in a search result.
 15. **The audit log refuses secrets.** Every configured real key, session key and canary is forbidden. A record that
-    holds one (raw or JSON-escaped) is replaced with an `audit_redacted` line, and the write fails. The request path
+    holds one (raw, JSON-escaped, or as the canary scanner finds it: split, base64 or hex) is replaced with an
+    `audit_redacted` line, and the write fails. The request path
     treats any audit failure as "do not forward" (503).
 16. **The e2e runs the real CLIs on the host, with an empty HOME and `env -i`.** This means no login, no Bedrock, and
     no user config. A wrapper script that needs the real HOME is skipped by pointing `CODEX=` or `CLAUDE=` at the binary itself.
@@ -83,3 +84,9 @@ Each decision, and why. Newest last.
     in a request is 403 `canary`. Then `deny` asks the audit log (`Holds`, the check `Write` runs) about `ptr`, `name`
     and the wording, and leaves out each that holds any configured secret, another session's included. The record is
     then written whole, with its session.
+23. **The audit log's check reads the canary views** (#38). A `ptr` segment is at most 64 characters, so a session key
+    in nested key names comes split by a `/`, and with a sibling key between its parts the request scan misses it.
+    The check was a contiguous match, so the record and the `DENY` line held the key with a `/` in the middle. For
+    each secret that is a valid canary, the check now also runs that secret's scanner (built once, in `Forbid`) over
+    the line, and `deny` runs the same check before its `DENY` line. It costs about 12 µs per record with 4 secrets
+    (results/audit/ptr-split/bench.txt). A real key with bytes outside the canary alphabet is still found only whole.

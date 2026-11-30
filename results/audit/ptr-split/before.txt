@@ -1,0 +1,29 @@
+# go test -count=1 -run 'TestSplitSecretNotLogged' -v ./internal/audit/ ./internal/gateway/
+# before the fix: internal/audit/audit.go as at 48ca05f, with this branch's tests. The gateway test replaces every key
+# part with a <name> before it logs a line, so nothing secret is in this file.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 12.02 22.60 28.01
+=== RUN   TestSplitSecretNotLogged
+    audit_test.go:71: split by /: Holds is false
+    audit_test.go:74: split by /: written, err <nil>
+    audit_test.go:71: split by .: Holds is false
+    audit_test.go:74: split by .: written, err <nil>
+    audit_test.go:71: base64: Holds is false
+    audit_test.go:74: base64: written, err <nil>
+    audit_test.go:71: hex: Holds is false
+    audit_test.go:74: hex: written, err <nil>
+2026/11/30 08:46:28 audit: a llm record held a secret value; wrote a redacted line
+--- FAIL: TestSplitSecretNotLogged (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.435s
+=== RUN   TestSplitSecretNotLogged
+    gateway_test.go:595: reply: 403 {"agent_gateway":{"id":"gw_2b03c4fddbcd69d5","ptr":"/<session key part 1>/<session key part 2>/url","what":"url_field"},"error":{"message":"agent-gateway url_field at /<session key part 1>/<session key part 2>/url","type":"permission_error"},"type":"error"}
+        audit:
+        {"decision":"deny","endpoint":"/v1/messages","id":"gw_2b03c4fddbcd69d5","ptr":"/<session key part 1>/<session key part 2>/url","session":"s1","status":403,"ts":"2026-11-30T15:46:28.519Z","type":"llm","vendor":"anthropic","what":"url_field"}
+        
+        stderr:
+        2026/11/30 08:46:28 DENY gw_2b03c4fddbcd69d5 status=403 what=url_field ptr=/<session key part 1>/<session key part 2>/url
+    gateway_test.go:600: a part of the session key reached the audit log, stderr or the reply
+--- FAIL: TestSplitSecretNotLogged (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.475s
+FAIL

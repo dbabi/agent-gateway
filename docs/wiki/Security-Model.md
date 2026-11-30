@@ -88,7 +88,7 @@ It listens only on Unix sockets and loopback, and it connects only to the upstre
 A canary can still leave in a tunnel, or in a form the scan does not cover: see [By design](#by-design).
 
 The audit log and the gateway's stderr stay on the box.
-Neither should hold a secret value, but an open problem breaks that ([#38]).
+Neither should hold a secret value. The audit log checks every line, and a refusal leaves out any part of the request that holds one, in the forms the canary scan finds. A form it misses, such as a value split by letters or digits ([#39]), can still get into a refusal's `ptr`.
 
 ## Who attacks, and how
 
@@ -208,7 +208,7 @@ The idle timeout, `caps.proxy_idle_s` (default 300), closes a quiet tunnel. Toda
 | Unix sockets are made under umask `0177`, then set to `socket_mode` (default `0600`). Group bits are allowed, other bits never. | Other users connecting | [#52], [#66] |
 | At most `caps.max_conns` (default 64) connections at once on each model-API listener. Request headers must come within 30 s, at most 64 KiB. | One client holding every connection | [#37], [#53] |
 | Unknown config fields are refused. Real keys come only from `key_env` or `key_file`. | A misspelled field that is silently ignored. A real key in the config file. | [#51], [#66], [#70] |
-| The audit log is one JSON-lines file, mode `0600`, opened for append. Records hold names, codes, sizes and SHA-256 hashes. A line that holds a real key, session key or canary, raw or JSON-escaped, is written as `audit_redacted` instead. Past 10 a second, refusals made before a session is known are only counted. | Secret values in the audit log, and a client with no key filling its disk | [#20], [#38] |
+| The audit log is one JSON-lines file, mode `0600`, opened for append. Records hold names, codes, sizes and SHA-256 hashes. A line that holds a real key, session key or canary, raw or JSON-escaped, is written as `audit_redacted` instead, and so is one that holds a session key or canary split by other bytes, in base64 or in hex. Past 10 a second, refusals made before a session is known are only counted. | Secret values in the audit log, and a client with no key filling its disk | [#20] |
 
 ## What was measured
 
@@ -268,7 +268,7 @@ Until they are fixed, some checks above are weaker than [README.md](../../README
 
 #### High priority
 
-Six can leak a secret, two get past a check, and one lets one client stall the gateway.
+Five can leak a secret, two get past a check, and one lets one client stall the gateway.
 
 | Issue | Effect | What goes wrong |
 |---|---|---|
@@ -276,7 +276,6 @@ Six can leak a secret, two get past a check, and one lets one client stall the g
 | [#32] | Secret leak | OpenAI tool-call `arguments` are JSON inside a JSON string. Buffered replies and requests decode only one level, so one `\u` escape hides a real key or a canary there. |
 | [#33] | Secret leak | The reply check reads only the first `Content-Encoding` value. With `identity` then `gzip`, the checks scan compressed bytes, and a client that decodes every listed coding unzips them. |
 | [#34] | Secret leak | Chat Completions `delta.refusal` text is not in the joined view. A secret split across refusal deltas reaches the agent. |
-| [#38] | Secret leak | A session key or canary split by `/` across nested JSON key names passes the audit log's secret check. It is written to the audit log and to stderr. |
 | [#39] | Secret leak | The canary scan misses a value split by letters or digits, such as the line numbers of `cat -n` or the offsets of `xxd` and `hexdump -C`. |
 | [#35] | Check bypass | `policy.mcp_servers: true` also opens OpenAI's hosted `mcp` tool, with any `server_url` and headers. `mcp` in `policy.server_tools` opens it while `policy.mcp_servers` stays false. |
 | [#36] | Check bypass | The proxy does not check the TLS SNI. A tunnel to an allowlisted host on a shared CDN can reach any name on that CDN, an LLM vendor included. |
