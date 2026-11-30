@@ -117,3 +117,9 @@ Each decision, and why. Newest last.
     the connection closes. `HEAD /anthropic/api/hello` with a body is a 404, not the probe. The server's
     `ReadTimeout` is `body_timeout_s`, a last bound for any body no handler reads; `readBody` lifts its own deadline
     for the reply, so a stream outlives it. There is no `WriteTimeout`: it would cut a long stream.
+26. **A stream that breaks upstream breaks for the agent too** (#41). On a read error other than EOF, relay returned,
+    and `net/http` ended the agent's chunked reply cleanly, so a client could take a tool call cut off at `rm -rf /`
+    for a whole one. Now relay writes the `llm_end` record and aborts the connection (`http.ErrAbortHandler`), as a
+    cut does: the agent's read fails, as it would straight from the vendor. Held-back bytes stay held. If the agent's
+    request is already over, the read failed because the agent left, and the outcome is `client_gone`, with no log
+    line; otherwise it is `upstream_cut`.

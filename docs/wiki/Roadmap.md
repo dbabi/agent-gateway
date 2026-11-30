@@ -82,7 +82,7 @@ The first code audit found 44 problems in v0: 12 high priority, 18 medium and 14
 | Issue | Part | Problem |
 |---|---|---|
 | [#40](https://github.com/dbabi/agent-gateway/issues/40) | Gateway | A panic while a body is read or checked never gives back its body slot. A session that has lost its share of the slots gets 503 `body_slots` for every later request, and once every slot is lost, so does every session. |
-| [#41](https://github.com/dbabi/agent-gateway/issues/41) | Gateway | When the upstream breaks mid-stream, the agent sees a clean end. It can take a cut-off reply as complete. |
+| [#41](https://github.com/dbabi/agent-gateway/issues/41) | Gateway | **Fixed.** When the upstream broke mid-stream, the agent saw a clean end, so it could take a cut-off reply as complete. Now the agent's stream breaks too, as it would straight from the vendor, and an agent that leaves mid-stream is logged as `client_gone`. |
 | [#42](https://github.com/dbabi/agent-gateway/issues/42) | Gateway | The joined stream view trusts the upstream's SSE framing. Four framings that a broken or hostile upstream could send let a split secret through. |
 | [#43](https://github.com/dbabi/agent-gateway/issues/43) | Gateway | The stream check decodes JSON escapes a second time, even in plain text. A backslash just before a decoy that starts with n, t, r, b or f hides it. |
 | [#44](https://github.com/dbabi/agent-gateway/issues/44) | Schemas | Allowing `tool_search` refuses Codex's own `tool_search_call`. Other server tools, once allowed, fail on their second turn. |

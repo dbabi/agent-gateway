@@ -425,6 +425,10 @@ The agent's read of the reply fails.
 The `ALERT` line on stderr says that bytes before the cut may have reached the agent.
 For a refused header or buffered reply, it says that none of the reply did.
 
+A stream that breaks on the vendor's side ends the same way, with no alert: the `llm_end` record, then the abort.
+So the agent's read fails, as it would straight from the vendor, and it can't take a cut-off tool call for a whole one.
+What was held back stays held.
+
 ### Reply caps
 
 | Cap | Config field | Default | Buffered reply | Stream |
@@ -447,12 +451,11 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 | `content_type` | The vendor sent more than one `Content-Type` value: two lines, or one line that lists two types. |
 | `reply_bytes` | The reply passed `caps.max_reply_bytes`. |
 | `upstream_read` | Reading a buffered reply failed. |
-| `upstream_cut` | The vendor's stream broke. |
-| `client_gone` | The agent stopped reading. |
+| `upstream_cut` | The vendor's stream broke, so the agent's broke too. |
+| `client_gone` | The agent stopped reading, or went away mid-stream. |
 
 | Known limit | Issue |
 |---|---|
-| A vendor stream that breaks ends the agent's reply as if it were complete. | [#41](https://github.com/dbabi/agent-gateway/issues/41) |
 | The SSE-joined view trusts the vendor's framing. A bare `\r`, an event with several `data:` lines, a long line, or a stream not labelled `text/event-stream` gets past it. | [#42](https://github.com/dbabi/agent-gateway/issues/42) |
 | The stream views decode text deltas twice. A backslash right before a decoy that starts with `n`, `t`, `r`, `b` or `f` hides it. | [#43](https://github.com/dbabi/agent-gateway/issues/43) |
 | The reflect matcher has no hex form. | [#55](https://github.com/dbabi/agent-gateway/issues/55) |

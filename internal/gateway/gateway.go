@@ -227,7 +227,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
-	n, outcome := s.relay(w, q, up.Key, resp)
+	n, outcome := s.relay(r.Context(), w, q, up.Key, resp)
 	s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "status": resp.StatusCode,
 		"outcome": outcome, "bytes": n, "ms": time.Since(q.start).Milliseconds()})
 }
@@ -537,8 +537,10 @@ var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Pro
 // relay sends the vendor's reply on to the agent and returns the bytes it passed and how it ended. A 401 or 403 is
 // upstream{auth} with no upstream byte; Agent-Gateway-* headers go. A reply that carries the real key in any form
 // never reaches the agent: refused if it is found before the head goes out, else the stream is cut. A reply that
-// carries one of the session's canaries is refused or cut the same way.
-func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Response) (int64, string) {
+// carries one of the session's canaries is refused or cut the same way. A stream that is cut, or that breaks
+// upstream, ends broken for the agent too. ctx is the agent's request's: once it is done, a read error means the
+// agent left.
+func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, key string, resp *http.Response) (int64, string) {
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		log.Printf("%s: upstream %d: the key was refused", q.id, resp.StatusCode)
 		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "auth")
@@ -633,6 +635,13 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 	rc := http.NewResponseController(w)
 	rc.Flush()
 	var n, seen int64
+	// abort ends the stream broken, as a break on the vendor's side would: the agent's read fails, so it can't take
+	// what it got for the whole reply
+	abort := func(outcome string) {
+		s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "status": resp.StatusCode,
+			"outcome": outcome, "bytes": n, "ms": time.Since(q.start).Milliseconds()})
+		panic(http.ErrAbortHandler)
+	}
 	// the joined text of the delta events, escapes decoded: what the client reads once it joins them
 	var joined sseText
 	jm, js := newMatcher(key), q.session.Scanner()
@@ -664,9 +673,7 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 			}
 			if cut != "" {
 				s.alert(q, cut, "stream")
-				s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "status": resp.StatusCode,
-					"outcome": cut, "bytes": n, "ms": time.Since(q.start).Milliseconds()})
-				panic(http.ErrAbortHandler) // the agent sees a cut stream, never the bytes that held the match
+				abort(cut) // the agent sees a cut stream, never the bytes that held the match
 			}
 			// while the joined text ends in what could start the key, its events wait: the event that would
 			// complete it is cut, and the ones before it never reached the agent either. Only whole lines go out,
@@ -689,8 +696,12 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 		}
 		if err != nil {
 			if !end {
-				log.Printf("%s: stream: %v", q.id, err)
-				return n, "upstream_cut" // what was held back stays held: the stream is broken anyway
+				outcome := "client_gone" // the agent's leaving ended the upstream request
+				if ctx.Err() == nil {
+					outcome = "upstream_cut"
+					log.Printf("%s: stream: %v", q.id, err)
+				}
+				abort(outcome) // what was held back stays held
 			}
 			break
 		}

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -202,6 +203,13 @@ func upstreamReply(w http.ResponseWriter, mode string, e *env) {
 		io.WriteString(w, `{"content":[{"type":"text","text":"your key is `+e.key+`"}]}`)
 	case "key-prefix-stream":
 		sse(text("ends with sk-ant"), "event: message_stop\ndata: {}\n\n")
+	case "cut-stream": // a tool call that breaks off mid-command
+		cmd, _ := json.Marshal(`{"command":"rm -rf /`)
+		sse("event: message_start\ndata: {}\n\n", "event: content_block_start\ndata: "+
+			`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"Bash","input":{}}}`+"\n\n",
+			"event: content_block_delta\ndata: "+`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":`+
+				string(cmd)+"}}\n\n")
+		panic(http.ErrAbortHandler)
 	case "canary-decoy-stream":
 		sse(text("ok"), text("token "+e.decoy))
 	case "chat-content-key-stream", "chat-refusal-key-stream", "chat-refusal-decoy-stream", "chat-toolname-key-stream",
@@ -269,6 +277,9 @@ func msg(text string) string {
 	b, _ := json.Marshal(text)
 	return `{"model":"claude-opus-5-5","max_tokens":100,"messages":[{"role":"user","content":` + string(b) + `}]}`
 }
+
+// stream is a request body with "stream":true added, as a client that reads the reply as SSE sends it.
+func stream(body string) string { return `{"stream":true,` + body[1:] }
 
 func (e *env) post(t *testing.T, path, body string, hdr map[string]string) *http.Response {
 	t.Helper()
@@ -903,6 +914,55 @@ func TestStreamLongLine(t *testing.T) {
 	t.Logf("one 2 MiB line read 1 KiB at a time: %v; the same bytes in 1 KiB lines: %v", tl, ts)
 	if tl > 4*ts {
 		t.Errorf("the long line took %.1f times as long, want at most 4", float64(tl)/float64(ts))
+	}
+}
+
+// ctxReader is an upstream body that sends nothing until its request ends, as a vendor's stream that waits.
+type ctxReader struct{ ctx context.Context }
+
+func (c ctxReader) Read([]byte) (int, error) { <-c.ctx.Done(); return 0, c.ctx.Err() }
+
+// An upstream that breaks mid-stream breaks the agent's stream too, as it would straight from the vendor: a clean end
+// lets a client take a cut-off tool call as complete (#41). A stream the agent stops reading ends as client_gone.
+func TestUpstreamCutErrors(t *testing.T) {
+	e := newEnv(t, nil)
+	resp := e.post(t, "/anthropic/v1/messages", stream(msg("MODE:cut-stream")), nil)
+	b, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	t.Logf("an upstream that breaks after a partial tool call: %d, %d bytes, the agent's read error: %v", resp.StatusCode, len(b), err)
+	if resp.StatusCode != 200 || !strings.Contains(string(b), `rm -rf /`) || err == nil {
+		t.Errorf("%d, partial tool call passed %v, read error %v: want 200, the partial tool call, then a read error",
+			resp.StatusCode, strings.Contains(string(b), `rm -rf /`), err)
+	}
+	// end is the outcome of l's llm_end record, once it is there
+	end := func(l *lockedBuf) string {
+		for wait := time.Now().Add(5 * time.Second); time.Now().Before(wait); time.Sleep(20 * time.Millisecond) {
+			for _, ln := range strings.Split(l.String(), "\n") {
+				var r struct{ Type, Outcome string }
+				if json.Unmarshal([]byte(ln), &r) == nil && r.Type == "llm_end" {
+					return r.Outcome
+				}
+			}
+		}
+		return "no llm_end record"
+	}
+	if got := end(e.log); got != "upstream_cut" {
+		t.Errorf("the upstream broke: outcome %s, want upstream_cut", got)
+	}
+	f := newEnv(t, func(s *Server) {
+		s.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}},
+				Body: io.NopCloser(io.MultiReader(strings.NewReader(textEvent("hi")), ctxReader{r.Context()}))}, nil
+		})
+	})
+	resp = f.post(t, "/anthropic/v1/messages", stream(msg("hi")), nil)
+	first, err := bufio.NewReader(resp.Body).ReadString('}')
+	resp.Body.Close() // mid-stream: the connection closes
+	if err != nil || !strings.Contains(first, "content_block_delta") {
+		t.Fatalf("the first event: %q, %v", first, err)
+	}
+	if got := end(f.log); got != "client_gone" {
+		t.Errorf("the agent went away mid-stream: outcome %s, want client_gone", got)
 	}
 }
 
