@@ -235,6 +235,11 @@ Once the body is in, `readBody` lifts the read deadline, so a long reply is not 
 Codex runs its own `tool_search` over its own tools, and sends `{"type":"tool_search","execution":"client"}`.
 Only a `tool_search` entry with `"execution":"client"` passes as a client tool. Any other `tool_search` is a server tool.
 
+A later turn sends back the blocks and items that an allowed server tool made, as the vendor sent them: search results, code output, citations.
+Each has a closed schema of its own, by family: `anthropicReplays`, `anthropicCites`, `responsesReplays` and `responsesAnnotations` in [internal/schema/schema.go](../../internal/schema/schema.go).
+A type the client itself sends, such as Codex's `tool_search_call`, is checked as the client's first.
+A block or item of a family that the policy does not allow is refused like any unknown type.
+
 One policy applies to every session. A policy per session is planned ([#16](https://github.com/dbabi/agent-gateway/issues/16)).
 
 [internal/schema/testdata/replay/](../../internal/schema/testdata/replay/) holds requests recorded from Claude Code and Codex, with their text scrubbed.
@@ -244,7 +249,6 @@ Every `go test` checks them against the default policy, so a schema change that 
 |---|---|
 | An allowed server tool's own config is not checked, so container ids and file ids pass inside it. | [#46](https://github.com/dbabi/agent-gateway/issues/46) |
 | `tool_choice.tools` is not checked, and the URL scan skips subtrees by key name, not by position. | [#45](https://github.com/dbabi/agent-gateway/issues/45) |
-| With `tool_search` allowed, Codex's turn after a search is refused. Other allowed server tools fail on their second turn. | [#44](https://github.com/dbabi/agent-gateway/issues/44) |
 
 ### 7. Betas
 

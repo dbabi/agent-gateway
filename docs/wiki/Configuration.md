@@ -272,11 +272,11 @@ Any other value is refused: `config: policy.server_tools: "web_crawl": want one 
 - The audit record of each forwarded request lists the families it used, in `server_tools`.
 - Codex's own search tool, `{"type": "tool_search", "execution": "client"}`, runs inside Codex. It passes without this field. Only a vendor-run `tool_search` needs it.
 - `mcp` is not a family here, and is refused like any other unknown value. Only [`mcp_servers`](#mcp_servers) opens MCP, and only for Anthropic.
+- A later turn sends back an open family's own blocks and items as the vendor sent them: search results, code output, citations. Each family's have a closed shape. Those of a family that is not open are refused.
 
 Open bugs:
 
 - The gateway does not check an open tool's own settings. With `code_interpreter` open, a container id or `file_ids` passes. With `file_search` open, `vector_store_ids` passes. Fix planned: [#46](https://github.com/dbabi/agent-gateway/issues/46).
-- Some families work for one turn only: the next turn's replay of their output is refused. With `tool_search` open, Codex's client-run search calls are refused too. Fix planned: [#44](https://github.com/dbabi/agent-gateway/issues/44).
 
 ### `url_images` and `url_documents`
 

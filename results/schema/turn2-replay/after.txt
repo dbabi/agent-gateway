@@ -1,0 +1,8 @@
+# go test -count=1 -run 'TestReplayTurn2' -v ./internal/schema/
+# after the fix (#44): a client item or block is checked as one first, sub-tools map to their family by name,
+# and each family's replayed blocks, citations and items have a closed schema of their own. Fake ids only.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 74.91 33.79 21.89
+=== RUN   TestReplayTurn2
+--- PASS: TestReplayTurn2 (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/schema	0.578s

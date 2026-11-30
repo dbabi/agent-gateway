@@ -117,3 +117,16 @@ Each decision, and why. Newest last.
     the connection closes. `HEAD /anthropic/api/hello` with a body is a 404, not the probe. The server's
     `ReadTimeout` is `body_timeout_s`, a last bound for any body no handler reads; `readBody` lifts its own deadline
     for the reply, so a stream outlives it. There is no `WriteTimeout`: it would cut a long stream.
+26. **Each server-tool family's output, sent back on a later turn, has a closed schema of its own** (#44). The
+    gateway picked a family by a type's name prefix and checked the blocks and items against one loose schema per
+    vendor, before the client's own types. With `tool_search` allowed, Codex's own `tool_search_call` reached that
+    schema, so every Codex turn after a client search got a 400 and skipped the URL scan. Code execution's
+    sub-tools, MCP's `mcp_tool_use` and OpenAI's `computer_call` matched no family, and fields the vendors send
+    (`is_error`, `revised_prompt`) were refused while the rest stayed open. Now a client type is checked as the
+    client's first. Each family's blocks, citations and items are listed by type, with the family that made them (a
+    `server_tool_use` by its name, sub-tools included), and each is closed: from the vendors' references, and the
+    types Claude Code 2.1.332 and Codex 0.172.0 read. A field the vendor may send as null may come back null. A
+    fetched document must be inline, never a `url` source. `computer_call_output`, the client's screenshot, passes
+    only with `computer_use` allowed. Limit: the vendors' live references could not be opened from this machine, so a
+    field a vendor sends that is not listed gets a 400 on the next turn. The least sure are the advisor's redacted
+    result and the encrypted code execution result.
