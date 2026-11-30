@@ -1,0 +1,16 @@
+# sed -i '' 's/rc.SetReadDeadline(start.Add(s.Caps.BodyTimeout))/rc.SetReadDeadline(time.Now().Add(s.Caps.BodyTimeout))/' internal/gateway/gateway.go
+# go test -count=1 -run 'TestBodyTimeoutFromArrival' -v ./internal/gateway/
+# with readBody's deadline run from the body slot, not the request's arrival (#29): the test fails.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 39.17 59.89 77.75
+=== RUN   TestBodyTimeoutFromArrival
+    gateway_test.go:542: the request that waited 1 s for its slot, its body done 3.5 s after it arrived: 200, want 408 read_timeout
+--- FAIL: TestBodyTimeoutFromArrival (3.70s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	4.774s
+FAIL
+
+# the same test, readBody as in this branch
+=== RUN   TestBodyTimeoutFromArrival
+--- PASS: TestBodyTimeoutFromArrival (3.70s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	4.380s

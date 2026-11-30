@@ -503,6 +503,46 @@ func TestCrossSessionBodySlots(t *testing.T) {
 	}
 }
 
+// The body timeout runs from the request's arrival, not from when it gets a body slot (#29): a request that waited
+// for one gets 408 read_timeout, though its body ends within the timeout of getting the slot.
+func TestBodyTimeoutFromArrival(t *testing.T) {
+	// s1's share is 1 slot, and a wait for it ends at 1.5 s
+	e := newEnv(t, func(s *Server) { s.Caps.MaxBodies, s.Caps.BodyTimeout = 2, 3*time.Second })
+	// post sends msg("hi") with its last byte after last
+	post := func(last time.Duration) <-chan string {
+		b := msg("hi")
+		pr, pw := io.Pipe()
+		go func() {
+			pw.Write([]byte(b[:len(b)-1]))
+			time.Sleep(last)
+			pw.Write([]byte(b[len(b)-1:]))
+			pw.Close()
+		}()
+		got := make(chan string, 1)
+		go func() {
+			r, _ := http.NewRequest("POST", e.gw.URL+"/anthropic/v1/messages", pr)
+			r.Header.Set("X-Api-Key", e.key)
+			resp, err := http.DefaultClient.Do(r)
+			if err != nil {
+				got <- err.Error()
+				return
+			}
+			status, what, _ := denial(t, resp)
+			got <- strings.TrimSpace(fmt.Sprintf("%d %s", status, what))
+		}()
+		return got
+	}
+	a := post(1200 * time.Millisecond) // holds s1's share for 1.2 s
+	time.Sleep(200 * time.Millisecond)
+	b := post(3500 * time.Millisecond) // waits 1 s for it: its body ends 3.5 s after it arrived, 2.5 s after its slot
+	if got := <-a; got != "200" {
+		t.Errorf("the request that held the slot: %s", got)
+	}
+	if got := <-b; got != "408 read_timeout" {
+		t.Errorf("the request that waited 1 s for its slot, its body done 3.5 s after it arrived: %s, want 408 read_timeout", got)
+	}
+}
+
 // A request that carries one of the session's canaries, in any form the scanner covers, in the body or a forwarded
 // header, never reaches the vendor; the key in the client's own auth header is no hit.
 func TestRequestCanary(t *testing.T) {
