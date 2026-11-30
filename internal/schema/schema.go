@@ -392,7 +392,7 @@ func tools(client map[string]obj, allowed func(string) bool, used *[]string) spe
 			return &Rejection{What: "field", Ptr: p.ptr(), Wording: p.at("Input should be an object")}
 		}
 		t, _ := m["type"].(string)
-		if o, ok := client[t]; ok {
+		if o, ok := client[t]; ok && (t != "tool_search" || m["execution"] == "client") {
 			return o.check(m, p)
 		}
 		if f := serverFamily(t); f != "" {
@@ -446,6 +446,9 @@ var (
 		"function_call_output":    {"type": nil, "id": str, "call_id": str, "output": parts, "status": str},
 		"custom_tool_call":        {"type": nil, "id": str, "call_id": str, "name": str, "input": str, "status": str, "namespace": str},
 		"custom_tool_call_output": {"type": nil, "id": str, "call_id": str, "output": parts},
+		// a client tool_search turn, replayed: Codex ran the search and sends back the tools it found
+		"tool_search_call":   {"type": nil, "id": str, "call_id": str, "execution": oneOf("client"), "arguments": anyv, "status": str},
+		"tool_search_output": {"type": nil, "id": str, "call_id": str, "execution": oneOf("client"), "status": str, "tools": nil}, // responsesBody checks its tools
 		"reasoning": {"type": nil, "id": str, "summary": list(obj{"type": oneOf("summary_text"), "text": str}.spec()),
 			"content": list(obj{"type": oneOf("reasoning_text"), "text": str}.spec()), "encrypted_content": str, "status": str},
 	}
@@ -498,11 +501,15 @@ var (
 	}
 )
 
+// clientSearchObj is a tool_search entry that says execution "client" (tools checks it): Codex runs that search
+// itself over its own deferred tools. Any other tool_search is the vendor's, a server tool.
+var clientSearchObj = obj{"type": nil, "execution": oneOf("client"), "description": str, "parameters": nil}
+
 // responsesTools are a Responses tools list: client tools, server tools the policy allows, and namespaces of either,
 // as Codex groups its tools.
 func responsesTools(allowed func(string) bool, used *[]string) spec {
 	ns := obj{"type": nil, "name": str, "description": str}
-	t := tools(map[string]obj{"function": openaiTool, "custom": customTool, "namespace": ns}, allowed, used)
+	t := tools(map[string]obj{"function": openaiTool, "custom": customTool, "namespace": ns, "tool_search": clientSearchObj}, allowed, used)
 	ns["tools"] = t
 	return t
 }
@@ -510,6 +517,8 @@ func responsesTools(allowed func(string) bool, used *[]string) spec {
 func responsesBody(allowed func(string) bool, used *[]string) obj {
 	items := maps.Clone(inputItems)
 	// Codex's own item for its tools (codex 0.171, which sends x-openai-internal-codex-responses-lite)
+	items["tool_search_output"] = maps.Clone(items["tool_search_output"])
+	items["tool_search_output"]["tools"] = responsesTools(allowed, used) // a server tool can't come back in a search result
 	items["additional_tools"] = obj{"type": nil, "id": str, "role": oneOf("developer", "system", "user"), "tools": responsesTools(allowed, used)}
 	inputItem := func(v any, p path) *Rejection {
 		m, ok := v.(map[string]any)
