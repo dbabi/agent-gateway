@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/dbabi/agent-gateway/internal/audit"
@@ -139,6 +140,19 @@ func newEnv(t *testing.T, mod func(*Server)) *env {
 func textEvent(s string) string {
 	b, _ := json.Marshal(s)
 	return "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":" + string(b) + "}}\n\n"
+}
+
+// responsesEvent is an OpenAI Responses stream event that carries s as an output text delta.
+func responsesEvent(s string) string {
+	b, _ := json.Marshal(s)
+	return "event: response.output_text.delta\ndata: " +
+		`{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":` + string(b) + "}\n\n"
+}
+
+// chatEvent is a Chat Completions stream chunk that carries s as content.
+func chatEvent(s string) string {
+	b, _ := json.Marshal(s)
+	return `data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":` + string(b) + "}}]}\n\n"
 }
 
 // toolArgs is OpenAI tool-call arguments that hold secret: a JSON document inside a JSON string, with the secret's
@@ -1065,6 +1079,128 @@ func TestSplitSecretNotLogged(t *testing.T) {
 // A reply that holds the real key or a canary never reaches the agent: refused whole, or the stream cut before the
 // chunk that completes it.
 func TestReplyChecks(t *testing.T) {
+	// The table: each reply comes from a stand-in that sends its headers, then its body in the reads given, then EOF
+	// or, if it breaks, a read error (#61). Both vendors' replies go through relay, buffered and streamed: the real key
+	// or a canary in a header or a body, split across deltas and across reads, and an upstream that breaks.
+	answers := make(chan *http.Response, 1)
+	tb := newEnv(t, func(s *Server) {
+		s.Transport = roundTrip(func(*http.Request) (*http.Response, error) { return <-answers, nil })
+	})
+	afterQuote := func(first, rest string) []string { // two reads: the first ends just after first's last quote
+		i := strings.LastIndex(first, `"`) + 1
+		return []string{first[:i], first[i:] + rest}
+	}
+	var zipped bytes.Buffer
+	zw := gzip.NewWriter(&zipped)
+	io.WriteString(zw, `{"output":[{"type":"message","content":[{"type":"output_text","text":"`+realOpenAI+`"}]}]}`)
+	zw.Close()
+	key, half := realOpenAI, len(realOpenAI)/2
+	outcomes := func() []string { // of the table's llm_end records, in order
+		var out []string
+		for _, ln := range strings.Split(tb.log.String(), "\n") {
+			var r struct{ Type, Outcome string }
+			if json.Unmarshal([]byte(ln), &r) == nil && r.Type == "llm_end" {
+				out = append(out, r.Outcome)
+			}
+		}
+		return out
+	}
+	alerts := 0
+	for _, c := range []struct {
+		name, path string
+		stream     bool        // the request asks for a stream
+		header     http.Header // the reply's, besides its Content-Type
+		reads      []string    // the reply's body, a read each
+		broken     bool        // the upstream breaks after the reads
+		status     int         // the agent's, and the refusal's what if not 200
+		what       string
+		cut        bool   // the agent's read of the body fails
+		secret     string // fewer than 8 of its bytes in a row reach the agent
+		outcome    string // the llm_end record's; "ok" also wants the body as sent
+	}{
+		{name: "the OpenAI key in a buffered body", path: "/openai/v1/responses",
+			reads: []string{`{"error":{"message":"you sent ` + key + `"}}`}, status: 502, what: "upstream", secret: key, outcome: "reflect"},
+		{name: "the OpenAI key in a reply header", path: "/openai/v1/chat/completions", header: http.Header{"X-Echo": {key}},
+			reads: []string{`{}`}, status: 502, what: "upstream", secret: key, outcome: "reflect"},
+		{name: "a canary in a reply header", path: "/anthropic/v1/messages", header: http.Header{"X-Echo": {tb.decoy}},
+			reads: []string{`{}`}, status: 502, what: "canary_reply", secret: tb.decoy, outcome: "canary_reply"},
+		{name: "a canary in a stream's reply header", path: "/openai/v1/responses", stream: true, header: http.Header{"X-Echo": {tb.decoy}},
+			reads: []string{responsesEvent("hi")}, status: 502, what: "canary_reply", secret: tb.decoy, outcome: "canary_reply"},
+		{name: "two Content-Encoding values, identity then a gzipped body with the OpenAI key", path: "/openai/v1/responses",
+			header: http.Header{"Content-Encoding": {"identity", "gzip"}}, reads: []string{zipped.String()}, status: 502, what: "upstream",
+			secret: key, outcome: "encoding"},
+		{name: "a buffered reply whose read breaks", path: "/openai/v1/chat/completions", reads: []string{`{"id":"chatcmpl-1",`},
+			broken: true, status: 502, what: "upstream", outcome: "upstream_read"},
+		{name: "a clean buffered Chat reply", path: "/openai/v1/chat/completions",
+			reads: []string{`{"object":"chat.completion","choices":[]}`}, status: 200, outcome: "ok"},
+		{name: "a Responses stream that splits the OpenAI key across two deltas", path: "/openai/v1/responses", stream: true,
+			reads:  []string{responsesEvent("fine") + responsesEvent("then "+key[:half]) + responsesEvent(key[half:])},
+			status: 200, cut: true, secret: key, outcome: "reflect"},
+		{name: "a Chat stream that splits the OpenAI key across two deltas", path: "/openai/v1/chat/completions", stream: true,
+			reads:  []string{chatEvent("fine") + chatEvent("then "+key[:half]) + chatEvent(key[half:])},
+			status: 200, cut: true, secret: key, outcome: "reflect"},
+		{name: "a Responses stream whose read ends just after the closing quote of the key's first half", path: "/openai/v1/responses",
+			stream: true, reads: afterQuote(responsesEvent("fine")+responsesEvent("then "+key[:half]), responsesEvent(key[half:])),
+			status: 200, cut: true, secret: key, outcome: "reflect"},
+		{name: "a Chat stream whose read ends just after the closing quote of the key's first half", path: "/openai/v1/chat/completions",
+			stream: true, reads: afterQuote(chatEvent("fine")+chatEvent("then "+key[:half]), chatEvent(key[half:])),
+			status: 200, cut: true, secret: key, outcome: "reflect"},
+		{name: "a Responses stream that breaks after its first event", path: "/openai/v1/responses", stream: true,
+			reads: []string{responsesEvent("hi")}, broken: true, status: 200, cut: true, outcome: "upstream_cut"},
+		{name: "a Chat stream that breaks mid-event", path: "/openai/v1/chat/completions", stream: true,
+			reads: []string{chatEvent("hi") + chatEvent("there")[:20]}, broken: true, status: 200, cut: true, outcome: "upstream_cut"},
+		{name: "a clean Responses stream", path: "/openai/v1/responses", stream: true,
+			reads: []string{responsesEvent("hello"), responsesEvent(" world")}, status: 200, outcome: "ok"},
+	} {
+		hdr := http.Header{"Content-Type": {"application/json"}}
+		if c.stream {
+			hdr.Set("Content-Type", "text/event-stream")
+		}
+		maps.Copy(hdr, c.header)
+		var body []io.Reader
+		for _, s := range c.reads {
+			body = append(body, strings.NewReader(s))
+		}
+		if c.broken {
+			body = append(body, iotest.ErrReader(errors.New("the upstream broke")))
+		}
+		before := len(outcomes())
+		answers <- &http.Response{StatusCode: 200, Header: hdr, Body: io.NopCloser(io.MultiReader(body...))}
+		req := msg("hi")
+		if strings.HasPrefix(c.path, "/openai/") {
+			req = openai(c.path, "hi")
+		}
+		if c.stream {
+			req = stream(req)
+		}
+		resp := tb.post(t, c.path, req, nil)
+		b, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		what, _, _ := strings.Cut(strings.TrimPrefix(resp.Header.Get("Agent-Gateway-Denial"), "what="), " ")
+		ends := outcomes()
+		for wait := time.Now().Add(5 * time.Second); len(ends) == before && time.Now().Before(wait); ends = outcomes() {
+			time.Sleep(10 * time.Millisecond)
+		}
+		outcome := "no llm_end record"
+		if len(ends) > before {
+			outcome = ends[before]
+		}
+		show := func(status int, what string, cut bool, outcome string) string {
+			return strings.TrimSpace(fmt.Sprintf("%d %s", status, what)) + fmt.Sprintf(", cut %v, outcome %s", cut, outcome)
+		}
+		got, want := show(resp.StatusCode, what, err != nil, outcome), show(c.status, c.what, c.cut, c.outcome)
+		if run := keyRun(b, c.secret); got != want || run >= 8 || c.outcome == "ok" && string(b) != strings.Join(c.reads, "") {
+			t.Errorf("%s: %s, and %d bytes of the secret in a row reached the agent; want %s, and fewer than 8", c.name, got, run, want)
+		} else {
+			t.Logf("%s: %s", c.name, got)
+		}
+		if c.outcome == "reflect" || c.outcome == "canary_reply" {
+			alerts++
+		}
+	}
+	if n := strings.Count(tb.log.String(), `"type":"alert"`); n != alerts {
+		t.Errorf("%d alerts for the table, want %d:\n%s", n, alerts, tb.log)
+	}
 	e := newEnv(t, nil)
 	for mode, what := range map[string]string{"echo-key-body": "upstream", "echo-key-b64": "upstream", "echo-key-header": "upstream",
 		"canary-body": "canary_reply", "gzip": "upstream", "status-403": "upstream", "echo-key-hex": "upstream", "echo-key-HEX": "upstream"} {
@@ -1440,6 +1576,13 @@ type ctxReader struct{ ctx context.Context }
 
 func (c ctxReader) Read([]byte) (int, error) { <-c.ctx.Done(); return 0, c.ctx.Err() }
 
+// events is an upstream body that sends ev again and again, in whole events, whatever becomes of its request.
+type events string
+
+func (ev events) Read(p []byte) (int, error) {
+	return copy(p, strings.Repeat(string(ev), len(p)/len(ev))), nil
+}
+
 // An upstream that breaks mid-stream breaks the agent's stream too, as it would straight from the vendor: a clean end
 // lets a client take a cut-off tool call as complete (#41). A stream the agent stops reading ends as client_gone, and
 // so does a request whose agent leaves before the upstream answers (#60).
@@ -1482,6 +1625,24 @@ func TestUpstreamCutErrors(t *testing.T) {
 	}
 	if got := end(f.log); got != "client_gone" {
 		t.Errorf("the agent went away mid-stream: outcome %s, want client_gone", got)
+	}
+	// An upstream that goes on sending after the agent went away: the gateway's write to the agent fails, and that
+	// ends as client_gone too (#61).
+	k := newEnv(t, func(s *Server) {
+		s.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(events(textEvent("hi")))}, nil
+		})
+	})
+	resp = k.post(t, "/anthropic/v1/messages", stream(msg("hi")), nil)
+	first, err = bufio.NewReader(resp.Body).ReadString('}')
+	resp.Body.Close()
+	if err != nil || !strings.Contains(first, "content_block_delta") {
+		t.Fatalf("the first event: %q, %v", first, err)
+	}
+	if got := end(k.log); got != "client_gone" {
+		t.Errorf("the agent went away from a stream that goes on: outcome %s, want client_gone", got)
+	} else {
+		t.Logf("the agent went away from a stream that goes on: outcome %s", got)
 	}
 	// An agent that goes away before the upstream answers cancels the upstream request, and that ends as client_gone
 	// too, with no refusal (#60): before, the allow record stood alone, with no outcome.

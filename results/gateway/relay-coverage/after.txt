@@ -1,0 +1,47 @@
+# #61 after the new cases: relay is 100.0% covered. The TestReplyChecks table sends 14 replies of both vendors through
+# relay, buffered and streamed, and TestUpstreamCutErrors adds a stream whose upstream goes on after the agent left.
+# code: branch issue-58-gateway-low, the commit that adds this file (gateway.go as at d0ffcef)
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 472.83 211.21 105.36 (other VMs on the host), written
+# 2026-11-30T23:31Z from the run below
+# fake keys only
+
+# go test -count=1 -coverprofile=/tmp/agent-gateway-fix-61/after.out ./internal/gateway/
+ok  	github.com/dbabi/agent-gateway/internal/gateway	13.079s	coverage: 97.6% of statements
+# go tool cover -func=/tmp/agent-gateway-fix-61/after.out | grep -E "relay|total"
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:572:	relay		100.0%
+total:								(statements)	97.6%
+# the 0-hit blocks of gateway.go, as line.col,line.col statements hits: none is in relay (lines 572 to 757)
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:165.49,168.3 2 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:235.86,237.4 1 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:254.20,254.20 0 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:301.35,301.61 1 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:327.52,328.26 1 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:340.16,342.3 1 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:395.29,397.3 1 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:484.12,486.3 1 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:487.106,489.3 1 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:537.16,539.3 1 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:542.125,543.13 1 0
+# go test -race -count=1 -v -run 'TestReplyChecks|TestUpstreamCutErrors' ./internal/gateway/ (the table's lines, and
+# the new TestUpstreamCutErrors case's)
+=== RUN   TestReplyChecks
+    gateway_test.go:1195: the OpenAI key in a buffered body: 502 upstream, cut false, outcome reflect
+    gateway_test.go:1195: the OpenAI key in a reply header: 502 upstream, cut false, outcome reflect
+    gateway_test.go:1195: a canary in a reply header: 502 canary_reply, cut false, outcome canary_reply
+    gateway_test.go:1195: a canary in a stream's reply header: 502 canary_reply, cut false, outcome canary_reply
+    gateway_test.go:1195: two Content-Encoding values, identity then a gzipped body with the OpenAI key: 502 upstream, cut false, outcome encoding
+    gateway_test.go:1195: a buffered reply whose read breaks: 502 upstream, cut false, outcome upstream_read
+    gateway_test.go:1195: a clean buffered Chat reply: 200, cut false, outcome ok
+    gateway_test.go:1195: a Responses stream that splits the OpenAI key across two deltas: 200, cut true, outcome reflect
+    gateway_test.go:1195: a Chat stream that splits the OpenAI key across two deltas: 200, cut true, outcome reflect
+    gateway_test.go:1195: a Responses stream whose read ends just after the closing quote of the key's first half: 200, cut true, outcome reflect
+    gateway_test.go:1195: a Chat stream whose read ends just after the closing quote of the key's first half: 200, cut true, outcome reflect
+    gateway_test.go:1195: a Responses stream that breaks after its first event: 200, cut true, outcome upstream_cut
+    gateway_test.go:1195: a Chat stream that breaks mid-event: 200, cut true, outcome upstream_cut
+    gateway_test.go:1195: a clean Responses stream: 200, cut false, outcome ok
+--- PASS: TestReplyChecks (5.19s)
+=== RUN   TestUpstreamCutErrors
+    gateway_test.go:1645: the agent went away from a stream that goes on: outcome client_gone
+--- PASS: TestUpstreamCutErrors (0.11s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	7.166s
