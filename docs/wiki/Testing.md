@@ -1,0 +1,476 @@
+# Testing
+
+How agent-gateway is tested: what each test runs, what it shows, what it does not, and where its evidence goes.
+For an overview, start at [Home](README.md).
+
+Every test uses fake keys, and the gateway's upstream is always a stand-in on the same machine.
+No test has reached the real Anthropic or OpenAI APIs yet.
+That run is planned, and it needs the repo owner's keys ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
+
+To check a change, run this from the repository root:
+
+```sh
+scripts/check.sh
+```
+
+## At a glance
+
+| Test | Command | Runs on | Time | Writes |
+|---|---|---|---|---|
+| Format, vet, unit tests and shellcheck | `scripts/check.sh` | macOS or Linux | about 10 s with a warm Go build cache | nothing |
+| Claude Code and Codex through the gateway | `scripts/e2e-cli.sh` | the host, with both CLIs at their pinned versions | 5 to 6 s for both CLIs, after two `go build`s | `results/e2e-cli/<UTC time>/` |
+| The same, and record the replay corpus again | `scripts/e2e-cli.sh -record` | the same | the same | also `internal/schema/testdata/replay/` |
+| The Docker quickstart | `scripts/docker-quickstart.sh <OUTDIR>` | the Lima VM from `scripts/vm/lima.yaml` | 727 ms for the Claude Code turn. The image builds took 0 s, from Docker's cache; a build without the cache was not timed. | `<OUTDIR>`, a source copy in `/tmp` and two images, all inside the VM |
+| Benchmarks | `scripts/bench.sh` | macOS or Linux | about 1 min | `results/bench/gateway-<UTC time>.txt` |
+| CI | runs on each push to `main`, each pull request, manual dispatch, and every Monday at 06:23 UTC | GitHub's Ubuntu runners, amd64 and arm64 | about 1.5 min | the CI run |
+
+The times come from one Apple M5 Pro and from [CI run 46349256876](https://github.com/dbabi/agent-gateway/actions/runs/46349256876).
+
+## Which test to run
+
+| You change | Run |
+|---|---|
+| Anything | `scripts/check.sh`. It must pass. |
+| The request path, the schemas or the proxy | `scripts/check.sh` and `scripts/e2e-cli.sh`. The pull request template also accepts `scripts/docker-quickstart.sh`. Of the two scripts, only the quickstart sends traffic through the proxy. |
+| The Claude Code or Codex version | Update the pin and record the replay corpus again. See [Update the CLI pins](#update-the-cli-pins). |
+| A claim that something works or is fast | Keep its command and output under `results/`. See [Where results go](#where-results-go). |
+
+In the pull request, list each command you ran, the commit it ran on and the result.
+Link the evidence: a `results/` path or a CI run.
+These rules come from [AGENTS.md](../../AGENTS.md) and the [pull request template](../../.github/pull_request_template.md).
+[Contributing](Contributing.md) covers the rest of the flow.
+
+## `scripts/check.sh`
+
+It is the quality bar for every change. Before you run it, install:
+
+- Go 1.26.11, the version `go.mod` names. The script puts `$HOME/sdk/go1.26.11/bin` first on `PATH`, so a Go there wins over the one on your `PATH`.
+- `shellcheck`.
+- On Linux, a C compiler such as `gcc`. The race detector needs cgo.
+
+The script changes to the repository root first, so you can start it from any directory.
+It runs four steps and stops at the first failure:
+
+| Step | Command | Fails when |
+|---|---|---|
+| 1 | `gofmt -l .` | a file is not formatted. It prints `gofmt: <files>`. |
+| 2 | `go vet ./...` | vet reports a problem |
+| 3 | `go test -race -count=1 ./...` | a test fails, or the race detector finds a data race |
+| 4 | `shellcheck scripts/*.sh examples/docker/*.sh` | shellcheck reports a problem |
+
+- `-race` is there because the gateway and the proxy serve each connection on its own goroutine.
+- `-count=1` turns off Go's test cache, so a cached pass never counts as a run.
+- The script hides log lines that start with a year, which the code under test writes. You see one line per package.
+- It sets `GOPROXY=direct`. The module has no dependencies: `go.mod` has no `require` line.
+
+A passing run prints `gofmt: ok`, `go vet: ok`, one `ok` line per package, and `shellcheck: ok` last.
+Any failure exits non-zero.
+
+The script writes no file. To keep a run as evidence:
+
+```sh
+scripts/check.sh 2>&1 | tee results/check-$(date -u +%Y%m%d).txt
+```
+
+The pipe hides the script's exit status, so check that the file ends with `shellcheck: ok`.
+
+The script does not run staticcheck or govulncheck. The `lint` job in [CI](#ci) does.
+
+## Unit tests
+
+The unit tests are Go tests in each package.
+They need only Go, and none of them skips.
+They touch only this machine: every server listens on `127.0.0.1` or on a Unix socket under `/tmp`, and every key is fake.
+At the time of writing there are 48 top-level tests, 3 fuzz tests and 2 benchmarks, in 9 packages. `go test -list . ./...` lists them.
+
+To run one package, or one test:
+
+```sh
+go test -race -count=1 ./internal/gateway/
+go test -race -count=1 -run '^TestRefusals$' -v ./internal/gateway/
+```
+
+| Package | Tests | What they check |
+|---|---|---|
+| `cmd/agent-gateway` | `TestServe`, `TestRun`, `TestBind`, `TestLimit` | The whole binary from a config file: `check`, the gateway on a Unix socket (mode 0600) and on loopback TCP, the real key reaching the upstream, the `forward` relay, and a CONNECT tunnel with the session key. The audit log gets start, request, tunnel and stop records, with no key in them. `mint` and `version` work, and bad arguments fail. Binding refuses a regular file and a non-loopback address, replaces a stale socket, and sets the socket mode. The connection cap holds a new connection until another one closes. |
+| `cmd/fake-upstream` | `TestVendor` | The stand-in accepts each vendor's key on that vendor's paths only, streams a Responses reply, and echoes the key in its `echo-400` mode. Its log holds the key verdicts but never a key. Its record leaves out the auth headers. |
+| `internal/audit` | `TestWrite`, `TestForbid`, `TestOpen` | One JSON line per record, with a UTC timestamp. A record that holds a forbidden value, raw or nested, becomes an `audit_redacted` line, and the write fails. A value under 8 bytes is never forbidden. The file is appended to, with mode 0600. |
+| `internal/canary` | `TestMint`, `TestSet`, `TestScanForms`, `TestScanStream`, `TestScanLarge`, `FuzzScan` | Minted session keys: format, length and uniqueness, and which values count as canaries. The scanner finds a canary raw, in JSON, split across lines or quoted pieces, in base64 (standard or URL-safe, at any offset, wrapped at 76 columns), and in hex (either case, `0x` lists, `\x` escapes, spaced). It finds a canary cut across two writes, and across the pieces it splits a large write into. It does not fire on another canary, a prefix or a part. |
+| `internal/config` | `TestParse`, `TestParseRefuses`, `TestLoad` | Parsing and defaults, keys from `key_env` (trimmed) or `key_file`, and lowercased proxy entries. It refuses: unknown fields and trailing data; a listener on `0.0.0.0`, a LAN address, `localhost` or a relative socket path; a socket mode open to others; no audit log; plain HTTP to a host that is not in `unsafe_test_hosts`; an unknown vendor; no key source, two key sources, or a missing key file; a test host off loopback; a short session key or a repeated session name; an unknown server tool; a vendor or an IP literal on the proxy list; a negative cap; a real key used as a session key; a key with a control byte. A vendor with no key gets a warning, not an error. |
+| `internal/egress` | `TestCheckAddr`, `TestParseEntry`, `TestAddrs`, `TestDial`, `TestProxyRefusals`, `TestProxyTunnel`, `TestProxyCaps`, `TestProxyKey` | Address checks: private, loopback, link-local, shared (100.64.0.0/10), multicast and broadcast IPv4; loopback, link-local, unique-local, multicast and IPv4-mapped IPv6; NAT64 and 6to4 forms of private IPv4; zoned addresses. A proxy entry is a host name and a port: wildcards, IP literals, `localhost`, non-ASCII names and bad ports are refused. Name resolution: every answer must be public, and answers come back unmapped, without duplicates, in order. No answer, or a resolver error, is a refusal. The dialer tries the checked answers in order, dials only IP literals, times out, and refuses UDP and bad ports. Proxy refusals, each with its status and code: 407 with no or a wrong session key; 403 for an IP literal, an LLM vendor (even a listed one), an unlisted host or port, or a non-public answer; 502 for a name that does not resolve; 405 for plain HTTP. A tunnel carries bytes both ways, logs its byte counts, and falls back to the second answer. Caps: 2 tunnels per session (429), idle tunnels closed, the proxy's connection cap (503), and no answer to a request head over 16 KiB. The proxy reads the session key from `Basic` or `Bearer` credentials. |
+| `internal/gateway`: requests | `TestForward`, `TestStream`, `TestRefusals`, `TestPolicyOpen`, `TestCaps`, `TestSessionRequests`, `TestRequestCanary`, `TestAuditDown` | Forwarding: the real key goes in, the session key never goes out, and only listed headers pass. OpenAI's `store` goes out as `false`. `GET /openai/v1/models` works. The gateway answers `HEAD /anthropic/api/hello` itself. A gzip body is checked, then sent decoded. Refusals, each with its status and `what`, and none reaching the upstream: a missing, wrong or real key; unknown paths and queries; URL images and PDFs; `mcp_servers`; server tools; unknown fields; betas; models; `max_tokens`; bad JSON; depth; an unknown or broken encoding. Some cases also check the message: the pointer for a URL image and `mcp_servers`, and the vendor's wording for an unknown field and a beta. `TestValidate` checks the pointer of every refused shape. OpenAI refusals use OpenAI's error envelope and send `x-should-retry: false`. A policy opening lets its shape through. Caps: body bytes, gunzipped bytes (a gzip bomb), body read time, reply bytes (a buffered reply refused, a stream cut) and requests in flight per session. A canary in a request: raw, base64, split, hex, in a tool input and in `User-Agent`. A failing audit log: 503, and nothing is forwarded. |
+| `internal/gateway`: replies | `TestReplyChecks`, `TestUpstreamAuth`, `TestStreamHeldThenReleased` | The real key in a reply body, in base64, in a header or split across stream events, and a canary in a body or a stream: the reply is refused or the stream cut, and each one writes an `alert` record. The clean events before a match still arrive. An upstream 429 passes as the vendor sent it. A forged `Agent-Gateway-Denial` header from the upstream is dropped. An upstream that refuses the key, or a vendor with no key, gets the gateway's own error. A stream held back on a partial key passes whole when nothing completes it. |
+| `internal/gateway`: views and matcher | `TestUnescapeJSON`, `TestSSEText`, `TestMatcher`, `FuzzMatcher` | The scans see JSON escapes decoded. They also see the text that a stream's deltas join into, for Anthropic, Responses and Chat Completions, at any chunk size. The reply matcher finds the real key raw, in base64 at every alignment, and percent-encoded, at every chunk size, and passes a clean stream unchanged. |
+| `internal/schema` | `TestValidate`, `TestBetas`, `TestPolicyOpens`, `TestPolicyModels`, `TestPolicyBetas`, `TestClientToolSearch`, `TestReplay`, `TestReplayPins`, `FuzzValidate` | Requests shaped as the vendors document them pass: a Claude Code turn, `count_tokens`, context editing, Codex turns, Chat Completions with a `data:` image, a Responses `input_file`. Each refused shape gets its `what`, pointer and, where Claude Code's retry needs it, the vendor's wording: URL images and documents (also in a Codex tool output), file ids, content sources, `mcp_servers`, `container`, `previous_response_id`, `background`, server tools (also inside Codex namespaces), Anthropic-defined client tools, server-tool result blocks, item references, models, `max_tokens`, unknown fields at any depth, repeated keys, and `n` above 1. A later turn's server-tool blocks pass only when the policy names that tool. Anthropic bodies go out byte for byte. Betas are checked per vendor and per policy. Each policy opening lets through its own shape and nothing next to it. A policy can replace the model list, with its own `max_tokens` caps. Codex's client-run `tool_search` passes. A server-run one, or a server tool inside a search result, does not. The replay corpus: see [The replay corpus](#the-replay-corpus). |
+| `internal/session` | `TestStore`, `TestStoreRefuses` | A session is found by its exact key, never by a decoy or a prefix. A session's scanner names the slot it hit (`key` or `canaries[0]`). Request and connection slots are capped per session, and a released slot is free again. The store refuses a missing or repeated name, a short or repeated key, an invalid canary, a key listed as its own canary, and a zero cap. |
+
+### Fuzz tests
+
+| Fuzz test | Package | It checks |
+|---|---|---|
+| `FuzzScan` | `internal/canary` | A canary split across two writes is found exactly when one write finds it. |
+| `FuzzMatcher` | `internal/gateway` | The reply matcher finds the key at any chunk size exactly when the whole stream holds it, and passes a clean stream unchanged. |
+| `FuzzValidate` | `internal/schema` | No body makes `Validate` panic, and nothing it passes holds a refused field or a URL key. This check has a known flaw ([#62](https://github.com/dbabi/agent-gateway/issues/62)). |
+
+In a normal `go test` run, each fuzz test runs only its seed inputs.
+To fuzz one for longer, from the repository root:
+
+```sh
+go test -run '^$' -fuzz '^FuzzScan$' -fuzztime 10m ./internal/canary/
+```
+
+A crash input lands in that package's `testdata/fuzz/<fuzz test>/`. Commit it with the fix, so it stays a regression test.
+No long fuzz run has happened yet.
+A nightly fuzz job is planned, with new fuzz tests for the stream view, the JSON unescape and the proxy's request head ([#11](https://github.com/dbabi/agent-gateway/issues/11)).
+
+### What the unit tests do not show
+
+- No unit test runs a CLI or reaches a vendor. The upstream is an in-process test server (Go's `httptest`) or the stand-in.
+- The proxy tests answer DNS from a map and dial an echo server, not a resolver or a registry.
+- These open issues name gaps in the tests:
+
+| Issue | Gap |
+|---|---|
+| [#54](https://github.com/dbabi/agent-gateway/issues/54) | `TestSessionRequests` races the release of its slots. On one CPU it fails with `after the slots freed: 429` in about 14 of 100 runs, and about 30 of 100 with `-race`. |
+| [#61](https://github.com/dbabi/agent-gateway/issues/61) | The reply tests send only Anthropic requests. No OpenAI reply, read that ends mid-line, upstream break or canary in a reply header goes through the reply path. |
+| [#62](https://github.com/dbabi/agent-gateway/issues/62) | `FuzzValidate` checks a property that its own policy can break, and it never fuzzes the default policy. |
+| [#67](https://github.com/dbabi/agent-gateway/issues/67) | `TestCaps` skips its read-timeout check when the client gets a transport error. |
+| [#68](https://github.com/dbabi/agent-gateway/issues/68) | No test runs the JSON value-count cap, the proxy's refusal when an audit write fails, or a full bodies-at-once cap. |
+| [#70](https://github.com/dbabi/agent-gateway/issues/70) | The no-sessions case of `TestParseRefuses` is refused for an unknown field, not for the missing sessions. Only the real-key case checks the error text. The others check only that `Parse` fails. |
+
+## End-to-end run: `scripts/e2e-cli.sh`
+
+This run puts the real, unmodified Claude Code and Codex CLIs through the gateway.
+The upstream is the stand-in, [`cmd/fake-upstream`](../../cmd/fake-upstream/main.go): a test server that answers like the vendors and checks the key the gateway injects.
+The gateway, the proxy and the stand-in listen only on `127.0.0.1`, plus one Unix socket for the gateway. Every key is fake.
+
+### What it pins
+
+The first two settings in [`scripts/e2e-cli.sh`](../../scripts/e2e-cli.sh) pin the CLI versions:
+
+```sh
+CLAUDE_VERSION=2.1.332
+CODEX_VERSION=0.172.0
+```
+
+- The script stops if `claude --version` or `codex --version` reports another version.
+- The replay corpus was recorded with these versions. `TestReplayPins` checks that on every `go test`.
+- The Docker agent image pins Claude Code on its own, as `ARG CLAUDE_CODE_VERSION=2.1.332` in [`examples/docker/Dockerfile.agent`](../../examples/docker/Dockerfile.agent). No test ties the two pins together.
+
+### Before you run it
+
+| Need | For |
+|---|---|
+| `claude` 2.1.332 and `codex` 0.172.0 on `PATH` | the CLIs under test. If one is not on `PATH`, set `CLAUDE=` or `CODEX=` to its path. |
+| Go 1.26.11 | building the gateway and the stand-in |
+| `jq`, `nc`, `openssl` and `shasum` | the summary, the port checks, the fake keys and the key fingerprints |
+| Ports 18120, 18121 and 18129 free on `127.0.0.1` | the gateway, the proxy and the stand-in |
+
+The CLIs run under `env -i`.
+If `claude` or `codex` on your `PATH` is a wrapper script that needs your `HOME`, point `CLAUDE=` or `CODEX=` at the binary itself:
+
+```sh
+CODEX=/path/to/codex scripts/e2e-cli.sh
+```
+
+### One run
+
+| Step | What happens |
+|---|---|
+| 1. Check | Checks both CLI versions against the pins, and that the three ports are free. |
+| 2. Build | Builds `agent-gateway` and `fake-upstream` into a temporary directory. |
+| 3. Keys | Makes two random keys in the vendors' formats. The gateway uses them as its real keys, and the stand-in accepts only them. Mints a session key. |
+| 4. Start | Starts the stand-in on `127.0.0.1:18129`. Starts the gateway on `127.0.0.1:18120` and a Unix socket, with the proxy on `127.0.0.1:18121` and one session. Both vendors point at the stand-in through `unsafe_test_hosts`, so the gateway reaches it through the same pinned dialer it uses for a vendor, over plain HTTP. |
+| 5. Run the CLIs | Runs each CLI once, with an empty `HOME` and only the variables it needs, on the prompt `Say hi, then run: echo hi`. Claude Code gets `ANTHROPIC_BASE_URL=http://127.0.0.1:18120/anthropic` and the session key as `ANTHROPIC_API_KEY`. Codex gets a `config.toml` with a model provider at `http://127.0.0.1:18120/openai/v1`, on the Responses API, and the session key in `GW_SESSION_KEY`. That config turns off web search, apps, skill search, analytics and feedback. |
+| 6. Tool turn | The stand-in answers each CLI's first turn with a tool call, so each CLI runs `echo hi` and sends a second request. Claude Code runs with `--dangerously-skip-permissions`, and Codex with `-s read-only`. The stand-in's tool call asks only for `echo hi`. |
+| 7. Keep | Copies the logs and outputs to `results/e2e-cli/<UTC time>/`. Fails if any of those files holds one of the three keys. Writes `summary.txt`. |
+| 8. Judge | Runs the checks below. |
+| 9. Record | With `-record` only: writes the replay corpus from this run. See [The replay corpus](#the-replay-corpus). |
+
+### Pass or fail
+
+| Check | Message when it fails |
+|---|---|
+| A request reached the stand-in | `no request reached the stand-in` |
+| Every request carried a key the stand-in accepts | `a request reached the stand-in without the right key` |
+| Each vendor got a request with its own key | `no anthropic request carried the injected key`, or the same for `openai` |
+| Both CLIs exited 0 | `claude exited <status>`, or the same for `codex` |
+| Both CLIs printed the stand-in's reply, `agent-gateway fake upstream reply` | `claude did not print the stand-in's reply`, or the same for `codex` |
+
+- The stand-in checks the key on every request and logs its verdict: `ok:<fingerprint>`, `bad` or `none`. The fingerprint is the first 8 hex digits of the key's SHA-256. The stand-in never logs the key.
+- A passing run ends with `PASS: both CLIs ran through the gateway; every upstream request carried the injected key (<run directory>)` and exits 0.
+- A failing run prints one line per failed check, then `FAIL: see <run directory>`, and exits 1.
+- With `-record`, a failing `TestReplay` stops the script before it prints `FAIL: see` or `PASS:`. The script exits 1, and the corpus is already rewritten ([#57](https://github.com/dbabi/agent-gateway/issues/57)). See [Troubleshooting](#troubleshooting).
+- A wrong CLI version or a busy port stops the run before it starts, with exit 1 and no run directory.
+
+### Output
+
+The run directory, `results/e2e-cli/<UTC time>/`, holds:
+
+| File | Holds |
+|---|---|
+| `summary.txt` | The CLI versions and exit statuses, the two key fingerprints, the stand-in's requests counted by vendor, method, path and key verdict, and the gateway's audit records counted by type, decision, `what` and outcome |
+| `upstream.jsonl` | The stand-in's log, one line per request: vendor, method, path, query, key verdict, header names, betas, body length and SHA-256. No key and no body. |
+| `audit.jsonl` | The gateway's audit log |
+| `claude.out`, `codex.out` | Each CLI's output |
+| `gateway.err` | The gateway's log |
+
+These lines are expected in a passing run:
+
+- The first line of `gateway.err` is `<UTC date and time> WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production`. Every gateway log line starts with the date and time in UTC, such as `2026/11/30 01:46:01`.
+- `gateway.err` has `DENY ... status=400 what=beta_header` lines. Claude Code sends betas the gateway does not allow, gets the vendor's 400 for each, and retries without them.
+- `claude.out` can start with `Warning: no stdin data received in 3s, proceeding without it.` Claude Code inherits the script's stdin. It prints this warning when that stdin is not a terminal and sends no data or end of file within 3 s, such as an open pipe. Run the script with `< /dev/null` to skip the wait and the warning.
+
+### The replay corpus
+
+The replay corpus, [`internal/schema/testdata/replay/`](../../internal/schema/testdata/replay/), holds the requests the pinned CLIs sent in one e2e run, with their text taken out.
+`go test` checks it against the gateway's default policy.
+So a schema change that would refuse what the CLIs send fails `scripts/check.sh` and CI.
+
+Each file holds one request:
+
+| Field | Holds |
+|---|---|
+| `cli` | The CLI and its version, from its `User-Agent`, such as `claude-cli 2.1.332` or `codex_exec 0.172.0` |
+| `path`, `query` | The vendor path and query, such as `/v1/messages` and `beta=true` |
+| `beta` | The `anthropic-beta` header as it reached the stand-in: the betas left after the gateway refused the rest and Claude Code retried |
+| `body` | The body, with every string replaced by `x` except the values the schema reads, such as `type`, `role`, `model`, `effort`, `status` and `execution`. `data:` URLs become `data:x`. No prompt, tool description or system text is kept. |
+
+The stand-in never records the `x-api-key` or `Authorization` header.
+
+`TestReplay` checks, on every `go test`:
+
+- Each file names a gateway endpoint, and its betas and body pass the default policy.
+- The corpus holds requests from both CLIs.
+- At least one request holds each of `tool_use`, `tool_result`, `thinking`, `function_call` and `function_call_output`. These come from each CLI's second request, after its tool turn.
+
+`scripts/e2e-cli.sh -record` writes the corpus again.
+After the run, it calls `go test -run 'TestReplay$' -record <file>` in `internal/schema`, with the stand-in's record of every request.
+That deletes `testdata/replay/`, writes one file per CLI request as `NN-<cli>.json`, and runs the checks above on the new files.
+
+> **Warning:** `-record` rewrites the corpus before the script judges the run, so a failed run can still change it ([#57](https://github.com/dbabi/agent-gateway/issues/57)).
+> Before you commit, check that the run printed `PASS:`, and read `git status internal/schema/testdata/replay/`.
+
+### Update the CLI pins
+
+`TestReplayPins` reads the two pin lines from `scripts/e2e-cli.sh`.
+It fails if any corpus file was recorded with another version.
+So a new pin fails `go test` until you record the corpus again:
+
+1. Install the new version of the CLI.
+2. Set `CLAUDE_VERSION=` or `CODEX_VERSION=` in `scripts/e2e-cli.sh`. Keep the `NAME=version` form: the test finds the pins with a regular expression.
+3. Run `scripts/e2e-cli.sh -record`. It must end with `PASS:`.
+4. Run `scripts/check.sh`.
+5. Put the pin, the new corpus and the new `results/e2e-cli/<UTC time>/` directory in one pull request.
+
+If the gateway refuses something the new version needs, that CLI fails, and `gateway.err` names the refusal in a `DENY` line.
+
+### What it does not show
+
+- **The real vendors, and TLS to them.** The upstream is the stand-in, over plain HTTP ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
+- **The proxy.** The CLIs get no `HTTPS_PROXY`, so no traffic goes through it. The Docker quickstart's probes cover it.
+- **That the session key stayed out of every upstream request.** The script checks the key verdict only. It does not search the recorded requests for the session key ([#71](https://github.com/dbabi/agent-gateway/issues/71)).
+- **Every request shape.** Neither CLI sent `count_tokens` or Chat Completions in the recorded runs, so only unit tests cover those. No recorded Codex turn ran a tool search, so the corpus has no `tool_search_call` or `tool_search_output` item ([#63](https://github.com/dbabi/agent-gateway/issues/63)).
+- **Linux, and CI.** Every recorded run was on macOS. A CI job is planned ([#13](https://github.com/dbabi/agent-gateway/issues/13)).
+
+## Docker quickstart run: `scripts/docker-quickstart.sh`
+
+This run is the README's [quickstart next to Docker](../../README.md#quickstart-next-to-docker), measured.
+Claude Code runs in a container with `--network none`. Its only ways out are the gateway's two Unix sockets, in a shared volume.
+The run happens in a Lima VM (a Linux VM on the Mac), so its containers and listeners stay off your Mac.
+
+### The Lima VM
+
+[`scripts/vm/lima.yaml`](../../scripts/vm/lima.yaml) defines one VM:
+
+| Setting | Value | What it means for you |
+|---|---|---|
+| `vmType` | `vz` | Apple's Virtualization framework, so macOS only |
+| `images` | Ubuntu 24.04 server cloud image, arm64 | You need an Apple Silicon Mac. |
+| `cpus`, `memory`, `disk` | 2, 4 GiB, 16 GiB | |
+| `nestedVirtualization` | `true` | The VM gets `/dev/kvm`. Lima supports this only on Apple M3 or later, with macOS 15 or later. The quickstart does not need it, so on an older Mac, delete this line first. |
+| `mounts` | the checkout at `/src`, read-only | Its `location` is a fixed path. If your checkout is somewhere else, change `location` first. The script reads the repo there and never writes to it. |
+| `ssh.localPort` | `18127` | Lima's SSH port on the Mac |
+| `portForwards` | every guest port ignored | No guest port reaches the Mac. |
+| `provision` | installs `docker.io` and `jq` with apt, then adds the user to the `docker` group | It exits at once if Docker is already installed. |
+
+### Run it
+
+> **Warning:** The script deletes any containers named `agent-gateway-gw` and `agent-gateway-up`, and the volumes `agent-gateway-sock`, `agent-gateway-audit` and `agent-gateway-conf`, before and after each run.
+> The README quickstart uses two of those volume names. Run the script only in the Lima VM.
+
+The first start needs internet on the Mac, to download the Ubuntu image, and in the VM, to install Docker with apt.
+The run needs internet in the VM too. It pulls `golang:1.26`, `node:22-slim` and `busybox:1.36` from Docker Hub, and the agent image installs Claude Code from npm and `curl` with apt.
+
+From the repository root on the Mac:
+
+```sh
+limactl start --name agent-gateway scripts/vm/lima.yaml   # later runs: limactl start agent-gateway
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+limactl shell agent-gateway bash /src/scripts/docker-quickstart.sh "/tmp/agent-gateway-quickstart/$stamp"
+limactl copy -r "agent-gateway:/tmp/agent-gateway-quickstart/$stamp" results/docker-quickstart/
+limactl stop agent-gateway
+```
+
+- The script writes the run's files to the directory you pass it, inside the VM. The `limactl copy` line puts the run under `results/docker-quickstart/`.
+- It also leaves `/tmp/agent-gateway-src.XXXXXX` in the VM, and never deletes it. That directory holds a copy of the sources, and the run's `gw.json` with its session key. The script's key check reads only the output directory.
+- The images it builds, `agent-gateway` and `agent-gateway-agent`, stay in the VM's Docker, with the images it pulls.
+- It runs `docker` through `sudo`. Provisioning adds the user to the `docker` group, and that takes effect only at a later login.
+
+> **Warning:** `limactl delete agent-gateway` deletes the VM and its disk, with any run output still in it. Copy the results out first.
+
+### One run
+
+| Step | What happens |
+|---|---|
+| 1. Clean up | Deletes the containers and volumes named in the warning above, if they exist. |
+| 2. Build | Copies `go.mod`, `cmd/`, `internal/`, `Dockerfile` and `examples/` from `/src` to a temporary directory. Builds the gateway image `agent-gateway`, and the agent image `agent-gateway-agent` with Claude Code 2.1.332. |
+| 3. Config | Makes two random keys in the vendors' formats, and mints a session key. Edits `examples/docker/gw.json` with `jq`: it sets the session key, points both vendors at the stand-in (`http://upstream.test:18129`), maps `upstream.test` and `registry.test` to `127.0.0.1` in `unsafe_test_hosts`, and adds `registry.test:18129` to the proxy allowlist. Runs `agent-gateway check` on the result. |
+| 4. Start | Runs the gateway container with the socket, audit and config volumes and the two keys. Runs the stand-in from the same image, in the gateway container's network namespace, on `127.0.0.1:18129`. The stand-in logs into the audit volume. |
+| 5. Claude Code | Runs `claude -p "Say hi, then run: echo hi"` in an agent container with `--network none`, the socket volume read-only, and `--group-add 10001`, the gateway's group, so it can use the sockets. Inside, `agent-gateway forward` puts the two sockets on the container's loopback, at ports 18120 and 18121. |
+| 6. Probes | Runs seven `curl` probes from a second agent container. See the table below. |
+| 7. Keep | Copies the audit log and the stand-in's log out of the gateway container, and saves the gateway's log and version. Fails if any file holds one of the three keys. |
+| 8. Judge | Passes only if the probes print exactly the expected text, Claude Code exited 0 and printed the stand-in's reply, a `/v1/messages` request reached the stand-in, and every request except the probe's `/v1/models` carried the injected key. |
+
+A passing run ends with `PASS: Claude Code in a --network none container reached the stand-in only through the gateway, with the key injected`.
+A failing run prints what failed, such as `probes differ from the expected`, then `FAIL: see <OUTDIR>`.
+
+### Probes
+
+| Probe | Expected | Why |
+|---|---|---|
+| CONNECT to the allowlisted `registry.test:18129`, then `GET /v1/models` in the tunnel | `200 401` | The proxy opens the tunnel (200). The stand-in refuses the request in it (401), because the proxy adds no key. |
+| CONNECT to `example.com:443` | `403 000` | The proxy refuses the CONNECT (403): the host is not on the allowlist. No request follows (000). |
+| CONNECT to `api.anthropic.com:443` | `403 000` | The proxy never forwards to an LLM vendor. |
+| CONNECT with no session key | `407 000` | The proxy needs the session key. |
+| `curl https://example.com/` with no proxy | `000`, then `curl exit 6` | The container has no network, so the name does not resolve. |
+| A Messages request with the session key in its prompt | `403` | The session key is a canary. |
+| A Messages request with a URL image | `403` | The default policy refuses URL images. |
+
+### Output
+
+The run directory holds:
+
+| File | Holds |
+|---|---|
+| `build.txt` | The build time in seconds, and the gateway image's size in bytes |
+| `claude.out` | Claude Code's output |
+| `timing.txt` | The Claude Code run's time in ms, and its exit status |
+| `probes.out` | The probes' output |
+| `audit.jsonl` | The gateway's audit log |
+| `upstream.jsonl` | The stand-in's log, as in the e2e run |
+| `audit-summary.txt` | The audit records counted by type, decision, `what` or `code`, and outcome |
+| `gateway.log` | The gateway container's log |
+| `version.txt` | The output of `agent-gateway version` |
+
+### What it does not show
+
+- **Codex.** The agent image holds only Claude Code.
+- **A real registry or vendor.** The allowlisted registry is the stand-in, reached through `unsafe_test_hosts`, so the probes touch only the VM (decision 18 in [DECISIONS.md](../../DECISIONS.md)).
+- **A gateway-only image.** The stand-in runs from the gateway image, which ships `fake-upstream` too ([#69](https://github.com/dbabi/agent-gateway/issues/69)).
+- **Other machines.** It ran once, in one arm64 VM. A CI job is planned ([#14](https://github.com/dbabi/agent-gateway/issues/14)).
+
+## Benchmarks: `scripts/bench.sh`
+
+```sh
+scripts/bench.sh
+```
+
+It runs `go test -run '^$' -bench . -benchtime 2s -count 5 ./internal/gateway/` and takes about 1 min.
+It writes `results/bench/gateway-<UTC time>.txt` with the command, the CPU, the Go version, and the load average before and after.
+A busy host slows every number, so the file records the load.
+
+| Benchmark | What it times |
+|---|---|
+| `BenchmarkRoundTrip/via-gateway` | One small Messages request through the gateway to an in-process stand-in, and back |
+| `BenchmarkRoundTrip/direct` | The same request, straight to the stand-in. The difference is what the gateway adds. |
+| `BenchmarkRequestChecks/8KiB`, `/1024KiB` and `/16384KiB` | The checks on one request body: the schema check and the canary scans, raw and JSON-unescaped. MB/s is body bytes per second. |
+
+The canary scans are the slow part.
+One pass over the bytes for every canary and view, at 200 MB/s or more on the 16 MiB body, is planned ([#10](https://github.com/dbabi/agent-gateway/issues/10)).
+
+## CI
+
+[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs on every push to `main`, every pull request and manual dispatch.
+It also runs every Monday at 06:23 UTC, to catch drift in Go and the runner images.
+The workflow has read-only access to the repo, and checks it out without saved credentials.
+The `unit` and `lint` jobs take the Go version from `go.mod`.
+
+| Job | Runs on | What it does | Required |
+|---|---|---|---|
+| `unit` | `ubuntu-26.04` (amd64) and `ubuntu-26.04-arm` (arm64), as two legs | `go vet ./...`, then `go test -race -count=1 ./...` | through `test` |
+| `test` | `ubuntu-26.04` | Passes only if both `unit` legs passed. | yes |
+| `lint` | `ubuntu-26.04` | gofmt, `go vet`, staticcheck v0.8.2, shellcheck on `scripts/*.sh` and `examples/docker/*.sh`, and govulncheck v1.10.0 | yes |
+| `docker` | `ubuntu-26.04`, after `test` | Builds the gateway image and runs `agent-gateway version` in it. | no |
+
+The ruleset on `main` requires a pull request and the `test` and `lint` checks.
+It blocks force pushes and deleting the branch.
+
+CI does not run `scripts/e2e-cli.sh`, `scripts/docker-quickstart.sh`, long fuzz runs or `scripts/bench.sh`.
+The first two need the CLIs and a VM, so they run on a developer's machine for now.
+CI jobs for the e2e run ([#13](https://github.com/dbabi/agent-gateway/issues/13)), the quickstart ([#14](https://github.com/dbabi/agent-gateway/issues/14)) and nightly fuzzing ([#11](https://github.com/dbabi/agent-gateway/issues/11)) are planned.
+
+To run the rest of `lint` locally, after `scripts/check.sh`:
+
+```sh
+go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+```
+
+Both need internet: they download the tools, and govulncheck also reads Go's vulnerability database.
+
+## Where results go
+
+`results/` holds the command and output behind every claim that something works or is fast.
+
+| Path | Written by | Holds |
+|---|---|---|
+| `results/check-<date>.txt` | you, by saving the output of `scripts/check.sh` | one run of the quality bar |
+| `results/e2e-cli/<UTC time>/` | `scripts/e2e-cli.sh` | one e2e run: summary, logs and CLI outputs |
+| `internal/schema/testdata/replay/` | `scripts/e2e-cli.sh -record` | the replay corpus |
+| `results/docker-quickstart/<UTC time>/` | you, with `limactl copy`, from the directory the script wrote in the VM | one quickstart run: logs, probes and timing |
+| `results/bench/gateway-<UTC time>.txt` | `scripts/bench.sh` | one benchmark run, with the CPU, Go version and load |
+| a CI run | GitHub Actions | the job logs |
+
+- Never put a key, a session key or a canary value in a committed log, audit record, error message or test fixture ([AGENTS.md](../../AGENTS.md)). The e2e and quickstart scripts fail if a file they keep holds one of their run's keys.
+- Never attach an audit log from a run with real keys to a pull request. The planned run with real keys keeps only a summary, with no keys, in `results/real-vendors/` ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
+- Each issue names, in its "Evidence path" field, where its proof will go.
+
+## Results at the time of writing
+
+Each row names the commit that added its evidence.
+A later commit can change a result, so run the test again before you rely on it.
+
+| Test | Result | Evidence | Added in |
+|---|---|---|---|
+| `scripts/check.sh` | Passed: gofmt, go vet, `go test -race` in all 9 packages, and shellcheck. | [`results/check-20261130.txt`](../../results/check-20261130.txt) | `e74a200` |
+| e2e, first run | Claude Code exited 0. Codex exited 1: the gateway refused its `tool_search` tool as a server tool, with 403 `server_tool` at `/tools/8/type`, on each of its 6 tries. The gateway now admits Codex's client-run `tool_search` shape, and no other (decision 14 in [DECISIONS.md](../../DECISIONS.md)). | [`results/e2e-cli/20261130T014252Z-codex-tool_search-refused/`](../../results/e2e-cli/20261130T014252Z-codex-tool_search-refused/) | `cf8b0dc` |
+| e2e | Passed. Both CLIs exited 0. 4 requests reached the stand-in, 2 Messages and 2 Responses, each with its vendor's injected key. Claude Code got 4 `beta_header` refusals and retried without those betas. | [`results/e2e-cli/20261130T014605Z/`](../../results/e2e-cli/20261130T014605Z/) | `cf8b0dc` |
+| e2e, after `CLAUDE=` and `CODEX=` were added | Passed, with the same counts. | [`results/e2e-cli/20261130T020643Z/`](../../results/e2e-cli/20261130T020643Z/) | `996aff6` |
+| Replay corpus | 4 requests: 2 from Claude Code 2.1.332 to `/v1/messages?beta=true`, and 2 from Codex 0.172.0 to `/v1/responses`. | [`internal/schema/testdata/replay/`](../../internal/schema/testdata/replay/) | `cf8b0dc` |
+| Docker quickstart, in the Lima VM with Ubuntu 24.04 and Docker 29.1.3 | Passed. The Claude Code turn took 727 ms and exited 0. All 7 probes gave the expected answer. The gateway image was 5,359,616 bytes, `fake-upstream` included. | [`results/docker-quickstart/20261130T015147Z/`](../../results/docker-quickstart/20261130T015147Z/) | `962c77c` |
+| Benchmarks, Apple M5 Pro, go1.26.11, load average 36 to 63 | A small request: 211 to 302 µs through the gateway, and 104 to 172 µs direct. Request checks: 22.6 to 25.8 MB/s, which is 0.35 to 0.38 ms for 8 KiB, 43 to 45 ms for 1 MiB, and 0.67 to 0.72 s for 16 MiB. The host also ran other VMs, so treat these numbers as upper bounds. | [`results/bench/gateway-20261130T015607Z.txt`](../../results/bench/gateway-20261130T015607Z.txt) | `e74a200` |
+| CI on `main` | `unit` (amd64 and arm64), `test`, `lint` and `docker` passed. | [run 46349256876](https://github.com/dbabi/agent-gateway/actions/runs/46349256876) | `77e9137` |
+| Real vendors | Not run ([#21](https://github.com/dbabi/agent-gateway/issues/21)) | | |
+| Long fuzz runs | Not run ([#11](https://github.com/dbabi/agent-gateway/issues/11)) | | |
+
+## Troubleshooting
+
+- **`scripts/e2e-cli.sh` exits 1 and prints nothing.** `claude` or `codex` is not on `PATH`. Install it, or set `CLAUDE=` or `CODEX=` to its path.
+- **`FAIL: claude is <version>, the corpus pins 2.1.332: ...`**, or the same for `codex`. Install the pinned version, or move the pin: see [Update the CLI pins](#update-the-cli-pins).
+- **`FAIL: port 18120 is in use`**, or 18121 or 18129. Another process listens there, such as a gateway you started. Find it with `lsof -nP -iTCP:18120 -sTCP:LISTEN`.
+- **`FAIL: <file> holds a key value`.** A file the run kept holds one of its keys. Delete that run's directory under `results/`, and do not commit it.
+- **`scripts/e2e-cli.sh -record` ends with `FAIL`, `FAIL	github.com/dbabi/agent-gateway/internal/schema	<time>` and `FAIL`, with no `PASS:` line.** `TestReplay` failed on the corpus the run just wrote. The script shows only the last 3 lines of `go test`, so run `go test ./internal/schema/` to see why. If it reports `the corpus has no request with a tool_use block or item`, or names `tool_result`, `thinking`, `function_call` or `function_call_output`, a CLI took no tool turn. The first three types are Claude Code's, the last two Codex's. The stand-in found no tool it knows: it calls Claude Code's `Bash`, and Codex's `exec`, `exec_command`, `shell_command` or `shell`. If a new CLI version renamed its tool, add the new name to `toolTurn` in [`cmd/fake-upstream/main.go`](../../cmd/fake-upstream/main.go). Do not commit the corpus from this run.
+- **`... was recorded with ..., but scripts/e2e-cli.sh pins ...`** from `TestReplayPins`. A pin changed and the corpus did not. Record it again.
+- **`after the slots freed: 429`** from `TestSessionRequests`. A known race on one CPU ([#54](https://github.com/dbabi/agent-gateway/issues/54)). Run the test again.
+- **`gofmt: <files>`** from `scripts/check.sh`. Run `gofmt -w` on those files.
+- **`probes differ from the expected`** from the quickstart. Compare `probes.out` with the [probe table](#probes).
+
+## See also
+
+- [Getting Started](Getting-Started.md): build, configure and run the gateway.
+- [Configuration](Configuration.md): every config field, including `unsafe_test_hosts`.
+- [How It Works](How-It-Works.md): the request path and the checks these tests cover.
+- [Security Model](Security-Model.md): what the checks stop, and their known limits.
+- [Contributing](Contributing.md): how a change goes from an issue to a merged pull request.
+- [Roadmap](Roadmap.md): the planned test work, such as the CI jobs and fuzzing.
