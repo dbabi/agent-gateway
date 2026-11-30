@@ -56,7 +56,6 @@ Status: **next**. [Milestone 2 on GitHub](https://github.com/dbabi/agent-gateway
 
 The first code audit found 44 problems in v0: 12 high priority, 18 medium and 14 low. Until they are fixed, expect these limits:
 
-- Some splits and encodings of a secret get past the canary and real-key checks, for example [#56](https://github.com/dbabi/agent-gateway/issues/56).
 - Any client that can reach a listener can stall other sessions, even with no session key. It can hold the proxy's connections ([#49](https://github.com/dbabi/agent-gateway/issues/49)), or the gateway's, 30 seconds at a time, with request headers it never finishes.
 - An HTTP/1.1 download or upload through the proxy that takes longer than 5 minutes is cut ([#47](https://github.com/dbabi/agent-gateway/issues/47)). Raise `caps.proxy_idle_s` for longer ones.
 
@@ -97,7 +96,7 @@ The first code audit found 44 problems in v0: 12 high priority, 18 medium and 14
 | [#53](https://github.com/dbabi/agent-gateway/issues/53) | Binary | Shutdown takes longer than its 10 s budget when the connection cap is full. |
 | [#54](https://github.com/dbabi/agent-gateway/issues/54) | Tests | `TestSessionRequests` races and fails at random (429 instead of 200), most often on one CPU. |
 | [#55](https://github.com/dbabi/agent-gateway/issues/55) | Gateway | **Fixed.** The real-key check on replies had no hex view, so a hex-encoded real key in a reply body was not caught. Now it finds the key's hex in either case, in headers, buffered replies and streams. |
-| [#56](https://github.com/dbabi/agent-gateway/issues/56) | Gateway | A JSON-escaped real key in a stream event that is not a delta, such as `error` or `message_start`, reaches the agent. |
+| [#56](https://github.com/dbabi/agent-gateway/issues/56) | Gateway | **Fixed.** A JSON-escaped real key in a stream event that is not a delta, such as `error` or `message_start`, reached the agent. Now every event that goes out is checked with its JSON escapes decoded, once and twice, as a buffered reply is. |
 | [#57](https://github.com/dbabi/agent-gateway/issues/57) | Scripts | `scripts/e2e-cli.sh -record` rewrites the replay corpus before it knows whether the run passed. |
 
 ### Low priority

@@ -2,8 +2,8 @@
 
 Updated 2026-11-30. v0 is done and public at https://github.com/dbabi/agent-gateway. CI (unit on amd64 and arm64, lint,
 docker build) runs on every push, and the `main` ruleset requires `test` and `lint`. The 12 high-priority findings of
-the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are the medium-priority #41, #42, #43 and #55, each
-with a regression test that failed before its fix. The other 28 findings are open in
+the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are the medium-priority #41, #42, #43, #55 and #56,
+each with a regression test that failed before its fix. The other 27 findings are open in
 [milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Work is tracked in
 issues and on the project board; the wiki is synced from `docs/wiki`.
 

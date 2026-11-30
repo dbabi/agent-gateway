@@ -400,15 +400,19 @@ Where each check runs:
 | Check | Reply headers | Buffered reply | Stream |
 |---|---|---|---|
 | Reflect matcher, raw | yes | yes | yes |
-| Reflect matcher, JSON-unescaped once and twice | no | yes | no |
+| Reflect matcher, JSON-unescaped once and twice | no | yes | yes, each event as it goes out |
 | Reflect matcher, SSE-joined, as each event's JSON decodes it and JSON-unescaped once more | no | no | yes |
 | Canary scan, raw | yes | yes | yes |
-| Canary scan, JSON-unescaped once and twice | no | yes | no |
+| Canary scan, JSON-unescaped once and twice | no | yes | yes, each event as it goes out |
 | Canary scan, SSE-joined, as each event's JSON decodes it and JSON-unescaped once more | no | no | yes |
 
 The SSE-joined text is checked as the client reads it, which suits text and thinking deltas.
 It is checked decoded once more too, as a tool reads `partial_json` and tool-call arguments, which are JSON.
 That second decode alone would turn a backslash in plain text and the letter after it into one character, so a decoy that starts with `n`, `t`, `r`, `b` or `f` right after a backslash would be missed.
+
+The events of a stream go out whole, and each is checked, just before it goes out, with its JSON escapes decoded once and twice, as a buffered reply is.
+That covers the events that carry no delta, such as `message_start`, `error` and `response.completed`, which the client's JSON parser decodes too.
+A JSON escape never spans two lines, so no escape is split between two of these checks.
 
 ### Hold-back
 
@@ -467,8 +471,8 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 
 | Known limit | Issue |
 |---|---|
-| A JSON-escaped real key in a stream event that is not a delta, such as `message_start`, passes. | [#56](https://github.com/dbabi/agent-gateway/issues/56) |
 | A JSON escape split across two `partial_json` deltas is not decoded. | [#12](https://github.com/dbabi/agent-gateway/issues/12) |
+| The SSE-joined view joins every delta in the order it comes, as one text. An SDK joins each content block's or choice's own, and reads only the events it knows. So a key split across two deltas of one block, with a delta of another block or an unknown event between them, is whole for the SDK and not for the view. Vendors send one block at a time. | none yet |
 
 ## The CONNECT proxy
 

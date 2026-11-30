@@ -969,6 +969,31 @@ func TestReplyChecks(t *testing.T) {
 	if strings.Contains(k.log.String(), npm) || strings.Contains(k.stderr.String(), npm) {
 		t.Error("the audit log or stderr holds the decoy")
 	}
+	// A secret behind a JSON escape in an event that carries no delta text, such as error or message_start, is cut
+	// too (#56): the client's JSON parser decodes every event, not only the deltas the joined view reads.
+	for _, secret := range []string{realAnthropic, g.decoy} {
+		esc := fmt.Sprintf(`\u%04x`, secret[0]) + secret[1:]
+		for name, ev := range map[string]string{
+			"error": "event: error\ndata: " + `{"type":"error","error":{"type":"overloaded_error","message":"` + esc + `"}}` + "\n\n",
+			"message_start": "event: message_start\ndata: " + `{"type":"message_start","message":{"id":"msg_1","type":"message",` +
+				`"role":"assistant","content":[],"model":"` + esc + `"}}` + "\n\n",
+		} {
+			framed <- &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}},
+				Body: io.NopCloser(strings.NewReader(textEvent("fine") + ev))}
+			resp := g.post(t, "/anthropic/v1/messages", stream(msg("hi")), nil)
+			b, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			kind := "the real key"
+			if secret != realAnthropic {
+				kind = "a canary"
+			}
+			if n := keyRun(unescapeJSON(b), secret); err == nil || n >= 8 {
+				t.Errorf("%s \\u-escaped in the %s event: cut %v, and %d of its bytes in a row reached the agent, JSON-decoded", kind, name, err != nil, n)
+			} else {
+				t.Logf("%s \\u-escaped in the %s event: cut, with no part of it passed", kind, name)
+			}
+		}
+	}
 	// an upstream error passes as the vendor sent it
 	resp := e.post(t, "/anthropic/v1/messages", msg("MODE:status-429"), nil)
 	b, _ := io.ReadAll(resp.Body)

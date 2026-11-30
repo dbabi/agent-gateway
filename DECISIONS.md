@@ -143,3 +143,9 @@ Each decision, and why. Newest last.
 29. **The reflect matcher finds the real key's hex** (#55), upper- and lowercase, as the canary scanner finds a
     canary's. The real key is no session canary, so before, a hex-encoded real key in a reply passed both checks.
     Mixed-case hex, and hex with separators, which the canary scanner reads through, are still not matched.
+30. **Each stream event is checked as the client's JSON parser reads it, as it goes out** (#56). A stream's JSON
+    escapes were decoded only in the joined delta text, so a real key or canary behind a `\u` escape in an event
+    that carries no delta (`error`, `message_start`, `response.completed`) reached the agent whole. Events go out only
+    whole (27), so each batch that goes out, and the rest at the stream's end, is now checked first with its JSON
+    escapes decoded once and twice, by the reflect matcher and a canary scanner, as a buffered reply is. It needs no
+    hold-back of its own: no byte goes out before its event is checked, and a JSON escape never spans two lines.

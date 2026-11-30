@@ -1,0 +1,29 @@
+# #56 before the fix: the real key (103 bytes) or a canary (40 bytes) behind a \u escape in an error or message_start
+# stream event passes with 200 and no cut; the agent's JSON parser decodes the event and gets all of it
+# command: go test -race -count=1 -v -run TestReplyChecks ./internal/gateway/
+# code: 330b522 internal/gateway/gateway.go (the #55 fix), with the #56 test of this commit
+# go: go1.26.11 darwin/arm64, file written 2026-11-30T20:29Z from a run minutes before
+# fake keys only; the test reports how many of a secret's bytes in a row reached the agent, JSON-decoded, never the
+# bytes
+
+=== RUN   TestReplyChecks
+    gateway_test.go:885: a stream that splits the key across two events: at each of 456 read boundaries, cut with no part of the key passed
+    gateway_test.go:885: a stream with no newline at its end that splits the key across two events: at each of 454 read boundaries, cut with no part of the key passed
+    gateway_test.go:922: a stream request's reply labelled application/json, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:922: lines that end in a bare CR, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:922: each event's data on two data lines, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:922: the last delta on a line past maxLine, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:922: a stream request's reply labelled application/json, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:922: lines that end in a bare CR, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:922: each event's data on two data lines, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:922: the last delta on a line past maxLine, a canary split across two events: cut, its first half passed true, its second false
+    gateway_test.go:963: a decoy that starts with n, split across two text deltas after a backslash: cut
+    gateway_test.go:963: a decoy that starts with n, split across two thinking deltas after a backslash: cut
+    gateway_test.go:991: the real key \u-escaped in the error event: cut false, and 103 of its bytes in a row reached the agent, JSON-decoded
+    gateway_test.go:991: the real key \u-escaped in the message_start event: cut false, and 103 of its bytes in a row reached the agent, JSON-decoded
+    gateway_test.go:991: a canary \u-escaped in the error event: cut false, and 40 of its bytes in a row reached the agent, JSON-decoded
+    gateway_test.go:991: a canary \u-escaped in the message_start event: cut false, and 40 of its bytes in a row reached the agent, JSON-decoded
+--- FAIL: TestReplyChecks (3.13s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	3.669s
+FAIL

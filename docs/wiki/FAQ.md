@@ -13,7 +13,7 @@ No. Do not use it to protect anything that matters yet ([SECURITY.md](../../SECU
 At the time of writing (2026-11-30):
 
 - It has never run against the real Anthropic or OpenAI APIs. That run needs the owner's real keys ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
-- Most bugs from the first code audit are still open ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)). Some let a secret out: a JSON-escaped real key in a stream event that carries no text delta reaches the agent ([#56](https://github.com/dbabi/agent-gateway/issues/56)). Others let a client with no key hold every proxy connection ([#49](https://github.com/dbabi/agent-gateway/issues/49)).
+- Most bugs from the first code audit are still open ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)). Some let a request past a check: `tool_choice.tools` is not checked, so a server tool passes there ([#45](https://github.com/dbabi/agent-gateway/issues/45)). Others let a client with no key hold every proxy connection ([#49](https://github.com/dbabi/agent-gateway/issues/49)).
 - There is no release. You build it from source. Signed binaries and a container image are planned ([#22](https://github.com/dbabi/agent-gateway/issues/22)).
 - Sessions and the policy live in the config file, and one policy covers every session. Any change needs a restart, which cuts live streams and tunnels. Short-lived session keys ([#15](https://github.com/dbabi/agent-gateway/issues/15)), a policy per session ([#16](https://github.com/dbabi/agent-gateway/issues/16)) and reload on SIGHUP ([#17](https://github.com/dbabi/agent-gateway/issues/17)) are planned.
 - There are no metrics ([#18](https://github.com/dbabi/agent-gateway/issues/18)) and no threat model ([#23](https://github.com/dbabi/agent-gateway/issues/23)) yet.
@@ -72,10 +72,10 @@ The gateway reads each real key once, when it starts. To change a key, restart `
 
 Keep the agent away from the gateway's environment and key files. The Docker quickstart runs the gateway and the agent in separate containers, as different users (uid 10001 and uid 10002). Only the gateway's container gets the real keys.
 
-A reply that holds the real key is refused, or its stream is cut. The check covers the key raw, base64, percent-encoded, hex, JSON-escaped, and split across stream events. These forms still get through. Each has an open issue:
+A reply that holds the real key is refused, or its stream is cut. The check covers the key raw, base64, percent-encoded, hex, JSON-escaped, and split across stream events. These forms still get through:
 
-- JSON-escaped, in a stream event that carries no text delta ([#56](https://github.com/dbabi/agent-gateway/issues/56))
 - JSON-escaped, with the escape split across two `partial_json` deltas ([#12](https://github.com/dbabi/agent-gateway/issues/12))
+- split across delta events that a broken or hostile upstream sends out of order, for two content blocks or choices at once: the gateway joins every delta in the order it comes, while an SDK joins each block's own (no issue yet)
 
 ### What if an agent leaks its session key?
 

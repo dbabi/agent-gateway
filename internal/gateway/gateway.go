@@ -648,6 +648,7 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 	var joined sseText
 	jm, js := newMatcher(key), q.session.Scanner()
 	jm2, js2 := newMatcher(key), q.session.Scanner()
+	us := q.session.Scanner() // the events that go out, JSON-unescaped
 	var pending []byte
 	buf := make([]byte, 32<<10)
 	for {
@@ -667,11 +668,30 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 			txt := unescapeJSON(text)
 			_, jfound2 := jm2.feed(txt)
 			js2.Write(txt)
+			// while the joined text ends in what could start the key, its events wait: the event that would
+			// complete it is cut, and the ones before it never reached the agent either. Only whole events go out,
+			// since the joined view reads an event only at its end: the rest of an event waits for it.
+			pending = append(pending, out...)
+			e := min(joined.end-n, int64(len(pending)))
+			switch {
+			case end:
+				pending = append(pending, m.rest()...)
+				e = int64(len(pending)) // nothing can complete the key any more
+			case len(jm.tail) > 0 || len(jm2.tail) > 0:
+				e = 0
+			}
+			// what goes out, as the client's JSON parser reads each event, delta or not (message_start, error), and
+			// as a tool reads OpenAI's tool-call arguments in one (response.completed)
+			esc := false
+			for _, v := range unescapedViews(pending[:e]) {
+				esc = esc || m.contains(string(v))
+				us.Write(v)
+			}
 			cut := ""
 			switch {
-			case found, jfound, jfound2:
+			case found, jfound, jfound2, esc:
 				cut = "reflect"
-			case sc.Hit() != "", js.Hit() != "", js2.Hit() != "":
+			case sc.Hit() != "", js.Hit() != "", js2.Hit() != "", us.Hit() != "":
 				cut = "canary_reply"
 			case !ok:
 				cut = "event_bytes"
@@ -682,11 +702,7 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 				s.alert(q, cut, "stream")
 				abort(cut) // the agent sees a cut stream, never the bytes that held the match
 			}
-			// while the joined text ends in what could start the key, its events wait: the event that would
-			// complete it is cut, and the ones before it never reached the agent either. Only whole events go out,
-			// since the joined view reads an event only at its end: the rest of an event waits for it.
-			pending = append(pending, out...)
-			if e := min(joined.end-n, int64(len(pending))); e > 0 && len(jm.tail) == 0 && len(jm2.tail) == 0 {
+			if e > 0 {
 				wn, werr := w.Write(pending[:e])
 				n += int64(wn)
 				pending = append(pending[:0], pending[e:]...)
@@ -708,10 +724,7 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 			break
 		}
 	}
-	rest := append(pending, m.rest()...)
-	w.Write(rest)
-	rc.Flush()
-	return n + int64(len(rest)), "ok"
+	return n, "ok"
 }
 
 // alert logs and audits a reply the gateway refused or cut: the real key reflected, a canary, or too many bytes.
