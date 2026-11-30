@@ -136,6 +136,7 @@ The [Docker quickstart](../../README.md#quickstart-next-to-docker) uses it.
 
 | Known limit | Issue |
 |---|---|
+| A connection takes its place before its request headers are read, and they have 30 s. So clients with no session key can hold every place, 30 s at a time, with headers they never finish. | — |
 | `bind` removes any socket file already at its path, even a live one. So a second `serve` with the same config, or a failed bind, removes the socket of a gateway that is still running. | [#52](https://github.com/dbabi/agent-gateway/issues/52) |
 
 ### 2. Route

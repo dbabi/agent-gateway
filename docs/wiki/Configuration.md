@@ -373,6 +373,7 @@ Open bugs:
 
 - `check` accepts values so large that they overflow. At `max_reply_bytes` 9223372036854775807, every buffered reply reaches the agent with its status and an empty body, and the cap never cuts a stream. A `body_timeout_s` above 9223372036 wraps around to some other timeout, or to none. Keep caps near their defaults. Fix planned: [#51](https://github.com/dbabi/agent-gateway/issues/51).
 - `max_bodies`: the canary scans run after the slot is freed, so the cap does not bound them ([#58](https://github.com/dbabi/agent-gateway/issues/58)).
+- `max_conns` on the model API: a connection takes a slot before its request headers are read, and they have 30 seconds. So connections with no key can hold every slot, 30 seconds at a time, with headers they never finish.
 - `max_conns` on the proxy: a connection takes a slot before its session key is checked. So connections with no key can hold every slot, 30 seconds at a time. Two sessions at the default `session_conns` also fill the default 64. Fix planned: [#49](https://github.com/dbabi/agent-gateway/issues/49).
 - `proxy_idle_s` times each direction alone. A download where the client sends nothing for longer than `proxy_idle_s` is cut while bytes still flow down. A long upload is cut the same way. Fix planned: [#47](https://github.com/dbabi/agent-gateway/issues/47).
 

@@ -100,7 +100,7 @@ The shell fills in `$PWD` and the session key. The file then holds the session k
 - An unknown field is refused. [Configuration](Configuration.md) has every field.
 - The gateway reads the config only when it starts. To add a session, edit the file and restart `serve`. Reload on `SIGHUP` ([#17](https://github.com/dbabi/agent-gateway/issues/17)) and short-lived session keys over an admin socket ([#15](https://github.com/dbabi/agent-gateway/issues/15)) are planned.
 
-Any process on this machine can connect to a loopback port, including another user's. Without the session key it gets only refusals, but it can still hold the proxy's connections ([#49](https://github.com/dbabi/agent-gateway/issues/49)). On a shared machine, use [Part 2](#part-2-the-docker-quickstart).
+Any process on this machine can connect to a loopback port, including another user's. Without the session key it gets only refusals, but it can still hold connections: the proxy's ([#49](https://github.com/dbabi/agent-gateway/issues/49)), and the gateway's, 30 seconds at a time, with request headers it never finishes. On a shared machine, use [Part 2](#part-2-the-docker-quickstart).
 
 ### Step 4: check the config
 

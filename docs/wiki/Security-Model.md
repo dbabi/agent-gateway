@@ -96,7 +96,7 @@ Neither should hold a secret value. The audit log checks every line, and a refus
 |---|---|---|---|
 | The agent, steered by a prompt injection. This is the most likely attacker. Every tool and package the agent runs counts as the agent. | To read or send out the real key. To send its session key or a canary out. To make the vendor fetch a URL or reach an MCP server. To reach the LAN or the cloud metadata address. | It never holds a real key. Closed schemas refuse URL sources, MCP servers and server tools. The canary scan refuses its session key and canaries. The proxy opens tunnels only to allowlisted hosts, at public addresses. | [#31], [#35], [#36], [#39], [#45] |
 | A broken or hostile upstream, or something between it and the gateway | To put the real key or a canary in front of the agent | Reply checks on headers, buffered replies and streams. Replies must not be compressed. | [#33], [#41], [#42], [#55], [#56] |
-| Another process or user on the box | To use the gateway or the proxy without a session key, or to stall them | Unix socket modes. A session key on both the gateway and the proxy. Caps per session and per listener. A bound on the records of refusals made before a session is known. | [#49] |
+| Another process or user on the box | To use the gateway or the proxy without a session key, or to stall them | Unix socket modes. A session key on both the gateway and the proxy. Caps per session and per listener. A bound on the records of refusals made before a session is known. | [#49]. Request headers that never finish hold a gateway connection for 30 s, with no key. |
 | Someone on the network | To reach the gateway, or to answer its DNS lookups | It listens only on Unix sockets and loopback. Every DNS answer must be a public address. TLS checks the vendor's host name. | [#50], [#64] |
 
 ## Trust boundaries
@@ -206,7 +206,7 @@ The idle timeout, `caps.proxy_idle_s` (default 300), closes a quiet tunnel. Toda
 |---|---|---|
 | Each listener is `unix:/path` or a loopback IP literal with a port. The config refuses `0.0.0.0`, LAN addresses and even `localhost`, and the bind checks again. | The gateway or the proxy listening on the network | [#65] |
 | Unix sockets are made under umask `0177`, then set to `socket_mode` (default `0600`). Group bits are allowed, other bits never. | Other users connecting | [#52], [#66] |
-| At most `caps.max_conns` (default 64) connections at once on each model-API listener. Request headers must come within 30 s, at most 64 KiB, and a body within `caps.body_timeout_s` after them. A refusal sent before the body is read closes the connection, without waiting for the body. | One client holding every connection | [#53] |
+| At most `caps.max_conns` (default 64) connections at once on each model-API listener. Request headers must come within 30 s, at most 64 KiB, and a body within `caps.body_timeout_s` after them. A refusal sent before the body is read closes the connection, without waiting for the body. | One client holding a connection for good | [#53]. With no key, a client can still hold every connection, 30 s at a time, with request headers it never finishes. |
 | Unknown config fields are refused. Real keys come only from `key_env` or `key_file`. | A misspelled field that is silently ignored. A real key in the config file. | [#51], [#66], [#70] |
 | The audit log is one JSON-lines file, mode `0600`, opened for append. Records hold names, codes, sizes and SHA-256 hashes. A line that holds a real key, session key or canary, raw or JSON-escaped, is written as `audit_redacted` instead, and so is one that holds a session key or canary split by other bytes, in base64 or in hex. Past 10 a second, refusals made before a session is known are only counted. | Secret values in the audit log, and a client with no key filling its disk | [#20] |
 
@@ -328,7 +328,7 @@ Before you start:
 
 1. Use vendor test keys with a low spend limit, and revoke them when you finish. Nothing in the gateway caps total spend.
 2. Run the agent as its own user or in its own container, with no network of its own. Otherwise it can skip the proxy, and it may read the real keys. The [Docker quickstart](../../README.md#quickstart-next-to-docker) does this.
-3. Use Unix sockets, with `socket_mode` `0600`, or `0660` for the agent's group. Any local user can connect to a loopback port. Even with no session key, a client can hold proxy connections ([#49]).
+3. Use Unix sockets, with `socket_mode` `0600`, or `0660` for the agent's group. Any local user can connect to a loopback port. Even with no session key, a client can hold proxy connections ([#49]), and gateway connections for 30 s at a time.
 4. Keep the config file and the audit log out of the agent's reach. The quickstart mounts the config read-only into the gateway alone. It keeps the audit log on a volume that only the gateway mounts.
 5. Keep the default policy. Leave `policy.mcp_servers` false, and keep `mcp` out of `policy.server_tools` ([#35]). The policy covers every session ([#16]).
 6. Add canaries to each session where the agent would look for credentials, such as a fake `GITHUB_TOKEN`. Each must be 24 to 512 characters from `A-Z a-z 0-9 _ -`. Do not start one with `n`, `t`, `r`, `b` or `f` ([#43]).
