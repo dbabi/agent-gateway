@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/hex"
 	"math/rand/v2"
 	"net/url"
 	"strings"
@@ -27,9 +28,9 @@ func feedAll(key string, b []byte, n int) ([]byte, bool) {
 	return append(out, m.rest()...), false
 }
 
-// The key is caught raw, base64 (standard and URL-safe, at every alignment) and percent-encoded, at every chunk size,
-// so split across any boundary; nothing of a stream that holds it passes past the match, and a stream that doesn't
-// passes byte for byte.
+// The key is caught raw, base64 (standard and URL-safe, at every alignment), percent-encoded and in hex (either case),
+// at every chunk size, so split across any boundary; nothing of a stream that holds it passes past the match, and a
+// stream that doesn't passes byte for byte.
 func TestMatcher(t *testing.T) {
 	var forms []string
 	for a := range 3 {
@@ -41,7 +42,8 @@ func TestMatcher(t *testing.T) {
 	for i := 0; i < len(fakeKey); i++ {
 		pct.WriteString("%" + strings.ToUpper(string("0123456789abcdef"[fakeKey[i]>>4])) + strings.ToUpper(string("0123456789abcdef"[fakeKey[i]&15])))
 	}
-	forms = append(forms, fakeKey, pct.String(), strings.ToLower(pct.String()))
+	forms = append(forms, fakeKey, pct.String(), strings.ToLower(pct.String()), hex.EncodeToString([]byte(fakeKey)),
+		strings.ToUpper(hex.EncodeToString([]byte(fakeKey))))
 	for _, f := range forms {
 		stream := []byte(`event: content_block_delta` + "\ndata: {\"delta\":{\"text\":\"" + f + "\"}}\n\n")
 		for _, n := range []int{1, 2, 3, 7, 64, 100, 4096} {

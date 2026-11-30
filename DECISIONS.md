@@ -140,3 +140,6 @@ Each decision, and why. Newest last.
     text and thinking deltas, the second decode turned a backslash and the letter after it into one control
     character: `\` then a decoy starting with `n`, `t`, `r`, `b` or `f` hid the decoy, while the agent saw it whole.
     Now each form has its own matcher and canary scanner, and events are held while either matcher holds a tail.
+29. **The reflect matcher finds the real key's hex** (#55), upper- and lowercase, as the canary scanner finds a
+    canary's. The real key is no session canary, so before, a hex-encoded real key in a reply passed both checks.
+    Mixed-case hex, and hex with separators, which the canary scanner reads through, are still not matched.

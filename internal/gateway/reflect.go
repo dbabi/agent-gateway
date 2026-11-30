@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"strings"
 )
@@ -10,9 +11,10 @@ import (
 // From agentbox internal/keys/reflect.go (github.com/dbabi/agentbox, Apache-2.0, same owner).
 
 // matcher finds the injected key in an upstream reply as it streams: the key itself, its standard and URL-safe
-// base64 at each of the three byte alignments it can sit at inside a longer encoded string, and its percent-encoding
-// with upper- or lowercase hex. It holds back only a tail that could still start a match, so a key split across two
-// chunks is caught, and bytes that can't be part of one pass at once.
+// base64 at each of the three byte alignments it can sit at inside a longer encoded string, its percent-encoding
+// with upper- or lowercase hex, and its hex in either case, as the canary scanner finds a canary's. It holds back
+// only a tail that could still start a match, so a key split across two chunks is caught, and bytes that can't be
+// part of one pass at once.
 type matcher struct {
 	pats [][]byte
 	tail []byte
@@ -40,7 +42,8 @@ func newMatcher(key string) *matcher {
 		fmt.Fprintf(&up, "%%%02X", c)
 		fmt.Fprintf(&low, "%%%02x", c)
 	}
-	m.pats = append(m.pats, []byte(up.String()), []byte(low.String()))
+	h := hex.EncodeToString(k)
+	m.pats = append(m.pats, []byte(up.String()), []byte(low.String()), []byte(h), []byte(strings.ToUpper(h)))
 	return m
 }
 

@@ -2,8 +2,8 @@
 
 Updated 2026-11-30. v0 is done and public at https://github.com/dbabi/agent-gateway. CI (unit on amd64 and arm64, lint,
 docker build) runs on every push, and the `main` ruleset requires `test` and `lint`. The 12 high-priority findings of
-the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are the medium-priority #41, #42 and #43, each with
-a regression test that failed before its fix. The other 29 findings are open in
+the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are the medium-priority #41, #42, #43 and #55, each
+with a regression test that failed before its fix. The other 28 findings are open in
 [milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Work is tracked in
 issues and on the project board; the wiki is synced from `docs/wiki`.
 
@@ -22,7 +22,7 @@ issues and on the project board; the wiki is synced from `docs/wiki`.
   and tunnel caps, the box-wide connection cap, and listener limits. Canaries are tested raw, split, split across
   numbered lines (`cat -n`, `nl`, `grep -n` with context lines), in `xxd` (`-e` too) and `hexdump -C` dumps (also
   after a piped command), base64, hex, JSON-escaped, in a forwarded header, in a tool input, in a reply body, and in
-  a stream. The real key is tested reflected in a body, base64, a header, and split across SSE events. The audit
+  a stream. The real key is tested reflected in a body, base64, hex, a header, and split across SSE events. The audit
   log is checked for secret values, and an audit failure fails closed. Run `scripts/check.sh`
   (`results/check-20261130.txt`).
 - **The Docker quickstart from README.md, measured in a Lima VM**: Claude Code in a `--network none` container reached

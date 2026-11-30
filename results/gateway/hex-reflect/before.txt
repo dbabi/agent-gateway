@@ -1,0 +1,25 @@
+# #55 before the fix: a reply body that holds the real key in hex passes with 200, lowercase or uppercase, and a
+# stream that holds it in a text delta is not cut
+# command: go test -race -count=1 -v -run 'TestReplyChecks|TestMatcher' ./internal/gateway/
+# code: b22d352 internal/gateway/reflect.go (the #43 fix), with the #55 tests of this commit
+# go: go1.26.11 darwin/arm64, file written 2026-11-30T20:25Z from a run minutes before
+# fake keys only; the tests report status and whether a part of the key reached the agent, never the bytes.
+# The audit log that the failing alert count prints (17 alerts, want 20) is left out here: it holds no key, only
+# the records of the other cases.
+
+=== RUN   TestReplyChecks
+    gateway_test.go:789: echo-key-hex: 200 , want 502 upstream
+    gateway_test.go:789: echo-key-HEX: 200 , want 502 upstream
+    gateway_test.go:842: the real key in hex in a text delta: cut false, and a half of it reached the agent: true
+    gateway_test.go:885: a stream that splits the key across two events: at each of 456 read boundaries, cut with no part of the key passed
+    gateway_test.go:885: a stream with no newline at its end that splits the key across two events: at each of 454 read boundaries, cut with no part of the key passed
+    gateway_test.go:963: a decoy that starts with n, split across two text deltas after a backslash: cut
+    gateway_test.go:963: a decoy that starts with n, split across two thinking deltas after a backslash: cut
+    gateway_test.go:984: 17 alerts, want 20:
+--- FAIL: TestReplyChecks (2.65s)
+=== RUN   TestMatcher
+    reflect_test.go:52: form 736b2d616e742d617069... missed at chunk size 1
+--- FAIL: TestMatcher (0.03s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	3.371s
+FAIL

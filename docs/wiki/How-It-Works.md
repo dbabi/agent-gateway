@@ -366,6 +366,7 @@ A vendor error such as a 429 reaches the agent as the vendor sent it, after the 
 | Raw | The key itself |
 | Base64 | Standard and URL-safe, at each of the 3 byte alignments the key can have inside a longer encoded string |
 | Percent-encoding | Upper- and lower-case hex digits |
+| Hex | Upper- and lower-case, as the canary scan finds a canary's hex |
 
 `feed` holds back only a tail that could still start a pattern.
 So a key split across two reads is caught, and every other byte passes at once.
@@ -466,7 +467,6 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 
 | Known limit | Issue |
 |---|---|
-| The reflect matcher has no hex form. | [#55](https://github.com/dbabi/agent-gateway/issues/55) |
 | A JSON-escaped real key in a stream event that is not a delta, such as `message_start`, passes. | [#56](https://github.com/dbabi/agent-gateway/issues/56) |
 | A JSON escape split across two `partial_json` deltas is not decoded. | [#12](https://github.com/dbabi/agent-gateway/issues/12) |
 

@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -194,6 +195,12 @@ func upstreamReply(w http.ResponseWriter, mode string, e *env) {
 		io.WriteString(w, `{"error":{"message":"you sent `+realAnthropic+`"}}`)
 	case "echo-key-b64":
 		io.WriteString(w, `{"content":"`+base64.StdEncoding.EncodeToString([]byte("x"+realAnthropic))+`"}`)
+	case "echo-key-hex":
+		io.WriteString(w, `{"content":"`+hex.EncodeToString([]byte(realAnthropic))+`"}`)
+	case "echo-key-HEX":
+		io.WriteString(w, `{"content":"`+strings.ToUpper(hex.EncodeToString([]byte(realAnthropic)))+`"}`)
+	case "echo-key-hex-stream":
+		sse(text("fine"), text("then "+hex.EncodeToString([]byte(realAnthropic))))
 	case "echo-key-header":
 		w.Header().Set("X-Echo", realAnthropic)
 		io.WriteString(w, `{}`)
@@ -776,7 +783,7 @@ func TestSplitSecretNotLogged(t *testing.T) {
 func TestReplyChecks(t *testing.T) {
 	e := newEnv(t, nil)
 	for mode, what := range map[string]string{"echo-key-body": "upstream", "echo-key-b64": "upstream", "echo-key-header": "upstream",
-		"canary-body": "canary_reply", "gzip": "upstream", "status-403": "upstream"} {
+		"canary-body": "canary_reply", "gzip": "upstream", "status-403": "upstream", "echo-key-hex": "upstream", "echo-key-HEX": "upstream"} {
 		status, w, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("MODE:"+mode), nil))
 		if status != 502 || w != what {
 			t.Errorf("%s: %d %s, want 502 %s", mode, status, w, what)
@@ -824,6 +831,15 @@ func TestReplyChecks(t *testing.T) {
 		}
 		if !strings.Contains(string(b), "fine") && !strings.Contains(string(b), "ok") {
 			t.Errorf("%s: the clean chunks before the match were held back: %q", mode, b)
+		}
+	}
+	{ // the real key in hex, in a stream, is cut too (#55), as it is refused in a buffered reply
+		resp := e.post(t, "/anthropic/v1/messages", stream(msg("MODE:echo-key-hex-stream")), nil)
+		b, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		x := hex.EncodeToString([]byte(realAnthropic))
+		if half := strings.Contains(string(b), x[:len(x)/2]) || strings.Contains(string(b), x[len(x)/2:]); err == nil || half {
+			t.Errorf("the real key in hex in a text delta: cut %v, and a half of it reached the agent: %v", err != nil, half)
 		}
 	}
 	// a secret split across two Chat Completions deltas is cut, in refusal deltas as in content deltas, and in tool-call
@@ -964,8 +980,8 @@ func TestReplyChecks(t *testing.T) {
 	if resp.StatusCode != 200 || resp.Header.Get("Agent-Gateway-Denial") != "" {
 		t.Errorf("a forged denial header passed: %d %q", resp.StatusCode, resp.Header.Get("Agent-Gateway-Denial"))
 	}
-	if n := strings.Count(e.log.String(), `"type":"alert"`); n != 17 {
-		t.Errorf("%d alerts, want 17:\n%s", n, e.log)
+	if n := strings.Count(e.log.String(), `"type":"alert"`); n != 20 {
+		t.Errorf("%d alerts, want 20:\n%s", n, e.log)
 	}
 }
 

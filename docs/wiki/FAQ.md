@@ -72,9 +72,8 @@ The gateway reads each real key once, when it starts. To change a key, restart `
 
 Keep the agent away from the gateway's environment and key files. The Docker quickstart runs the gateway and the agent in separate containers, as different users (uid 10001 and uid 10002). Only the gateway's container gets the real keys.
 
-A reply that holds the real key is refused, or its stream is cut. The check covers the key raw, base64, percent-encoded, JSON-escaped, and split across stream events. These forms still get through. Each has an open issue:
+A reply that holds the real key is refused, or its stream is cut. The check covers the key raw, base64, percent-encoded, hex, JSON-escaped, and split across stream events. These forms still get through. Each has an open issue:
 
-- hex ([#55](https://github.com/dbabi/agent-gateway/issues/55))
 - JSON-escaped, in a stream event that carries no text delta ([#56](https://github.com/dbabi/agent-gateway/issues/56))
 - JSON-escaped, with the escape split across two `partial_json` deltas ([#12](https://github.com/dbabi/agent-gateway/issues/12))
 

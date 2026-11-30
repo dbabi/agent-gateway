@@ -96,7 +96,7 @@ The first code audit found 44 problems in v0: 12 high priority, 18 medium and 14
 | [#52](https://github.com/dbabi/agent-gateway/issues/52) | Binary | A second `serve` with the same config, or a failed bind, removes the running instance's Unix socket. |
 | [#53](https://github.com/dbabi/agent-gateway/issues/53) | Binary | Shutdown takes longer than its 10 s budget when the connection cap is full. |
 | [#54](https://github.com/dbabi/agent-gateway/issues/54) | Tests | `TestSessionRequests` races and fails at random (429 instead of 200), most often on one CPU. |
-| [#55](https://github.com/dbabi/agent-gateway/issues/55) | Gateway | The real-key check on replies has no hex view, so a hex-encoded real key in a reply body is not caught. |
+| [#55](https://github.com/dbabi/agent-gateway/issues/55) | Gateway | **Fixed.** The real-key check on replies had no hex view, so a hex-encoded real key in a reply body was not caught. Now it finds the key's hex in either case, in headers, buffered replies and streams. |
 | [#56](https://github.com/dbabi/agent-gateway/issues/56) | Gateway | A JSON-escaped real key in a stream event that is not a delta, such as `error` or `message_start`, reaches the agent. |
 | [#57](https://github.com/dbabi/agent-gateway/issues/57) | Scripts | `scripts/e2e-cli.sh -record` rewrites the replay corpus before it knows whether the run passed. |
 
