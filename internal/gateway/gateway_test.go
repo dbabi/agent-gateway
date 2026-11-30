@@ -1081,6 +1081,27 @@ func TestReplyChecks(t *testing.T) {
 			}
 		}
 	}
+	// The real key is found in every form the canary scanner finds a canary in, which a lenient decoder reads through:
+	// base64 wrapped as MIME wraps it or with a space in it, hex in mixed case or with a space between bytes, percent-
+	// encoding in mixed case, and the raw key split by a line break. A buffered reply is refused, and a stream with
+	// it in a text delta is cut before that delta goes out.
+	for name, form := range reflectForms(realAnthropic) {
+		body, _ := json.Marshal(map[string]string{"content": form})
+		framed <- &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(body))}
+		status, w, _ := denial(t, g.post(t, "/anthropic/v1/messages", msg("hi"), nil))
+		framed <- &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}},
+			Body: io.NopCloser(strings.NewReader(textEvent("fine") + textEvent(form)))}
+		resp := g.post(t, "/anthropic/v1/messages", stream(msg("hi")), nil)
+		b, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		wire := string(body[len(`{"content":"`) : len(body)-2]) // the form as its JSON string holds it
+		half := strings.Contains(string(b), wire[:len(wire)/2]) || strings.Contains(string(b), wire[len(wire)/2:])
+		if status != 502 || w != "upstream" || err == nil || half {
+			t.Errorf("the real key as %s: buffered %d %s, want 502 upstream; stream cut %v, and a half of it passed %v", name, status, w, err != nil, half)
+		} else {
+			t.Logf("the real key as %s: buffered 502 upstream; stream cut, with no half of it passed", name)
+		}
+	}
 	// an upstream error passes as the vendor sent it
 	resp := e.post(t, "/anthropic/v1/messages", msg("MODE:status-429"), nil)
 	b, _ := io.ReadAll(resp.Body)

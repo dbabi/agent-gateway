@@ -155,9 +155,16 @@ Each decision, and why. Newest last.
     text and thinking deltas, the second decode turned a backslash and the letter after it into one control
     character: `\` then a decoy starting with `n`, `t`, `r`, `b` or `f` hid the decoy, while the agent saw it whole.
     Now each form has its own matcher and canary scanner, and events are held while either matcher holds a tail.
-29. **The reflect matcher finds the real key's hex** (#55), upper- and lowercase, as the canary scanner finds a
-    canary's. The real key is no session canary, so before, a hex-encoded real key in a reply passed both checks.
-    Mixed-case hex, and hex with separators, which the canary scanner reads through, are still not matched.
+29. **The reflect matcher finds the real key in hex, and in every form the canary scanner reads** (#55, #56). It finds
+    the key's hex upper- and lowercase, as the canary scanner finds a canary's. The real key is no session canary, so
+    before, a hex-encoded real key in a reply passed both checks. It also runs a canary scanner of the key: base64
+    wrapped as MIME wraps it or with whitespace in it, hex or percent-encoding in mixed case or with separators, and the
+    key split by other bytes passed before, though a lenient decoder or a reader recovers the key from each, and the
+    same forms of a decoy were cut. The scanner finds them but holds nothing back, as for a canary (5): a stream that
+    splits such a form across events may pass the part before the cut, while the forms the matcher holds back (the key
+    raw, its contiguous base64, percent-encoding and hex in one case) never pass in part. It costs one more canary's
+    scans: a 1 MiB buffered reply takes 1.2 to 1.8 times as long, and a 1 MiB stream 1.1 to 1.4 times, on a host at load
+    average 42 (`results/gateway/reflect-forms/bench.txt`).
 30. **Each stream event is checked as the client's JSON parser reads it, as it goes out** (#56). A stream's JSON
     escapes were decoded only in the joined delta text, so a real key or canary behind a `\u` escape in an event
     that carries no delta (`error`, `message_start`, `response.completed`) reached the agent whole. Events go out only

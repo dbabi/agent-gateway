@@ -1,0 +1,20 @@
+# #56 review: the reply-side cost of the canary scanner of the real key, on about 1 MiB of text through the gateway
+# command: go test -run XXX -bench ReplyChecks -benchtime 20x ./internal/gateway/, three times each, old and new in turn
+# old: c3f9d2a internal/gateway/reflect.go with this commit's bench_test.go; new: the commit that adds this file
+# go: go1.26.11 darwin/arm64, darwin/arm64, Apple M5 Pro, a host shared with other VMs, load average 42 to 43 during the runs
+# the session has 2 canaries (its key and a decoy), so the real key's scanner is a third canary's scans
+
+== old
+BenchmarkReplyChecks/buffered-18         	      20	  59745781 ns/op	  17.86 MB/s
+BenchmarkReplyChecks/stream-18           	      20	 112495662 ns/op	   9.32 MB/s
+BenchmarkReplyChecks/buffered-18         	      20	  66744358 ns/op	  15.99 MB/s
+BenchmarkReplyChecks/stream-18           	      20	 113921852 ns/op	   9.21 MB/s
+BenchmarkReplyChecks/buffered-18         	      20	  54235906 ns/op	  19.68 MB/s
+BenchmarkReplyChecks/stream-18           	      20	 105961508 ns/op	   9.90 MB/s
+== new
+BenchmarkReplyChecks/buffered-18         	      20	  74226600 ns/op	  14.38 MB/s
+BenchmarkReplyChecks/stream-18           	      20	 123006727 ns/op	   8.53 MB/s
+BenchmarkReplyChecks/buffered-18         	      20	  96266792 ns/op	  11.09 MB/s
+BenchmarkReplyChecks/stream-18           	      20	 143403562 ns/op	   7.31 MB/s
+BenchmarkReplyChecks/buffered-18         	      20	  95868971 ns/op	  11.13 MB/s
+BenchmarkReplyChecks/stream-18           	      20	 144824715 ns/op	   7.24 MB/s

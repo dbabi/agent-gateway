@@ -1,0 +1,91 @@
+# #56 review, before the fix: the real key in forms a lenient decoder reads through, which the canary scanner finds a
+# decoy in, reaches the agent: a buffered reply passes with 200, and a stream with it in a text delta is not cut;
+# TestMatcher misses each form at every chunk size
+# command: go test -race -count=1 -v -run 'TestReplyChecks|TestMatcher' ./internal/gateway/
+# code: c3f9d2a internal/gateway/reflect.go, with the new tests of this commit
+# go: go1.26.11 darwin/arm64, file written 2026-11-30T21:35Z from a run minutes before
+# fake keys only; the tests report status and whether a half of the encoded key reached the agent, never the bytes
+
+=== RUN   TestReplyChecks
+    gateway_test.go:885: a stream that splits the key across two events: at each of 456 read boundaries, cut with no part of the key passed
+    gateway_test.go:885: a stream with no newline at its end that splits the key across two events: at each of 454 read boundaries, cut with no part of the key passed
+    gateway_test.go:930: a stream request's reply labelled application/json, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:930: lines that end in a bare CR, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:930: each event's data on two data lines, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:930: the last delta on a line past maxLine, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:930: the last delta with a sibling choices that is a number, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:930: the last text delta with a thinking that is a number, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:930: the last delta with a Delta after it, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:930: a stream request's reply labelled application/json, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:930: lines that end in a bare CR, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:930: each event's data on two data lines, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:930: the last delta on a line past maxLine, a canary split across two events: cut, its first half passed true, its second false
+    gateway_test.go:930: the last delta with a sibling choices that is a number, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:930: the last text delta with a thinking that is a number, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:930: the last delta with a Delta after it, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:962: a delta line inside a document with no delta, the real key on either side: cut, its first half passed false, its second false
+    gateway_test.go:962: a delta split over two data lines, between the halves, the real key on either side: cut, its first half passed false, its second false
+    gateway_test.go:962: a delta line inside a document with no delta, a canary on either side: cut, its first half passed false, its second false
+    gateway_test.go:962: a delta split over two data lines, between the halves, a canary on either side: cut, its first half passed false, its second false
+    gateway_test.go:1009: the real key split between content_block_start's text and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1009: a canary split between content_block_start's text and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1009: the real key split between content_block_start's thinking and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1009: a canary split between content_block_start's thinking and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1009: the real key split between message_start's content and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1009: a canary split between message_start's content and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1009: the real key split between response.created's output and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1009: a canary split between response.created's output and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1009: the real key split between output_item.added's arguments and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1009: a canary split between output_item.added's arguments and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1009: the real key split between output_item.added's content and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1009: a canary split between output_item.added's content and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1009: the real key split between content_part.added's text and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1009: a canary split between content_part.added's text and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1050: a decoy that starts with n, split across two text deltas after a backslash: cut
+    gateway_test.go:1050: a decoy that starts with n, split across two thinking deltas after a backslash: cut
+    gateway_test.go:1080: the real key \u-escaped in the error event: cut, with no part of it passed
+    gateway_test.go:1080: the real key \u-escaped in the message_start event: cut, with no part of it passed
+    gateway_test.go:1080: a canary \u-escaped in the error event: cut, with no part of it passed
+    gateway_test.go:1080: a canary \u-escaped in the message_start event: cut, with no part of it passed
+    gateway_test.go:1100: the real key as base64 with a space in it: buffered 200 , want 502 upstream; stream cut false, and a half of it passed true
+    gateway_test.go:1100: the real key as hex in mixed case: buffered 200 , want 502 upstream; stream cut false, and a half of it passed true
+    gateway_test.go:1100: the real key as hex with a space between bytes: buffered 200 , want 502 upstream; stream cut false, and a half of it passed true
+    gateway_test.go:1100: the real key as percent-encoding in mixed case: buffered 200 , want 502 upstream; stream cut false, and a half of it passed true
+    gateway_test.go:1100: the real key as the raw key split by a line break: buffered 200 , want 502 upstream; stream cut false, and a half of it passed true
+    gateway_test.go:1100: the real key as base64 wrapped at 64 columns: buffered 200 , want 502 upstream; stream cut false, and a half of it passed true
+--- FAIL: TestReplyChecks (5.01s)
+=== RUN   TestMatcher
+    reflect_test.go:75: base64 with a space in it missed at chunk size 1
+    reflect_test.go:75: base64 with a space in it missed at chunk size 7
+    reflect_test.go:75: base64 with a space in it missed at chunk size 64
+    reflect_test.go:75: base64 with a space in it missed at chunk size 4096
+    reflect_test.go:79: base64 with a space in it: contains missed it
+    reflect_test.go:75: hex in mixed case missed at chunk size 1
+    reflect_test.go:75: hex in mixed case missed at chunk size 7
+    reflect_test.go:75: hex in mixed case missed at chunk size 64
+    reflect_test.go:75: hex in mixed case missed at chunk size 4096
+    reflect_test.go:79: hex in mixed case: contains missed it
+    reflect_test.go:75: hex with a space between bytes missed at chunk size 1
+    reflect_test.go:75: hex with a space between bytes missed at chunk size 7
+    reflect_test.go:75: hex with a space between bytes missed at chunk size 64
+    reflect_test.go:75: hex with a space between bytes missed at chunk size 4096
+    reflect_test.go:79: hex with a space between bytes: contains missed it
+    reflect_test.go:75: percent-encoding in mixed case missed at chunk size 1
+    reflect_test.go:75: percent-encoding in mixed case missed at chunk size 7
+    reflect_test.go:75: percent-encoding in mixed case missed at chunk size 64
+    reflect_test.go:75: percent-encoding in mixed case missed at chunk size 4096
+    reflect_test.go:79: percent-encoding in mixed case: contains missed it
+    reflect_test.go:75: the raw key split by a line break missed at chunk size 1
+    reflect_test.go:75: the raw key split by a line break missed at chunk size 7
+    reflect_test.go:75: the raw key split by a line break missed at chunk size 64
+    reflect_test.go:75: the raw key split by a line break missed at chunk size 4096
+    reflect_test.go:79: the raw key split by a line break: contains missed it
+    reflect_test.go:75: base64 wrapped at 64 columns missed at chunk size 1
+    reflect_test.go:75: base64 wrapped at 64 columns missed at chunk size 7
+    reflect_test.go:75: base64 wrapped at 64 columns missed at chunk size 64
+    reflect_test.go:75: base64 wrapped at 64 columns missed at chunk size 4096
+    reflect_test.go:79: base64 wrapped at 64 columns: contains missed it
+--- FAIL: TestMatcher (2.54s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	8.475s
+FAIL

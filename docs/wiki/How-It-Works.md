@@ -367,8 +367,10 @@ A vendor error such as a 429 reaches the agent as the vendor sent it, after the 
 | Base64 | Standard and URL-safe, at each of the 3 byte alignments the key can have inside a longer encoded string |
 | Percent-encoding | Upper- and lower-case hex digits |
 | Hex | Upper- and lower-case, as the canary scan finds a canary's hex |
+| Every form the canary scan reads | A canary scanner of the key finds it in every form the [canary scan](#8-canary-scan) finds a canary in, which a lenient decoder or a reader reads through: split by other bytes, base64 with whitespace in it or wrapped, hex or percent-encoding in mixed case or with separators |
 
 `feed` holds back only a tail that could still start a pattern.
+The canary scanner holds nothing back, as for a canary: a stream that splits a form only it reads across events may pass the part before the cut.
 So a key split across two reads is caught, and every other byte passes at once.
 `rest` releases that tail when the stream ends.
 `contains` checks header values, which never stream.
