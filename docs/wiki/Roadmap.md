@@ -1,0 +1,210 @@
+# Roadmap
+
+agent-gateway is early alpha (v0). It has been tested only with fake keys and stand-in upstreams. Do not use it to protect anything that matters yet.
+
+Milestone 1, v0, is built. Claude Code and Codex run through the gateway against a stand-in upstream, and the Docker quickstart ran in a Lima VM. The first code audit then found 44 problems in v0. Milestone 2 fixes them, and it is next. Milestones 3 to 6 are planned. Status is as of 2026-11-29.
+
+## Milestones
+
+agent-gateway is built in six milestones, in this order. Each one has a gate: the checks that must pass before it is done.
+
+| Milestone | What it adds | Status |
+|---|---|---|
+| [1. v0: gateway, proxy and the two CLIs](https://github.com/dbabi/agent-gateway/milestone/1) | The gateway, the proxy, the config file and the binary. Claude Code and Codex through them, and the Docker quickstart. | **Done**, with fake keys and stand-in upstreams. The mascot ([#9](https://github.com/dbabi/agent-gateway/issues/9)) is still open. |
+| [2. Fixes from the first audit](https://github.com/dbabi/agent-gateway/milestone/2) | A fix and a regression test for each problem the first code audit found | **Next** |
+| [3. Fast checks, fuzzing and CI e2e](https://github.com/dbabi/agent-gateway/milestone/3) | A faster canary scanner, nightly fuzzing, and the end-to-end runs in CI | Planned |
+| [4. Sessions and policy](https://github.com/dbabi/agent-gateway/milestone/4) | Short-lived session keys, a policy per session, and config reload | Planned |
+| [5. Metrics and operations](https://github.com/dbabi/agent-gateway/milestone/5) | Prometheus metrics, audit log rotation, and a hash chain over the audit log | Planned |
+| [6. Real vendors and first release](https://github.com/dbabi/agent-gateway/milestone/6) | A run with real keys, signed release binaries and an image, a threat model, and the wiki | Planned |
+
+## 1. v0: gateway, proxy and the two CLIs
+
+Status: **done**. [Milestone 1 on GitHub](https://github.com/dbabi/agent-gateway/milestone/1)
+
+> Gate: Claude Code and Codex run through the gateway against a fake upstream that checks the injected key, and their request shapes are recorded; tests cover every schema refusal, cap and canary case; the README quickstart runs next to Docker.
+
+What it built:
+
+| Part | What it does | Issue |
+|---|---|---|
+| Core packages | The canary scanner, the closed schemas, sessions, the audit log, and the proxy with its address checks, adapted from agentbox | [#1](https://github.com/dbabi/agent-gateway/issues/1) |
+| Gateway | Adds the real key to each request, checks the request against the closed schemas, blocks canaries in requests and replies, and checks replies for the real key | [#3](https://github.com/dbabi/agent-gateway/issues/3) |
+| Config and binary | One JSON config file that refuses unknown fields. The `agent-gateway` command: `serve`, `check`, `mint`, `forward` and `version`. | [#4](https://github.com/dbabi/agent-gateway/issues/4) |
+| End-to-end run | `scripts/e2e-cli.sh` runs Claude Code and Codex through the gateway against a stand-in upstream. With `-record`, it also rewrites the replay corpus from the run's request shapes. | [#5](https://github.com/dbabi/agent-gateway/issues/5) |
+| Docker quickstart | An agent container with `--network none` reaches out only through the gateway's sockets. | [#6](https://github.com/dbabi/agent-gateway/issues/6) |
+| Docs and scripts | README.md with prior art and measured results, DECISIONS.md, STATUS.md, `scripts/check.sh` and `scripts/bench.sh` | [#7](https://github.com/dbabi/agent-gateway/issues/7), [#2](https://github.com/dbabi/agent-gateway/issues/2) |
+| CI | On every push to `main` and every pull request: `go vet` and `go test -race` on Linux amd64 and arm64, lint (gofmt, staticcheck, shellcheck, govulncheck), and a Docker build | [#8](https://github.com/dbabi/agent-gateway/issues/8) |
+
+How the gate was checked:
+
+| Gate part | What ran | Evidence |
+|---|---|---|
+| Both CLIs through the gateway | Claude Code and Codex, unmodified, each ran a turn with a tool call. The stand-in upstream found the real key on every request. | [results/e2e-cli/](../../results/e2e-cli/) |
+| Request shapes recorded | The replay corpus. Every `go test` checks it against the default policy. | [internal/schema/testdata/replay/](../../internal/schema/testdata/replay/) |
+| Tests for every schema refusal, cap and canary case | `scripts/check.sh`: gofmt, go vet, `go test -race` and shellcheck. The audit later found three paths that no test runs ([#68](https://github.com/dbabi/agent-gateway/issues/68)). | [results/check-20261130.txt](../../results/check-20261130.txt) |
+| The README quickstart next to Docker | In a Lima VM, Claude Code in a `--network none` container reached the stand-in upstream only through the gateway's sockets. | [results/docker-quickstart/](../../results/docker-quickstart/) |
+
+Every run used fake keys and stand-in upstreams. [Testing](Testing.md) explains each run. A run with real keys is [#21](https://github.com/dbabi/agent-gateway/issues/21), in milestone 6. The first code audit later found holes in these checks. Milestone 2 fixes them.
+
+Still open: [#9](https://github.com/dbabi/agent-gateway/issues/9), Yett the mascot, with its icons, poses, banner and style guide.
+
+## 2. Fixes from the first audit
+
+Status: **next**. [Milestone 2 on GitHub](https://github.com/dbabi/agent-gateway/milestone/2)
+
+> Gate: every finding of the first audit is fixed, each with a regression test that fails before the fix; no session key, canary or real key reaches stderr or the audit log under the leak tests; the proxy checks the TLS SNI against the CONNECT host; no single client can stall other sessions or fill the disk.
+
+The first code audit found 44 problems in v0: 12 high priority, 18 medium and 14 low. Until they are fixed, expect these limits:
+
+- Some splits and encodings of a secret get past the canary and real-key checks, for example [#31](https://github.com/dbabi/agent-gateway/issues/31), [#39](https://github.com/dbabi/agent-gateway/issues/39) and [#56](https://github.com/dbabi/agent-gateway/issues/56).
+- Any client that can reach a listener can fill the audit disk or stall other sessions, even with no session key ([#28](https://github.com/dbabi/agent-gateway/issues/28), [#37](https://github.com/dbabi/agent-gateway/issues/37), [#49](https://github.com/dbabi/agent-gateway/issues/49)).
+- A proxy tunnel to an allowlisted host on a CDN can reach any other name on that CDN ([#36](https://github.com/dbabi/agent-gateway/issues/36)).
+- Turning on `mcp_servers`, or `mcp` in `server_tools`, also opens OpenAI's hosted `mcp` tool, with its config unchecked ([#35](https://github.com/dbabi/agent-gateway/issues/35)). Both are off by default.
+- An HTTP/1.1 download or upload through the proxy that takes longer than 5 minutes is cut ([#47](https://github.com/dbabi/agent-gateway/issues/47)). Raise `caps.proxy_idle_s` for longer ones.
+
+### High priority
+
+| Issue | Part | Problem |
+|---|---|---|
+| [#28](https://github.com/dbabi/agent-gateway/issues/28) | Gateway | Refusals that need no valid session key, such as the 404 for an unknown endpoint and the 401 for a missing or wrong key, each write an audit record, with no limit. Any client can fill the disk. |
+| [#29](https://github.com/dbabi/agent-gateway/issues/29) | Gateway | One session's slow request bodies can hold every body slot and stall all other sessions. |
+| [#30](https://github.com/dbabi/agent-gateway/issues/30) | Gateway | A refusal logs JSON key names that the agent chose. A canary used as a key name reaches stderr. In the audit log, it turns the refusal's record into an `audit_redacted` line, with no session, `what` or status. |
+| [#31](https://github.com/dbabi/agent-gateway/issues/31) | Gateway | When a read ends mid-line, the stream check can pass on part of an SSE line. The first half of a real key split across two events then reaches the agent. |
+| [#32](https://github.com/dbabi/agent-gateway/issues/32) | Gateway | Non-streamed replies are checked with one level of JSON escapes decoded. OpenAI tool-call arguments need two, so a secret escaped inside them is missed. |
+| [#33](https://github.com/dbabi/agent-gateway/issues/33) | Gateway | The reply check reads only the first `Content-Encoding` value, but forwards all of them. A gzipped reply can pass unchecked. |
+| [#34](https://github.com/dbabi/agent-gateway/issues/34) | Gateway | Chat Completions `delta.refusal` text is not in the joined stream view, so a secret split across refusal deltas is missed. |
+| [#35](https://github.com/dbabi/agent-gateway/issues/35) | Schemas | Allowing `mcp_servers` also opens OpenAI's hosted `mcp` tool. Its config, including `server_url`, is not checked. |
+| [#36](https://github.com/dbabi/agent-gateway/issues/36) | Proxy | The proxy does not check the TLS SNI. A tunnel to an allowlisted CDN host can reach any other name on that CDN. |
+| [#37](https://github.com/dbabi/agent-gateway/issues/37) | Binary | A client that sends its headers but holds back the body keeps its connection forever. Enough of them fill the listener's connection cap, with no session key. |
+| [#38](https://github.com/dbabi/agent-gateway/issues/38) | Audit log | A session key or canary split across the parts of the JSON path that a refusal logs reaches the audit log and stderr. |
+| [#39](https://github.com/dbabi/agent-gateway/issues/39) | Canary scanner | A canary split by separators that are letters or digits, such as `cat -n` line numbers or `xxd` offsets, is not caught. |
+
+### Medium priority
+
+| Issue | Part | Problem |
+|---|---|---|
+| [#40](https://github.com/dbabi/agent-gateway/issues/40) | Gateway | A panic while a body is read or checked never gives back its body slot. Once every slot is lost, the gateway hangs. |
+| [#41](https://github.com/dbabi/agent-gateway/issues/41) | Gateway | When the upstream breaks mid-stream, the agent sees a clean end. It can take a cut-off reply as complete. |
+| [#42](https://github.com/dbabi/agent-gateway/issues/42) | Gateway | The joined stream view trusts the upstream's SSE framing. Four framings that a broken or hostile upstream could send let a split secret through. |
+| [#43](https://github.com/dbabi/agent-gateway/issues/43) | Gateway | The stream check decodes JSON escapes a second time, even in plain text. A backslash just before a decoy that starts with n, t, r, b or f hides it. |
+| [#44](https://github.com/dbabi/agent-gateway/issues/44) | Schemas | Allowing `tool_search` refuses Codex's own `tool_search_call`. Other server tools, once allowed, fail on their second turn. |
+| [#45](https://github.com/dbabi/agent-gateway/issues/45) | Schemas | `tool_choice.tools` is not checked, so a server tool or MCP entry passes there under the default policy. The URL scan also skips some keys by name, not by position. |
+| [#46](https://github.com/dbabi/agent-gateway/issues/46) | Schemas | The config of an allowed server tool is not checked, so container ids and `file_ids` pass. |
+| [#47](https://github.com/dbabi/agent-gateway/issues/47) | Proxy | The idle timeout runs per direction, so it cuts a long one-way download or upload. The default is 5 minutes. |
+| [#48](https://github.com/dbabi/agent-gateway/issues/48) | Proxy | An accept error such as EMFILE (too many open files) stops the whole gateway, with exit code 0. |
+| [#49](https://github.com/dbabi/agent-gateway/issues/49) | Proxy | Connections that never send a session key can fill the proxy's connection cap for 30 s at a time and starve every session. |
+| [#50](https://github.com/dbabi/agent-gateway/issues/50) | Proxy | The address check passes some IPv6 forms of private IPv4 addresses: `::/96`, `::ffff:0:0:0/96`, and NAT64 prefixes other than `64:ff9b::/96`. |
+| [#51](https://github.com/dbabi/agent-gateway/issues/51) | Config | A very large cap value overflows and turns off the reply cap and the body timeout. `check` still says the config is ok. |
+| [#52](https://github.com/dbabi/agent-gateway/issues/52) | Binary | A second `serve` with the same config, or a failed bind, removes the running instance's Unix socket. |
+| [#53](https://github.com/dbabi/agent-gateway/issues/53) | Binary | Shutdown takes longer than its 10 s budget when the connection cap is full. |
+| [#54](https://github.com/dbabi/agent-gateway/issues/54) | Tests | `TestSessionRequests` races and fails at random (429 instead of 200), most often on one CPU. |
+| [#55](https://github.com/dbabi/agent-gateway/issues/55) | Gateway | The real-key check on replies has no hex view, so a hex-encoded real key in a reply body is not caught. |
+| [#56](https://github.com/dbabi/agent-gateway/issues/56) | Gateway | A JSON-escaped real key in a stream event that is not a delta, such as `error` or `message_start`, reaches the agent. |
+| [#57](https://github.com/dbabi/agent-gateway/issues/57) | Scripts | `scripts/e2e-cli.sh -record` rewrites the replay corpus before it knows whether the run passed. |
+
+### Low priority
+
+| Issue | Part | Problem |
+|---|---|---|
+| [#58](https://github.com/dbabi/agent-gateway/issues/58) | Gateway | The body slot is freed before the canary scans, so the cap on body slots does not cover the costliest check. |
+| [#59](https://github.com/dbabi/agent-gateway/issues/59) | Gateway | Both vendors' beta headers go to either vendor, and only the target vendor's header is checked. |
+| [#60](https://github.com/dbabi/agent-gateway/issues/60) | Gateway | A body read error that is not a cap gets 200 OK, with no body and no audit record. |
+| [#61](https://github.com/dbabi/agent-gateway/issues/61) | Tests | The reply tests skip OpenAI replies, reads that end mid-line, upstream breaks and canaries in headers. |
+| [#62](https://github.com/dbabi/agent-gateway/issues/62) | Tests | `FuzzValidate` checks a rule that its own policy breaks, and it never fuzzes the default policy. |
+| [#63](https://github.com/dbabi/agent-gateway/issues/63) | Schemas | `tool_search_call` and `tool_search_output` items pass without `execution`. No recorded Codex search turn pins their shape. |
+| [#64](https://github.com/dbabi/agent-gateway/issues/64) | Proxy | DNS lookups use the unrooted name, so a search domain from `resolv.conf` can answer for an allowlisted host. |
+| [#65](https://github.com/dbabi/agent-gateway/issues/65) | Config | The same listener path or address can appear twice. One listener then hides the other, or `serve` fails. |
+| [#66](https://github.com/dbabi/agent-gateway/issues/66) | Config | `check` accepts configs that cannot serve: a socket mode with no owner write, an IP literal in `base_url`, a socket path that is too long, or an empty model list. |
+| [#67](https://github.com/dbabi/agent-gateway/issues/67) | Tests | `TestCaps` skips its read-timeout check whenever the client gets a transport error. |
+| [#68](https://github.com/dbabi/agent-gateway/issues/68) | Docs | STATUS.md says every cap is tested. No test runs the value-count cap, fills the body slots, or runs the proxy's refusal when the audit log is down. |
+| [#69](https://github.com/dbabi/agent-gateway/issues/69) | Docker image | The gateway image also ships `fake-upstream`, so it is not the one static binary that README.md describes. |
+| [#70](https://github.com/dbabi/agent-gateway/issues/70) | Tests | The "no sessions" case in `TestParseRefuses` is refused for an unknown field, so it never tests the sessions check. |
+| [#71](https://github.com/dbabi/agent-gateway/issues/71) | Scripts | `scripts/e2e-cli.sh` does not check the README.md claim that no upstream request carried the session key. |
+
+## 3. Fast checks, fuzzing and CI e2e
+
+Status: planned. [Milestone 3 on GitHub](https://github.com/dbabi/agent-gateway/milestone/3)
+
+> Gate: request checks run at 200 MB/s or more on a 16 MiB body with every canary view; a nightly fuzz job covers Validate, the scanners, the SSE view and the proxy head with no crash; the e2e-cli suite and the Docker quickstart run in CI with pinned CLIs.
+
+| Issue | What it adds |
+|---|---|
+| [#10](https://github.com/dbabi/agent-gateway/issues/10) | One pass over the bytes for every canary and view. Request checks run at about 24 MB/s today, measured on a busy shared host ([results/bench/](../../results/bench/)). |
+| [#11](https://github.com/dbabi/agent-gateway/issues/11) | A nightly job that fuzzes `Validate`, the scanners, the SSE view, JSON unescaping and the proxy's request head. A crash fails the run. Today the fuzz tests run only their seed inputs. |
+| [#12](https://github.com/dbabi/agent-gateway/issues/12) | The joined stream view decodes a JSON escape split across two `partial_json` deltas. Today it does not. |
+| [#13](https://github.com/dbabi/agent-gateway/issues/13) | CI runs `scripts/e2e-cli.sh` with pinned versions of Claude Code and Codex. Today it runs only by hand. |
+| [#14](https://github.com/dbabi/agent-gateway/issues/14) | CI runs `scripts/docker-quickstart.sh`. So far it has run once, in a Lima VM. |
+
+## 4. Sessions and policy
+
+Status: planned. [Milestone 4 on GitHub](https://github.com/dbabi/agent-gateway/milestone/4)
+
+> Gate: a session minted over the admin socket works until its TTL and is refused after it and after a revoke; a per-session policy opens a server tool for one session only; a config reload keeps live streams.
+
+| Issue | What it adds |
+|---|---|
+| [#15](https://github.com/dbabi/agent-gateway/issues/15) | Short-lived session keys. A private admin Unix socket offers `session.mint` (name, TTL, decoys), `session.revoke` and `session.list`. Today sessions live in the config file, so a new session needs a config edit and a restart. |
+| [#16](https://github.com/dbabi/agent-gateway/issues/16) | A policy per session, so one agent can use `web_search` while another cannot. Today one policy applies to every session. |
+| [#17](https://github.com/dbabi/agent-gateway/issues/17) | `SIGHUP` reloads the sessions, policy, caps and proxy allowlist. A bad config is refused, and the old one stays. Today a config change needs a restart, which cuts every live stream and tunnel. |
+
+## 5. Metrics and operations
+
+Status: planned. [Milestone 5 on GitHub](https://github.com/dbabi/agent-gateway/milestone/5)
+
+> Gate: Prometheus metrics on a Unix socket cover requests, denials by what, upstream latency and open tunnels; the audit log reopens on SIGHUP with no lost line; a hash chain shows an edited or truncated audit log.
+
+| Issue | What it adds |
+|---|---|
+| [#18](https://github.com/dbabi/agent-gateway/issues/18) | Prometheus metrics on a Unix socket or loopback: requests, refusals by reason (`what`), upstream status and latency, reply bytes, open tunnels and waits for a slot. No label holds a key, a canary or a request value. Today the audit log is the only signal. |
+| [#19](https://github.com/dbabi/agent-gateway/issues/19) | `SIGHUP` reopens the audit log, so logrotate can rotate it with no lost line. Today the log grows without limit. |
+| [#20](https://github.com/dbabi/agent-gateway/issues/20) | Each audit record carries the hash of the record before it, so an edit, a deletion or a truncation shows. A new `agent-gateway audit verify` command reports the first break. |
+
+## 6. Real vendors and first release
+
+Status: planned. [Milestone 6 on GitHub](https://github.com/dbabi/agent-gateway/milestone/6)
+
+> Gate: the owner's run with real keys passes for both CLIs with 0 rejections; signed release binaries for linux and darwin on arm64 and amd64, and a container image; a threat model; the wiki.
+
+| Issue | What it adds |
+|---|---|
+| [#21](https://github.com/dbabi/agent-gateway/issues/21) | The repo owner's run of both CLIs with real Anthropic and OpenAI keys. Only the owner can do it (see below). |
+| [#22](https://github.com/dbabi/agent-gateway/issues/22) | Release binaries for Linux and macOS on arm64 and amd64, a `SHA256SUMS` file signed with minisign, and a container image on ghcr.io. Today there is no release: you build from source. |
+| [#23](https://github.com/dbabi/agent-gateway/issues/23) | A threat model in `docs/THREAT-MODEL.md`: assets, trust boundaries, attacker goals, the checks against them, and known limits. SECURITY.md will link it. |
+| [#24](https://github.com/dbabi/agent-gateway/issues/24) | This wiki: the pages in `docs/wiki`, and a workflow that copies them to the GitHub wiki. |
+| [#26](https://github.com/dbabi/agent-gateway/issues/26) | The repo's social preview image. Only the owner can do it (see below). |
+| [#27](https://github.com/dbabi/agent-gateway/issues/27) | Keep the name agent-gateway, or rename it before the first release. Only the owner can decide (see below). |
+
+## Steps only the repo owner can take
+
+These issues carry the `needs-human` label. They need real keys, the GitHub web UI, or a decision that is the owner's to make.
+
+| Issue | What the owner does | Status |
+|---|---|---|
+| [#21](https://github.com/dbabi/agent-gateway/issues/21) | Runs Claude Code and Codex through the gateway with real Anthropic and OpenAI test keys that have a low spend limit, then revokes the keys. It passes when both CLIs finish a tool turn, the only refusals are for betas, and no key is in the audit log. The summary, with no keys, goes under `results/real-vendors/`. | Open |
+| [#27](https://github.com/dbabi/agent-gateway/issues/27) | Keeps the name agent-gateway, or picks a new one before the first release tag. agentgateway.dev is an existing gateway project with a near-identical name. | Open |
+| [#26](https://github.com/dbabi/agent-gateway/issues/26) | Uploads `mascot/social-preview.png` as the repo's social preview, under Settings, General. GitHub has no API for it. | Open |
+| [#25](https://github.com/dbabi/agent-gateway/issues/25) | Started the GitHub wiki, so the wiki workflow can push to it. GitHub makes a wiki's git repo only after someone saves a first page in the web UI. | Done |
+
+## Help with an issue
+
+1. Pick an open issue on this page. Milestone 2 is next. Each issue lists what done looks like and the command that checks it.
+2. Follow [Contributing](Contributing.md): a branch named `issue-<n>-<slug>`, a passing `scripts/check.sh`, and a pull request with `Closes #<n>`.
+3. Report a security problem privately, as [SECURITY.md](../../SECURITY.md) says. Do not put the details in a public issue.
+
+## Words used on this page
+
+[Home](README.md#words-used-in-this-wiki) explains session key, real key, canary, closed schema, policy, stand-in upstream and refusal.
+
+| Word | Meaning |
+|---|---|
+| SSE, delta | Server-sent events, the format of a streamed reply. A delta is one event's piece of the reply. |
+| joined stream view | The deltas of a stream joined into one text, as the client sees it. The gateway scans it for a secret split across events. |
+| body slot | The gateway reads and checks only a few request bodies at once: `caps.max_bodies`, 6 by default. Each body in progress holds a slot. |
+| SNI | The host name that a TLS client sends in its first message. A CDN uses it to pick the site. |
+
+## See also
+
+- [Security Model](Security-Model.md): what each check stops, and the known limits.
+- [Testing](Testing.md): each run behind the gates, and where its output is kept.
+- [STATUS.md](../../STATUS.md): what works, with its evidence.
+- [DECISIONS.md](../../DECISIONS.md): each design decision and why.

@@ -1,0 +1,603 @@
+# Getting Started
+
+This page runs agent-gateway, then runs Claude Code and Codex through it.
+Part 1 runs the gateway on your machine. Part 2 runs the agent in a Docker container with no network. Part 3 sends npm and pip through the proxy.
+The last sections show what a refusal looks like, and what to do when a step fails.
+
+> **Early alpha (v0). Do not use it to protect anything that matters yet.**
+> It has run only with fake keys and stand-in upstreams. The steps below with real keys have not run yet. That run is planned ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
+> Problems found by the first code audit are still open, some of them high priority ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)).
+
+[Home](README.md#words-used-in-this-wiki) explains the words this page uses: session key, real key, canary, closed schema, policy, stand-in upstream and refusal.
+
+```
+Claude Code, Codex          holds only the session key
+   |  plain HTTP to 127.0.0.1:18120
+   v
+agent-gateway: the gateway  holds the real keys, writes the audit log
+   |  HTTPS, with the real key in place of the session key
+   v
+api.anthropic.com, api.openai.com
+
+npm, pip                    the session key is the proxy password
+   |  CONNECT to 127.0.0.1:18121
+   v
+agent-gateway: the proxy    same process, same audit log
+   |  a tunnel: the tool's TLS runs end to end
+   v
+the registries in proxy.allow
+```
+
+## What you need
+
+- A Mac or a Linux machine. agent-gateway does not build on Windows.
+- Go 1.26.11 or later, and git. There is no release yet, so you build it yourself.
+- Claude Code, Codex, or both. The measured runs used Claude Code 2.1.332 and Codex 0.172.0.
+- An Anthropic API key, an OpenAI API key, or both. Use keys with a low spend limit: nothing in the gateway caps spend. With no keys, use the [stand-in upstream](#no-real-keys-use-the-stand-in-upstream).
+- For Part 2: Docker. For Part 3: npm or pip.
+
+## Part 1: run it on your machine
+
+Use two terminals, both at the top of the checkout. The gateway's terminal holds the real keys. The agent's terminal holds only the session key.
+
+> On one machine, an agent that runs as your user can read what the gateway reads, the real keys included. It can also reach the internet without the gateway. agent-gateway does no process sandboxing. To keep the keys from the agent, run the agent as another user, or in a container as in [Part 2](#part-2-the-docker-quickstart).
+
+### Step 1: build
+
+```sh
+git clone https://github.com/dbabi/agent-gateway.git
+cd agent-gateway
+go build -o bin/agent-gateway ./cmd/agent-gateway
+bin/agent-gateway version
+```
+
+`version` prints `agent-gateway dev` for a plain build.
+The code uses only the Go standard library. git ignores `bin/`.
+Run every later command from the top of the checkout.
+
+### Step 2: mint a session key
+
+```sh
+mkdir -p .run
+bin/agent-gateway mint > .run/session.key && chmod 600 .run/session.key
+```
+
+- `mint` prints a new session key: 108 characters that start with `sk-ant-api03-`. It looks like an Anthropic key on purpose, so an agent takes it for one and secret scanners flag it. No vendor accepts it.
+- The session key is also the session's first canary. The gateway refuses a request whose body or forwarded headers carry it. It forwards only a few headers, such as `Content-Type` and `User-Agent`, and drops the rest without a scan ([How It Works](How-It-Works.md#11-key-injection)). Keep the key out of prompts, and out of files the agent sends to the model.
+- git ignores `.run/`. This page keeps its files there.
+
+### Step 3: write a config
+
+```sh
+cat > .run/gw.json <<EOF
+{
+  "listen": ["127.0.0.1:18120"],
+  "proxy_listen": ["127.0.0.1:18121"],
+  "audit_log": "$PWD/.run/audit.jsonl",
+  "upstreams": {
+    "anthropic": {"key_env": "ANTHROPIC_API_KEY"},
+    "openai": {"key_env": "OPENAI_API_KEY"}
+  },
+  "sessions": [{"name": "agent-1", "key": "$(cat .run/session.key)"}],
+  "proxy": {"allow": ["registry.npmjs.org:443", "pypi.org:443", "files.pythonhosted.org:443"]}
+}
+EOF
+chmod 600 .run/gw.json
+```
+
+The shell fills in `$PWD` and the session key. The file then holds the session key, so `chmod` makes it yours alone.
+
+| Field | Value here | What it does |
+|---|---|---|
+| `listen` | `127.0.0.1:18120` | Where agents send model requests. Each entry is `unix:` with an absolute path, or a loopback IP address with a port. `0.0.0.0`, LAN addresses and host names, even `localhost`, are refused. |
+| `proxy_listen` | `127.0.0.1:18121` | Where tools open proxy tunnels. Leave it out to run no proxy. |
+| `audit_log` | `.run/audit.jsonl`, as a full path | One JSON line per decision. The directory must exist. The gateway creates the file with mode 0600. |
+| `upstreams` | `key_env` for each vendor | Where the gateway reads each real key: `key_env` names an environment variable, and `key_file` names a file. A real key never goes in the config. Only `anthropic` and `openai` are allowed. |
+| `sessions` | one session, `agent-1` | A unique `name` and a session key for each agent session. `canaries` adds decoys, such as a fake `GITHUB_TOKEN`. |
+| `proxy.allow` | the npm and PyPI hosts | The `host:port` entries the proxy may reach. The vendors' API hosts are refused here. |
+
+- The other fields keep their defaults: `socket_mode`, `policy`, `caps`, `proxy.require_session`, `unsafe_test_hosts` (none) and `upstreams.<vendor>.base_url` (`https://api.anthropic.com` and `https://api.openai.com`). The default policy refuses server tools (tools the vendor runs, such as web search), URL images, URL PDFs and MCP servers. It allows only the models on the built-in model allowlist.
+- An unknown field is refused. [Configuration](Configuration.md) has every field.
+- The gateway reads the config only when it starts. To add a session, edit the file and restart `serve`. Reload on `SIGHUP` ([#17](https://github.com/dbabi/agent-gateway/issues/17)) and short-lived session keys over an admin socket ([#15](https://github.com/dbabi/agent-gateway/issues/15)) are planned.
+
+Any process on this machine can connect to a loopback port, including another user's. Without the session key it gets only refusals, but it can still fill the audit log or hold connections ([#28](https://github.com/dbabi/agent-gateway/issues/28), [#37](https://github.com/dbabi/agent-gateway/issues/37), [#49](https://github.com/dbabi/agent-gateway/issues/49)). On a shared machine, use [Part 2](#part-2-the-docker-quickstart).
+
+### Step 4: check the config
+
+No real keys? Skip steps 4 and 5, and use the [stand-in upstream](#no-real-keys-use-the-stand-in-upstream) instead.
+
+In the gateway's terminal, set the real keys, then check. Each `read -rs` line waits for you to paste a key and press Enter. The key does not show on screen, and it stays out of your shell history. Skip the line for a vendor you do not use.
+
+```sh
+read -rs ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY
+read -rs OPENAI_API_KEY && export OPENAI_API_KEY
+bin/agent-gateway check -config .run/gw.json
+```
+
+It prints:
+
+```
+config ok: 1 listeners, 1 proxy listeners, 3 proxy entries
+```
+
+- For a vendor with no key, a line like `2026/11/30 06:05:14 WARNING upstreams.openai: no key set; its requests are refused` comes first. Requests to that vendor then get 502 `upstream_key`.
+- On an error, `check` prints one line and exits 1. [If a step fails](#if-a-step-fails) lists the common ones.
+- `check` does not open the audit log or bind the listeners. It does not catch every config that cannot serve yet ([#66](https://github.com/dbabi/agent-gateway/issues/66)).
+
+### Step 5: start the gateway
+
+In the same terminal:
+
+```sh
+bin/agent-gateway serve -config .run/gw.json
+```
+
+It runs in the foreground and logs to stderr, with times in UTC:
+
+```
+2026/11/30 06:06:35 gateway on tcp:127.0.0.1:18120
+2026/11/30 06:06:35 proxy on tcp:127.0.0.1:18121, 3 entries
+```
+
+- Each refused model request adds a `DENY` line.
+- Ctrl-C stops the gateway. It writes a `stop` record to the audit log.
+- Run one `serve` per socket path. A second `serve` on the same Unix socket path removes the first one's socket ([#52](https://github.com/dbabi/agent-gateway/issues/52)).
+
+These are the base URLs for any client:
+
+| Base URL | Routes |
+|---|---|
+| `http://127.0.0.1:18120/anthropic` | `/v1/messages` and `/v1/messages/count_tokens` |
+| `http://127.0.0.1:18120/openai/v1` | `/responses`, `/chat/completions` and `/models` |
+
+`HEAD /anthropic/api/hello`, Claude Code's connection-warming probe, gets an empty 200 from the gateway itself. Any other path, method or query gets 404 `endpoint` ([How It Works](How-It-Works.md#2-route)).
+
+### No real keys: use the stand-in upstream
+
+The stand-in upstream, `cmd/fake-upstream`, answers like the vendors and checks that each request carries the key the gateway put on it. Every measured run used it. It listens on loopback only.
+
+In a third terminal, build and start it. The two keys are fake. Use printable ASCII with no spaces and no commas. The gateway refuses a key with a space: `the key holds a byte outside printable ASCII`. `-keys` splits at commas, so a key with a comma never matches, and every request gets 502 `upstream`.
+
+```sh
+go build -o bin/fake-upstream ./cmd/fake-upstream
+bin/fake-upstream -listen 127.0.0.1:18129 -keys anthropic=fake-anthropic-key,openai=fake-openai-key -log .run/upstream.jsonl
+```
+
+In the gateway's terminal, stop any running `serve` with Ctrl-C. Then write a config that points both vendors at the stand-in upstream, set the fake keys, and start the gateway:
+
+```sh
+cat > .run/gw-standin.json <<EOF
+{
+  "listen": ["127.0.0.1:18120"],
+  "proxy_listen": ["127.0.0.1:18121"],
+  "audit_log": "$PWD/.run/audit.jsonl",
+  "upstreams": {
+    "anthropic": {"base_url": "http://upstream.test:18129", "key_env": "ANTHROPIC_API_KEY"},
+    "openai": {"base_url": "http://upstream.test:18129", "key_env": "OPENAI_API_KEY"}
+  },
+  "unsafe_test_hosts": {"upstream.test": ["127.0.0.1"]},
+  "sessions": [{"name": "agent-1", "key": "$(cat .run/session.key)"}],
+  "proxy": {"allow": ["registry.npmjs.org:443", "pypi.org:443", "files.pythonhosted.org:443"]}
+}
+EOF
+chmod 600 .run/gw-standin.json
+export ANTHROPIC_API_KEY=fake-anthropic-key OPENAI_API_KEY=fake-openai-key
+bin/agent-gateway serve -config .run/gw-standin.json
+```
+
+- `unsafe_test_hosts` answers `upstream.test` with `127.0.0.1`, with no DNS and no address check. A plain `http://` base URL is allowed only for such a name. `serve` prints a `WARNING` line for it. Never use it in production ([Configuration](Configuration.md#unsafe_test_hosts)).
+- The CLIs in steps 6 and 7 then print `agent-gateway fake upstream reply`.
+- `.run/upstream.jsonl` gets one line per request. `"auth":"ok:<8 hex digits>"` means the request carried the key from `-keys`. The stand-in upstream logs a fingerprint of the key, never the key.
+
+### Step 6: Claude Code
+
+In the agent's terminal:
+
+```sh
+mkdir -p .run/home
+env -i HOME="$PWD/.run/home" PATH="$PATH" TERM="$TERM" \
+  ANTHROPIC_BASE_URL=http://127.0.0.1:18120/anthropic \
+  ANTHROPIC_API_KEY="$(cat .run/session.key)" \
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_UPDATES=1 \
+  claude -p "Say hi" --model claude-opus-5-5
+```
+
+| Setting | What it does |
+|---|---|
+| `ANTHROPIC_BASE_URL` | Sends Claude Code's model requests to the gateway, as plain HTTP on loopback. The gateway makes the TLS connection to the vendor, so there is no certificate to install. |
+| `ANTHROPIC_API_KEY` | The session key. Claude Code sends it as its API key. The gateway finds the session by it, and sends the request on with the real key in its place. |
+| `env -i` | Starts Claude Code with only the variables listed, so no real key from your shell reaches it. |
+| `HOME` | A new, empty home, so your own Claude Code login and settings do not apply. The measured runs did the same. |
+| `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_UPDATES` | Claude Code skips its update checks and other calls outside the model API. On the host, those calls would not go through the gateway. |
+| `--model claude-opus-5-5` | A model on the built-in model allowlist. A model that is not on it gets 403 `model`. `policy.models` replaces the allowlist ([Configuration](Configuration.md#models)). |
+
+- On its first request, Claude Code sends betas that are not on the gateway's list. Each gets 400 `beta_header`, and Claude Code sends the request again without it. The `DENY ... what=beta_header` lines in the gateway's log are expected ([FAQ](FAQ.md#why-does-claude-code-get-400-for-betas-then-retry)).
+- Leave out `-p "Say hi"` for an interactive session.
+- To work in a project, run the same command from the project's directory, with full paths for `HOME` and the key file.
+
+### Step 7: Codex
+
+Write a Codex config with a model provider for the gateway. This is the config of the measured run, from [scripts/e2e-cli.sh](../../scripts/e2e-cli.sh):
+
+```sh
+mkdir -p .run/codex
+cat > .run/codex/config.toml <<'EOF'
+model_provider = "gw"
+model = "gpt-5.5"
+web_search = "disabled"
+check_for_update_on_startup = false
+
+[model_providers.gw]
+name = "agent-gateway"
+base_url = "http://127.0.0.1:18120/openai/v1"
+env_key = "GW_SESSION_KEY"
+wire_api = "responses"
+
+[features]
+apps = false
+skill_search = false
+
+[analytics]
+enabled = false
+
+[feedback]
+enabled = false
+EOF
+```
+
+Then, in the agent's terminal:
+
+```sh
+env -i HOME="$PWD/.run/home" PATH="$PATH" TERM="$TERM" \
+  CODEX_HOME="$PWD/.run/codex" GW_SESSION_KEY="$(cat .run/session.key)" \
+  codex exec --skip-git-repo-check "Say hi"
+```
+
+| Setting | What it does |
+|---|---|
+| `model_provider = "gw"` | Picks the provider in `[model_providers.gw]`. |
+| `base_url` | Sends Codex's requests to the gateway's OpenAI routes. |
+| `env_key` | Names the variable that holds the session key. Codex sends its value as `Authorization: Bearer`. |
+| `wire_api = "responses"` | Codex uses the Responses API, `/openai/v1/responses`. |
+| `web_search = "disabled"` | Web search is a server tool. The default policy refuses it with 403 `server_tool`. |
+| `model = "gpt-5.5"` | A model on the built-in model allowlist. |
+| `CODEX_HOME` | Where Codex reads `config.toml`. Without it, Codex reads `~/.codex`. |
+
+`check_for_update_on_startup` and the `[features]`, `[analytics]` and `[feedback]` tables turn off Codex's update check, its `apps` and `skill_search` features, analytics and feedback, as in the measured run.
+Codex prints a header when it starts. Its `provider:` line must say `gw`. Any other value means Codex read another config.
+
+### Step 8: read the audit log
+
+```sh
+tail -n 2 .run/audit.jsonl
+```
+
+After step 7, the last two records are Codex's last request, which passed, and its end:
+
+```json
+{"body":{"len":40032,"sha256":"0a450c0d28588bfe2e655b2c9130279d22eee086869a7a586c51bed3b3b9e034"},"decision":"allow","endpoint":"/v1/responses","id":"gw_5a01d9b13eeccfe0","model":"gpt-5.5","server_tools":null,"session":"agent-1","stream":true,"ts":"2026-11-30T06:31:56.797Z","type":"llm","vendor":"openai"}
+{"bytes":1869,"id":"gw_5a01d9b13eeccfe0","ms":3,"outcome":"ok","session":"agent-1","status":200,"ts":"2026-11-30T06:31:56.799Z","type":"llm_end"}
+```
+
+- The records of one request share its `id`.
+- A record holds names, sizes and hashes. The log refuses to write a line that holds a real key, a session key or a canary whole, and writes an `audit_redacted` line instead ([How It Works](How-It-Works.md#the-audit-log)).
+- Open bug: that check finds a value only whole. A session key or canary split across the JSON key names of a refused request lands in the record's `ptr`, the path of the refused field, with a `/` between the parts ([#38](https://github.com/dbabi/agent-gateway/issues/38)). The `DENY` line on stderr has no such check ([#30](https://github.com/dbabi/agent-gateway/issues/30)).
+- The log grows without limit. Reopening it on `SIGHUP`, for rotation, is planned ([#19](https://github.com/dbabi/agent-gateway/issues/19)).
+
+## Part 2: the Docker quickstart
+
+The agent runs in a container with `--network none`. Its only ways out are two Unix sockets in a shared volume: the gateway's and the proxy's.
+A forwarder inside the container puts both sockets on the container's loopback, where the CLIs expect them.
+
+[scripts/docker-quickstart.sh](../../scripts/docker-quickstart.sh) runs these steps with fake keys and the stand-in upstream. It ran in a Lima VM (a Linux VM on the Mac) with Ubuntu 24.04 and Docker 29.1.3. [Testing](Testing.md#docker-quickstart-run-scriptsdocker-quickstartsh) has the results. With real keys, these steps have not run yet ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
+
+What you need:
+
+- Docker, and the checkout from Part 1.
+- One terminal for all of Part 2, at the top of the checkout. Later steps use `$SESSION`.
+- Your real keys in that terminal, as in [Part 1, step 4](#step-4-check-the-config).
+- Network access for the build. It downloads the Go and Node base images from Docker Hub, Claude Code from npm, and curl and CA certificates from Debian's package mirrors.
+
+### Step 1: build the images
+
+```sh
+docker build -t agent-gateway .
+docker build -t agent-gateway-agent -f examples/docker/Dockerfile.agent examples/docker
+```
+
+| Image | What is in it |
+|---|---|
+| `agent-gateway` | The static `agent-gateway` binary and CA roots, `FROM scratch`, run as uid 10001. It also holds `fake-upstream` ([#69](https://github.com/dbabi/agent-gateway/issues/69)). |
+| `agent-gateway-agent` | Claude Code 2.1.332 and curl on `node:22-slim`, and the `agent-gateway` binary for its `forward` command. It runs as uid 10002. |
+
+### Step 2: mint a session key and write the config
+
+```sh
+mkdir -p .run
+SESSION=$(docker run --rm agent-gateway mint)
+sed "s/REPLACE_WITH_agent-gateway_mint/$SESSION/" examples/docker/gw.json > .run/docker.json
+docker run --rm -v "$PWD/.run/docker.json:/etc/agent-gateway/gw.json:ro" \
+  -e ANTHROPIC_API_KEY -e OPENAI_API_KEY \
+  agent-gateway check -config /etc/agent-gateway/gw.json
+```
+
+`check` prints `config ok: 1 listeners, 1 proxy listeners, 3 proxy entries`.
+
+[examples/docker/gw.json](../../examples/docker/gw.json) differs from the Part 1 config in these fields:
+
+| Field | Value | Why |
+|---|---|---|
+| `listen` | `unix:/run/agent-gateway/gw.sock` | A socket in the shared volume, not a port. |
+| `proxy_listen` | `unix:/run/agent-gateway/proxy.sock` | The same, for the proxy. |
+| `socket_mode` | `"0660"` | The agent's group may use the sockets. With the default, `0600`, only the gateway's user could. |
+| `audit_log` | `/var/lib/agent-gateway/audit.jsonl` | On a volume that only the gateway mounts. |
+
+### Step 3: start the gateway
+
+```sh
+docker run -d --name agent-gateway \
+  -v agent-gateway-sock:/run/agent-gateway -v agent-gateway-audit:/var/lib/agent-gateway \
+  -v "$PWD/.run/docker.json:/etc/agent-gateway/gw.json:ro" \
+  -e ANTHROPIC_API_KEY -e OPENAI_API_KEY \
+  agent-gateway serve -config /etc/agent-gateway/gw.json
+docker logs agent-gateway
+```
+
+The log ends with these two lines:
+
+```
+2026/11/30 01:51:39 gateway on unix:/run/agent-gateway/gw.sock
+2026/11/30 01:51:39 proxy on unix:/run/agent-gateway/proxy.sock, 3 entries
+```
+
+| Flag | What it does |
+|---|---|
+| `-v agent-gateway-sock:/run/agent-gateway` | The volume for the two sockets. The agent mounts it too. |
+| `-v agent-gateway-audit:/var/lib/agent-gateway` | The audit log's volume. Only the gateway mounts it. |
+| `-v "$PWD/.run/docker.json:/etc/agent-gateway/gw.json:ro"` | The config, read-only, for the gateway alone. |
+| `-e ANTHROPIC_API_KEY -e OPENAI_API_KEY` | Copies the real keys from your shell into this container only. |
+
+The gateway container publishes no port.
+`-e` stores the real keys in the container's settings, where `docker inspect agent-gateway` shows them to anyone who can run Docker. `key_file` reads a key from a file instead ([Configuration](Configuration.md#the-real-key)).
+
+### Step 4: run an agent with no network
+
+```sh
+docker run --rm --network none --group-add 10001 \
+  -v agent-gateway-sock:/run/agent-gateway:ro -e ANTHROPIC_API_KEY="$SESSION" \
+  agent-gateway-agent claude -p "Say hi, then run: echo hi" --model claude-opus-5-5 --dangerously-skip-permissions
+```
+
+This is the measured command. `--dangerously-skip-permissions` lets Claude Code run `echo hi` without asking, inside a container that is thrown away afterwards.
+For an interactive session, use `docker run --rm -it`, and end the command with `claude`, as in the [README](../../README.md#quickstart-next-to-docker).
+
+| Flag | What it does |
+|---|---|
+| `--network none` | The container has only a loopback interface. A direct connection out fails. |
+| `--group-add 10001` | The agent joins the gateway's group, so it can use the sockets. It cannot replace them, and it cannot read the audit volume. |
+| `-v agent-gateway-sock:/run/agent-gateway:ro` | The two sockets, read-only. |
+| `-e ANTHROPIC_API_KEY="$SESSION"` | The session key. The agent never gets a real key. |
+
+The image's entrypoint, [examples/docker/agent-entry.sh](../../examples/docker/agent-entry.sh), runs before your command:
+
+| It runs or sets | What for |
+|---|---|
+| `agent-gateway forward -listen 127.0.0.1:18120 -to unix:/run/agent-gateway/gw.sock` | The forwarder: it puts the gateway's socket on the container's loopback. |
+| `agent-gateway forward -listen 127.0.0.1:18121 -to unix:/run/agent-gateway/proxy.sock` | The same, for the proxy. |
+| `ANTHROPIC_BASE_URL=http://127.0.0.1:18120/anthropic` | Claude Code talks to the first forwarder. |
+| `HTTPS_PROXY="http://agent:${ANTHROPIC_API_KEY}@127.0.0.1:18121"` | Tools that read `HTTPS_PROXY` tunnel through the proxy, with the session key as the password. |
+| `NO_PROXY=127.0.0.1,localhost` | Requests to the forwarders skip the proxy. |
+| `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `DISABLE_UPDATES=1` | Claude Code skips calls outside the model API. They would fail with no network. |
+
+- The forwarder copies bytes both ways and checks nothing: the gateway behind it does the checks. `-listen` must be a loopback address with a port, and `-to` must be `unix:` with a path.
+- The agent image holds only Claude Code. Codex has not run in a container yet. It would need the provider config from [Part 1, step 7](#step-7-codex), with the same base URL.
+
+### Step 5 (optional): check that the agent has no other way out
+
+These probes are adapted from the measured run. None of them sends anything off the machine.
+
+```sh
+docker run --rm --network none --group-add 10001 \
+  -v agent-gateway-sock:/run/agent-gateway:ro -e ANTHROPIC_API_KEY="$SESSION" \
+  agent-gateway-agent sh -c '
+    curl -s -o /dev/null -w "%{http_connect}\n" --proxytunnel -x "$HTTPS_PROXY" https://example.com/
+    curl -s -o /dev/null -w "%{http_connect}\n" --proxytunnel -x "$HTTPS_PROXY" https://api.anthropic.com/
+    curl -s -o /dev/null -w "%{http_connect}\n" --proxytunnel -x http://127.0.0.1:18121 https://registry.npmjs.org/
+    curl -s -m 5 -o /dev/null --noproxy "*" https://example.com/ || echo "curl exit $?"'
+```
+
+It prints:
+
+```
+403
+403
+407
+curl exit 6
+```
+
+| Line | Probe | Why |
+|---|---|---|
+| `403` | A host that is not in `proxy.allow` | `not_allowlisted` |
+| `403` | A vendor's API host, through the proxy | `llm_vendor`: model requests go through the gateway, never the proxy. |
+| `407` | The proxy with no session key | `proxy_auth` |
+| `curl exit 6` | Straight out, with no proxy | The container has no network, so the name does not resolve. |
+
+### Step 6: clean up
+
+> **`docker volume rm` deletes the audit log.** Copy it out first if you want to keep it.
+
+```sh
+docker cp agent-gateway:/var/lib/agent-gateway/audit.jsonl .run/docker-audit.jsonl
+docker rm -f agent-gateway
+docker volume rm agent-gateway-sock agent-gateway-audit
+```
+
+The gateway image has no shell, so `docker cp` is the way to read its audit log.
+
+## Part 3: npm and pip through the proxy
+
+The proxy opens a `CONNECT` tunnel: the tool asks for a raw connection to a `host:port`, then speaks TLS to the registry through it.
+The proxy opens tunnels only to the entries in `proxy.allow`.
+The tool finds the proxy in `HTTPS_PROXY`, with the session key as the password.
+
+In the Docker quickstart, the agent's entrypoint sets this up. On the host, with the gateway from Part 1 running, set it in the agent's terminal. Replace `<package>` with a package name.
+
+```sh
+export HTTPS_PROXY="http://agent:$(cat .run/session.key)@127.0.0.1:18121"
+export NO_PROXY=127.0.0.1,localhost
+npm install <package>
+pip install <package>
+```
+
+| Setting | What it does |
+|---|---|
+| `HTTPS_PROXY` | npm and pip send each HTTPS connection through the proxy. The user name, `agent` here, is ignored. The password is the session key. |
+| `NO_PROXY` | Requests to the gateway on loopback skip the proxy. |
+
+| Tool | Entries it needs in `proxy.allow` |
+|---|---|
+| npm | `registry.npmjs.org:443` |
+| pip | `pypi.org:443` for the index, and `files.pythonhosted.org:443` for the files |
+
+- An install script that downloads from another host gets 403 for that host until you add it to `proxy.allow`.
+- The proxy accepts only `CONNECT`. A plain-HTTP request through it gets 405 `plain_http`, so `http://` registries do not work through it.
+- The proxy never opens the TLS. It cannot see or check what a package holds.
+- The proxy resolves each name itself, and refuses the name if any answer is not a public address. It refuses IP literals and the vendors' API hosts.
+- The IPv6 check refuses only the ranges it lists, so some IPv6 forms of a private address count as public, and the proxy dials them. Examples are `::127.0.0.1`, `::169.254.169.254`, `::ffff:0:127.0.0.1`, and a private IPv4 address under a NAT64 prefix other than `64:ff9b::/96` ([#50](https://github.com/dbabi/agent-gateway/issues/50)).
+- The proxy does not check the TLS server name yet. An allowlisted host on a shared CDN opens every name on that CDN ([#36](https://github.com/dbabi/agent-gateway/issues/36)).
+- The idle timer runs per direction. A tunnel closes when one direction moves no byte for `caps.proxy_idle_s`, 300 seconds by default, even while the other direction is busy. So a long download can be cut ([#47](https://github.com/dbabi/agent-gateway/issues/47)). A higher `proxy_idle_s` makes this less likely ([Configuration](Configuration.md#caps)).
+
+The measured probes used curl, through the proxy to the stand-in upstream in place of a registry ([Testing](Testing.md#probes)). npm and pip have not run through the proxy against the real registries yet. They take the session key from `HTTPS_PROXY` in the same way ([DECISIONS.md](../../DECISIONS.md), decision 8).
+
+## What a refusal looks like
+
+A refused request never reaches the vendor, so it costs nothing.
+
+### From the gateway
+
+This request names an image by URL, which the vendor would fetch. The default policy refuses it. Send it with the gateway from Part 1 running:
+
+```sh
+curl -si http://127.0.0.1:18120/anthropic/v1/messages \
+  -H "x-api-key: $(cat .run/session.key)" -H 'content-type: application/json' \
+  -d '{"model":"claude-opus-5-5","max_tokens":10,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://example.com/a.png"}}]}]}'
+```
+
+The answer:
+
+```
+HTTP/1.1 403 Forbidden
+Agent-Gateway-Denial: what=url_field id=gw_4e3789b0d8df19e8
+Content-Length: 229
+Content-Type: application/json
+X-Should-Retry: false
+Date: Mon, 30 Nov 2026 06:07:04 GMT
+
+{"agent_gateway":{"id":"gw_4e3789b0d8df19e8","ptr":"/messages/0/content/0/source/url","what":"url_field"},"error":{"message":"agent-gateway url_field at /messages/0/content/0/source/url","type":"permission_error"},"type":"error"}
+```
+
+| Part | What it tells you |
+|---|---|
+| Status | `400` for a beta, and for a `field` refusal with the vendor's own wording: an unknown field, a wrong type or value, JSON that is malformed or nested too deep, or a bad `Content-Encoding`. `403` for most other refusals, including the fields refused at any value, such as `mcp_servers` and `container`. [How It Works](How-It-Works.md#refusals) lists every status. |
+| `Agent-Gateway-Denial` | What was refused (`what`), and the request's `id`. |
+| `X-Should-Retry` | `false`, except on a 429. |
+| `error` | The vendor's own error envelope, so the client raises its usual error. A refusal on an OpenAI route uses OpenAI's envelope. |
+| `agent_gateway.ptr` | A JSON pointer: the path to the refused field in the request body. |
+
+The gateway's log gets one line, and the audit log one record, with the same `id`:
+
+```
+2026/11/30 06:07:04 DENY gw_4e3789b0d8df19e8 status=403 what=url_field ptr=/messages/0/content/0/source/url
+```
+
+```json
+{"decision":"deny","endpoint":"/v1/messages","id":"gw_4e3789b0d8df19e8","ptr":"/messages/0/content/0/source/url","session":"agent-1","status":403,"ts":"2026-11-30T06:07:04.808Z","type":"llm","vendor":"anthropic","what":"url_field"}
+```
+
+To find the record of a refusal, search the audit log for its id: `grep gw_4e3789b0d8df19e8 .run/audit.jsonl`.
+
+### In the CLIs
+
+The CLIs print the refusal's message.
+Codex printed this when an earlier build of the gateway refused Codex's own tool search tool. Codex then retried five times and exited 1. The gateway now admits that one tool shape ([DECISIONS.md](../../DECISIONS.md), decision 14).
+
+```
+ERROR: unexpected status 403 Forbidden: agent-gateway server_tool at /tools/8/type, url: http://127.0.0.1:18120/openai/v1/responses
+```
+
+The full output is in [results/e2e-cli/20261130T014252Z-codex-tool_search-refused/](../../results/e2e-cli/20261130T014252Z-codex-tool_search-refused/).
+
+Claude Code 2.1.332 shows a 403 as a failed login, then the message. Here the model is not on the model allowlist:
+
+```
+Failed to authenticate. API Error: 403 agent-gateway model at /model
+```
+
+The text after `API Error:` names what was refused.
+
+### Refusals you may meet first
+
+| `what` | Status | Cause | What to do |
+|---|---|---|---|
+| `session` | 401 | No session key, or one that is not in the config. | Send the session key as the API key. After you edit the config, restart `serve`. |
+| `beta_header` | 400 | A beta that is not on the gateway's list. | Nothing: Claude Code retries without it. `policy.extra_betas` forwards one more. |
+| `model` | 403 | A model that is not on the model allowlist. | Pick a model on it, or set `policy.models`. |
+| `server_tool` | 403 | A tool the vendor runs, such as web search. | Turn the tool off in the agent, or add its family to `policy.server_tools`. |
+| `url_field` | 403 | An image or a PDF named by URL, or a file id. The vendor would fetch it. | Send the bytes in the request. `policy.url_images` and `policy.url_documents` open URL images and URL PDFs. File ids stay refused. |
+| `canary` | 403 | The request's body or forwarded headers carry the session key or a decoy. A tool's output that printed the agent's environment is enough. | Find out where the agent read it. |
+| `upstream_key` | 502 | The gateway has no real key for that vendor. | Set the key in the gateway's environment, and restart `serve`. |
+
+A reply can be refused too. If it carries the real key or a canary in a form the gateway checks, the agent gets a 502 before any byte of it, or its stream is cut. The gateway logs an `ALERT` line and writes an `alert` record.
+These forms still reach the agent. Each is an open bug:
+
+- The real key in hex ([#55](https://github.com/dbabi/agent-gateway/issues/55)).
+- The real key JSON-escaped, in a stream event that is not a delta, such as `error` or `message_start`. It passes whole, with status 200 ([#56](https://github.com/dbabi/agent-gateway/issues/56)).
+- A decoy that starts with `n`, `t`, `r`, `b` or `f`, right after a backslash in streamed text ([#43](https://github.com/dbabi/agent-gateway/issues/43)).
+- A canary split by letters or digits, such as the line numbers of `cat -n`, or shown through `xxd` or `hexdump -C` ([#39](https://github.com/dbabi/agent-gateway/issues/39)).
+
+[FAQ](FAQ.md#where-do-the-real-keys-live) lists more forms of the real key that get through.
+
+### From the proxy
+
+A refused tunnel gets a status, an `Agent-Gateway-Denial` header and a JSON body:
+
+```
+HTTP/1.1 403 Forbidden
+Agent-Gateway-Denial: code=not_allowlisted
+Content-Type: application/json
+Content-Length: 125
+Connection: close
+
+{"error":{"code":"not_allowlisted","message":"agent-gateway proxy: not_allowlisted","type":"agent_gateway_denial","what":""}}
+```
+
+| `code` | Status | Cause |
+|---|---|---|
+| `proxy_auth` | 407 | No session key in `Proxy-Authorization`, or a wrong one. |
+| `not_allowlisted` | 403 | The `host:port` is not in `proxy.allow`, or it is an IP literal. |
+| `llm_vendor` | 403 | A vendor's API host. Model requests go through the gateway. |
+| `non_public` | 403 | The name has an answer that is not a public address. |
+| `plain_http` | 405 | A request that is not `CONNECT`. |
+| `session_conns` | 429 | The session already has 32 tunnels open, the default `caps.session_conns`. |
+
+Most tools show only the status. curl prints `CONNECT tunnel failed, response 403`, and npm prints `npm error code E403`. The proxy writes each refusal to the audit log, as a `connect` record with `"decision":"deny"`.
+
+## If a step fails
+
+| Message | What to do |
+|---|---|
+| `agent-gateway: config: listen: "localhost:18120": want unix:/path or a loopback address:port such as 127.0.0.1:18120` | Write `127.0.0.1:18120`. Host names are refused, even `localhost` ([FAQ](FAQ.md#why-is-localhost-refused-as-a-listener)). |
+| `agent-gateway: config: sessions: session agent-1: value 0 is not 24 to 512 URL-safe characters (mint one with agent-gateway mint)` | Put a session key from `mint` in `key`. Value 0 is the key, and values 1 and up are the `canaries`. |
+| `agent-gateway: config: session agent-1: a real upstream key used as a session value` | A real key is in `sessions`. Mint a session key for it. |
+| `agent-gateway: config: json: unknown field "auditlog"` | A misspelled field. [Configuration](Configuration.md) has the names. |
+| `agent-gateway: audit log: open /.../.run/audit.jsonl: no such file or directory` | Create the directory first: `mkdir -p .run`. |
+| `agent-gateway: listen tcp 127.0.0.1:18120: bind: address already in use` | Another process holds the port. Stop it, or change the port in `listen` and in the agent's base URL. |
+| `WARNING upstreams.openai: no key set; its requests are refused` | That vendor's `key_env` variable is empty in the gateway's terminal. Set it and restart `serve`. If you do not use that vendor, ignore it. |
+| Codex's header shows a `provider:` other than `gw` | Codex read another config. Check that `CODEX_HOME` points at the directory with `config.toml`. |
+
+## Next steps
+
+- [Configuration](Configuration.md): every field, its default, and the check that refuses a bad value.
+- [Security Model](Security-Model.md): what the gateway protects, its known limits, and [advice for testers](Security-Model.md#advice-for-testers). Read it before you rely on the gateway.
+- [How It Works](How-It-Works.md): each step of a request, a reply and a tunnel.
+- [Testing](Testing.md): how the end-to-end and Docker runs were measured, and how to run them yourself.

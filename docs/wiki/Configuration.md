@@ -1,0 +1,492 @@
+# Configuration
+
+agent-gateway is early alpha (v0). It has been tested only with fake keys and stand-in upstreams. Do not use it to protect anything that matters yet.
+
+agent-gateway reads one JSON config file.
+Both `agent-gateway check` and `agent-gateway serve` take its path as `-config`.
+This page lists every field, with its type, its default and the check that refuses a bad value.
+
+- The file is one JSON object. An unknown field is refused, so a misspelled field cannot pass unseen.
+- Real keys never go in the file. Each upstream names an environment variable or a file that holds its key.
+- `check` and `serve` run the same checks. `serve` starts only when they all pass.
+
+## Status
+
+| Part | State |
+|---|---|
+| The config file and the checks on this page | Built, with unit tests in [internal/config/config_test.go](../../internal/config/config_test.go). [Testing](Testing.md) has the results. |
+| Changing the config while the gateway runs | Not built. A change takes effect at the next start. Reload on `SIGHUP` is planned ([#17](https://github.com/dbabi/agent-gateway/issues/17)). |
+| A policy per session | Not built. One policy applies to every session. Planned ([#16](https://github.com/dbabi/agent-gateway/issues/16)). |
+| Sessions added while the gateway runs, with a time limit | Not built. Sessions live in the config file. Planned ([#15](https://github.com/dbabi/agent-gateway/issues/15)). |
+| Configs that pass `check` but cannot serve | Open bugs ([#51](https://github.com/dbabi/agent-gateway/issues/51), [#65](https://github.com/dbabi/agent-gateway/issues/65), [#66](https://github.com/dbabi/agent-gateway/issues/66)). Each case is listed under its field below. |
+
+## Write and check a config
+
+You need the `agent-gateway` binary.
+To build it, run `go build ./cmd/agent-gateway` in the repo root, with Go 1.26.11 or later.
+Run the steps below in that directory, on the machine that will run the gateway.
+
+1. Mint a session key, and write the smallest config that serves:
+
+   ```sh
+   SESSION=$(./agent-gateway mint)
+   cat > gw.json <<EOF
+   {
+     "listen": ["127.0.0.1:18120"],
+     "audit_log": "/tmp/agent-gateway-audit.jsonl",
+     "upstreams": {"anthropic": {"key_env": "ANTHROPIC_API_KEY"}},
+     "sessions": [{"name": "agent-1", "key": "$SESSION"}]
+   }
+   EOF
+   chmod 600 gw.json
+   ```
+
+   The file now holds the session key, so `chmod` makes it readable by you alone.
+
+2. Check the config, in a shell where `ANTHROPIC_API_KEY` holds your real Anthropic key:
+
+   ```sh
+   ./agent-gateway check -config gw.json
+   ```
+
+   It prints `config ok: 1 listeners, 0 proxy listeners, 0 proxy entries`.
+   If `ANTHROPIC_API_KEY` is not set, a line ending in `WARNING upstreams.anthropic: no key set; its requests are refused` comes first.
+
+3. Start the gateway in the same shell:
+
+   ```sh
+   ./agent-gateway serve -config gw.json
+   ```
+
+[Getting Started](Getting-Started.md) then points Claude Code and Codex at the gateway, and adds the proxy.
+The [README](../../README.md#config) shows a config with every top-level field except `unsafe_test_hosts`. It shows only some of the fields inside them.
+[examples/docker/gw.json](../../examples/docker/gw.json) is the config the Docker quickstart uses.
+
+### What `check` tells you
+
+- It reads every `key_file`, and every `key_env` variable from its own environment. Run it with the environment `serve` will have.
+- On the first error, it prints one line, such as `agent-gateway: config: audit_log is required`, and exits with status 1.
+- A line with `WARNING` marks a setting that is allowed but risky: an upstream with no key, `unsafe_test_hosts`, or `proxy.require_session: false`. `serve` prints the same warnings at every start.
+- It does not open the audit log or bind the listeners. A missing directory or a port in use shows up only at `serve`.
+
+A value of the wrong JSON type is refused, for example `config: json: cannot unmarshal number into Go struct field File.socket_mode of type string`.
+Data after the object is refused too: `config: trailing data after the JSON object`.
+
+Open bug: this check misses a stray `}` or `]` after the object, and anything that follows it. `check` then prints `config ok`.
+
+## Fields at a glance
+
+| Field | Type | Default | What it sets |
+|---|---|---|---|
+| `listen` | list of strings | none: at least one is required | Where the model API listens. The model API is the set of HTTP endpoints for model requests, under `/anthropic` and `/openai`. |
+| `proxy_listen` | list of strings | `[]`: no proxy | Where the CONNECT proxy listens |
+| `socket_mode` | string | `"0600"` | The file mode of each Unix socket |
+| `audit_log` | string | none: required | The path of the audit log |
+| `upstreams` | object | `{}` | Each vendor's base URL, and where its real key is |
+| `sessions` | list of objects | none: at least one is required | Each agent session's key and canaries |
+| `policy` | object | everything closed | What a request may use beyond the closed schemas |
+| `caps` | object | see [caps](#caps) | Size, time and connection caps |
+| `proxy` | object | `{"allow": [], "require_session": true}` | The proxy's allowlist, and whether a CONNECT needs a session key |
+| `unsafe_test_hosts` | object | `{}` | For tests only: host names answered with loopback addresses |
+
+## Listeners: `listen` and `proxy_listen`
+
+`listen` holds the model API's listeners. It needs at least one: `config: listen: at least one listener is required`.
+`proxy_listen` holds the proxy's listeners. With none, the proxy does not run, and the `proxy` field changes nothing at run time.
+But `check` and `serve` still check each entry in `proxy.allow`, and a bad one fails the config.
+
+Each entry takes one of these forms:
+
+| Form | Example | Listens on |
+|---|---|---|
+| `unix:` and an absolute path | `unix:/run/agent-gateway/gw.sock` | A Unix socket, with the mode in `socket_mode` |
+| A loopback IPv4 address and a port | `127.0.0.1:18120` | TCP |
+| A loopback IPv6 address in brackets, and a port | `[::1]:18120` | TCP |
+
+The check refuses every other entry:
+
+| Entry | Why | Error |
+|---|---|---|
+| `0.0.0.0:18120`, `192.168.1.5:18120` | Not a loopback address | `config: listen: "0.0.0.0:18120": want unix:/path or a loopback address:port such as 127.0.0.1:18120` |
+| `localhost:18120` | A host name. What a name resolves to is not the config's to decide. | The same error |
+| `127.0.0.1` | No port | The same error |
+| `unix:gw.sock` | A relative path | `config: listen: "unix:gw.sock": a Unix socket needs an absolute path` |
+
+For an entry in `proxy_listen`, the error names `proxy_listen`.
+
+At `serve`:
+
+- `serve` checks each TCP listener again as it binds it, and binds only a loopback address.
+- A Unix socket's directory must exist. If it does not, `serve` stops with `bind: no such file or directory`.
+- If a socket file is already at the path, `serve` removes it and makes a new socket.
+- If any other kind of file is at the path, `serve` stops: `agent-gateway: /run/agent-gateway/gw.sock exists and is not a socket`.
+
+Open bugs:
+
+- `check` accepts an entry used twice, in one list or across both. At `serve`, the later Unix listener takes the path from the earlier one, and a repeated TCP address stops `serve`. Fix planned: [#65](https://github.com/dbabi/agent-gateway/issues/65).
+- `check` accepts a socket path too long to bind: more than 103 bytes on macOS, or more than 107 on Linux. `serve` then stops with `bind: invalid argument`. Fix planned: [#66](https://github.com/dbabi/agent-gateway/issues/66).
+- A second `serve` with the same config removes the running gateway's socket files. Agents can then no longer reach the running gateway through them. Fix planned: [#52](https://github.com/dbabi/agent-gateway/issues/52).
+
+## `socket_mode`
+
+The file mode of every Unix socket, in both lists. TCP listeners ignore it.
+The default, `"0600"`, lets only the gateway's own user connect.
+
+- Write the mode as a JSON string of octal digits, such as `"0660"`. `"660"` works too.
+- A JSON number, or a `0o` prefix, is refused.
+- Any bit for others is refused, as in `"0666"` or `"0602"`. So is any bit above `0777`, such as setuid in `"04660"`. The error is `config: socket_mode "0666": want octal like 0600 or 0660, never open to others`.
+- `serve` creates each socket open to its owner alone, then sets it to `socket_mode`.
+
+To connect to a Unix socket, a process needs write permission on it, and search permission on its directory.
+Use `"0660"` to let one group connect.
+The Docker quickstart does this: the gateway runs as uid and gid 10001, and the agent container joins group 10001 with `--group-add 10001`.
+The gateway image makes the socket directory, `/run/agent-gateway`, mode 0750.
+
+Open bug: `check` accepts modes that lock out the users you meant to allow. With `"0400"` the owner cannot connect, and with `"0640"` the group cannot. Fix planned: [#66](https://github.com/dbabi/agent-gateway/issues/66).
+
+## `audit_log`
+
+The path of the audit log. It is required: `config: audit_log is required`.
+
+- The log is one JSON object per line, and the gateway only appends to it.
+- `serve` creates the file with mode 0600 if it is missing. The directory must exist, or `serve` stops with `agent-gateway: audit log: open /var/lib/agent-gateway/audit.jsonl: no such file or directory`.
+- The log checks each record for the real keys, the session keys and the canaries. A record that holds one whole, raw or JSON-escaped, is written as an `audit_redacted` line instead. A real key shorter than 8 bytes is not checked.
+- If the gateway cannot write the record of a request it would forward, it refuses the request with 503 `audit_unavailable`. The proxy does the same for a tunnel.
+- Keep the log where agents cannot read or write it. The README's Docker quickstart keeps it in a volume that only the gateway mounts.
+- The gateway does not rotate the log. Reopening it on `SIGHUP`, for rotation, is planned ([#19](https://github.com/dbabi/agent-gateway/issues/19)).
+
+Open bugs:
+
+- Every refusal adds a line, even one before any session check. So any client that can reach a listener can grow the log with no limit. Put the log on a disk that can fill up without harming anything else. Fix planned: [#28](https://github.com/dbabi/agent-gateway/issues/28).
+- The log's check misses a session key or canary split by a `/`. A refused field's JSON pointer is built from the request's own key names, so an agent can put a value in two of them. The audit record, and the `DENY` line on stderr, then hold the whole value with a `/` in the middle. Fix planned: [#38](https://github.com/dbabi/agent-gateway/issues/38) and [#30](https://github.com/dbabi/agent-gateway/issues/30).
+
+## `upstreams`
+
+One entry per vendor.
+The names are `anthropic` and `openai`. Any other name is refused: `config: upstreams: "gemini": only anthropic and openai`.
+
+| Field | Type | Default | What it is |
+|---|---|---|---|
+| `base_url` | string | `https://api.anthropic.com` or `https://api.openai.com` | Where that vendor's requests go |
+| `key_env` | string | none | The name of an environment variable that holds the real key |
+| `key_file` | string | none | The path of a file that holds the real key |
+
+### The real key
+
+| Rule | Error |
+|---|---|
+| Set exactly one of `key_env` and `key_file` | `config: upstreams.anthropic: key_env or key_file is required`, or `config: upstreams.anthropic: key_env or key_file, not both` |
+| A `key_file` must be readable | `config: upstreams.anthropic.key_file: open /run/secrets/anthropic: no such file or directory` |
+| After the whitespace around it is trimmed, the key is printable ASCII with no spaces | `config: upstreams.anthropic: the key holds a byte outside printable ASCII` |
+
+- The gateway reads each key once, at start. The trim drops a final newline in a key file.
+- No session key or canary may equal a real key. The [sessions](#sessions) checks refuse it.
+- An empty key is accepted with a warning: `WARNING upstreams.anthropic: no key set; its requests are refused`. The key is empty when the variable is unset or empty, or the file is empty. Each request for that vendor then gets 502 `upstream_key`.
+- A vendor with no entry gets the same 502 `upstream_key`, with no warning.
+- In Docker, pass the variable from your shell with `-e ANTHROPIC_API_KEY`. Or mount a file and name it in `key_file`, as the README example does with `/run/secrets/openai`.
+
+### The base URL
+
+| Rule | Error |
+|---|---|
+| The form is `scheme://host[:port][/path]`, with no user info, query or fragment | `config: upstreams.anthropic.base_url "https://user:pw@api.example.com": want scheme://host[:port][/path]` |
+| The scheme is `https`. Plain `http` is allowed only for a host in `unsafe_test_hosts`. | `config: upstreams.anthropic.base_url: https only (plain http only for an unsafe_test_hosts name)` |
+
+- The gateway adds the vendor's own path to `base_url`: `/v1/messages`, `/v1/messages/count_tokens`, `/v1/responses`, `/v1/chat/completions` or `/v1/models`.
+- So leave `/v1` out of `base_url`. With `https://api.openai.com/v1`, a request for `/v1/models` goes to `/v1/v1/models`.
+- Each time the gateway opens a new connection to the host, it resolves the host itself. Every answer must be a public address, and the gateway connects only to those addresses. A request on a connection that is already open does no new lookup.
+- A host on a private network therefore fails: each request gets 502 `upstream`.
+
+Open bug: `check` accepts an IP address as the host. The gateway connects only to host names, so every request fails with 502 `upstream`, and stderr shows `resolve non_public: an IP literal is no name`. Fix planned: [#66](https://github.com/dbabi/agent-gateway/issues/66).
+
+## `sessions`
+
+Each entry is one agent session. At least one is required: `config: sessions: at least one session is required`.
+
+| Field | Type | Default | What it is |
+|---|---|---|---|
+| `name` | string | none: required | A unique name. The audit log records it. |
+| `key` | string | none: required | The session key: 24 to 512 characters from `A-Z`, `a-z`, `0-9`, `_` and `-` |
+| `canaries` | list of strings | `[]` | More canaries, with the same rules as `key` |
+
+`agent-gateway mint` prints a new session key.
+It is 108 characters long: the fixed prefix `sk-ant-api03-`, 93 random characters from the system's secure random source, and a fixed `AA`.
+So it looks like an Anthropic API key. An agent takes it for one, and stock secret scanners flag it too.
+
+| Rule | Error |
+|---|---|
+| Each name is set and unique | `config: sessions: session 1: a unique name is required`. The number is the entry's place in the list, counted from 0. |
+| Each key and canary is 24 to 512 URL-safe characters | `config: sessions: session agent-1: value 1 is not 24 to 512 URL-safe characters (mint one with agent-gateway mint)`. Value 0 is the key, value 1 is the first canary, and so on. |
+| No key or canary appears twice, in any session | `config: sessions: session agent-2: value 0 is used twice` |
+| No key or canary equals a real key | `config: session agent-1: a real upstream key used as a session value` |
+
+### How an agent sends its key
+
+- To the model API: as `x-api-key: <key>` or as `Authorization: Bearer <key>`, as the Anthropic and OpenAI SDKs send them. A request with no known key gets 401 `session`.
+- The base URL for Claude Code (`ANTHROPIC_BASE_URL`) is `http://127.0.0.1:18120/anthropic`. For Codex and other OpenAI clients it is `http://127.0.0.1:18120/openai/v1`. Use your own `listen` address.
+- To the proxy: in `Proxy-Authorization`, as the Basic password (or the user name, if the password is empty), or as a Bearer token.
+- Most tools take the proxy key from the proxy URL: `HTTPS_PROXY=http://agent:<key>@127.0.0.1:18121`.
+
+A session key is not a credential for any vendor.
+Still, any process that holds one can send model requests through the gateway, and the gateway adds the real key to them.
+So keep the config file readable by the gateway's user alone, and give each agent only its own key.
+
+### Canaries
+
+- The session key is always the session's first canary.
+- The gateway refuses a request with 403 `canary` if its body or a forwarded header carries one of the session's canaries. It scans a request only after the beta and schema checks pass.
+- A reply that carries one is refused with 502 `canary_reply`, or its stream is cut.
+- The audit record names the canary by its slot (`key` or `canaries[0]`), never by its value.
+- The gateway does not plant canaries. Put each one where the agent might look for credentials, such as a fake `GITHUB_TOKEN` variable or a password in `~/.netrc`.
+- To make a fake GitHub token, run `echo "ghp_$(openssl rand -hex 18)"`. It prints 40 characters.
+
+The scanner finds a canary raw, split, in base64, in hex, or behind JSON escapes. It misses other encodings, such as encryption or compression.
+[Security Model](Security-Model.md) lists its limits.
+
+Open bug: a request that fails the beta or schema check is never scanned. It still gets that check's refusal. But a canary used as a JSON key, for example, gets 400 `field`, not 403 `canary`, and its audit record does not say `canary`. Fix planned: [#30](https://github.com/dbabi/agent-gateway/issues/30).
+
+## `policy`
+
+One policy applies to every session.
+With no `policy` field, everything it can open stays closed: no server tools, no URL images or documents, no MCP servers, the built-in model list and the built-in betas.
+
+| Field | Type | Default | What it opens |
+|---|---|---|---|
+| `server_tools` | list of strings | `[]` | Server tools (tools the vendor runs), by family |
+| `url_images` | boolean | `false` | Image blocks that name a URL |
+| `url_documents` | boolean | `false` | Document (PDF) blocks that name a URL |
+| `mcp_servers` | boolean | `false` | Remote MCP servers in Anthropic requests |
+| `models` | object | the built-in list | Replaces the model allowlist |
+| `extra_betas` | list of strings | `[]` | More `anthropic-beta` values to forward |
+
+`server_tools`, `url_images`, `url_documents` and `mcp_servers` each let the vendor reach the network for the agent.
+Those requests leave from the vendor, so the proxy's allowlist does not cover them.
+Open only what an agent needs.
+
+### `server_tools`
+
+The families are `web_search`, `web_fetch`, `code_execution`, `tool_search`, `advisor`, `mcp`, `file_search`, `code_interpreter`, `image_generation` and `computer_use`.
+Any other value is refused: `config: policy.server_tools: "web_crawl": want one of web_search, web_fetch, code_execution, tool_search, advisor, mcp, file_search, code_interpreter, image_generation, computer_use`.
+
+- A tool type belongs to a family by its name, or by the family name and `_` as a prefix: `web_search_20250305` is `web_search`.
+- A family you open is open for both vendors.
+- A server tool of a family that is not open is refused with 403 `server_tool`, at `/tools/<n>/type`.
+- Opening `web_fetch` or `code_execution` also forwards that family's betas. The table under [`extra_betas`](#extra_betas) lists them.
+- The audit record of each forwarded request lists the families it used, in `server_tools`.
+- Codex's own search tool, `{"type": "tool_search", "execution": "client"}`, runs inside Codex. It passes without this field. Only a vendor-run `tool_search` needs it.
+- `mcp` is the family that `mcp_servers` opens. See [`mcp_servers`](#mcp_servers).
+
+Open bugs:
+
+- The gateway does not check an open tool's own settings. With `code_interpreter` open, a container id or `file_ids` passes. With `file_search` open, `vector_store_ids` passes. Fix planned: [#46](https://github.com/dbabi/agent-gateway/issues/46).
+- Some families work for one turn only: the next turn's replay of their output is refused. With `tool_search` open, Codex's client-run search calls are refused too. Fix planned: [#44](https://github.com/dbabi/agent-gateway/issues/44).
+
+### `url_images` and `url_documents`
+
+| Field | Anthropic Messages | OpenAI Responses | OpenAI Chat Completions |
+|---|---|---|---|
+| `url_images` | An `image` block with a `url` source | `input_image` with `image_url` | An `image_url` part with a `url` |
+| `url_documents` | A `document` block with a `url` source | `input_file` with `file_url` | None |
+
+- The vendor fetches the URL.
+- A `data:` URL in an image passes even when `url_images` is `false`. Its bytes are inline, so the vendor fetches nothing.
+- When the field is `false`, a URL there is refused with 403 `url_field`. The refusal names the field's JSON pointer, such as `/messages/0/content/0/source/url`.
+
+### `mcp_servers`
+
+With `true`, an Anthropic Messages request may hold `mcp_servers` and use the `mcp` tool family.
+Each `mcp_servers` entry may hold `type` (only `"url"`), `url`, `name`, `authorization_token` and `tool_configuration`.
+The vendor connects to those servers.
+`true` also forwards the MCP betas.
+
+With `false`, the default, a request that holds `mcp_servers` is refused with 403 `field`, at `/mcp_servers`.
+
+Open bug: the `mcp` family is not limited to Anthropic. `mcp_servers: true`, or `mcp` in `server_tools`, also opens OpenAI's hosted `mcp` tool, and its settings are not checked. `mcp` in `server_tools` opens it even while `mcp_servers` is `false`. Fix planned: [#35](https://github.com/dbabi/agent-gateway/issues/35).
+
+### `models`
+
+`models` maps each vendor to its models, and each model to its maximum output tokens:
+
+```json
+"models": {
+  "anthropic": {"claude-opus-5-5": 128000, "claude-sonnet-5-5": 128000},
+  "openai": {"gpt-5.5": 128000}
+}
+```
+
+Without `models`, the built-in list applies. It is `DefaultModels` in [internal/schema/policy.go](../../internal/schema/policy.go):
+
+- Anthropic, 128000 tokens each, except `claude-haiku-4-5` at 64000: `claude-fable-5-2`, `claude-mythos-5-2`, `claude-fable-5-1`, `claude-mythos-5-1`, `claude-fable-5`, `claude-opus-5-5`, `claude-opus-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-opus-4-6`, `claude-sonnet-5-5`, `claude-sonnet-5`, `claude-sonnet-4-6`, `claude-haiku-5-5`, `claude-haiku-4-5`.
+- OpenAI, 128000 tokens each: `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-luna`, `gpt-6-sol`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5`, `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.4-nano`, `gpt-5.3-codex`, `gpt-5.2`, `gpt-5.1`, `gpt-5`, `gpt-5-mini`, `gpt-5-nano`.
+
+How the list is used:
+
+- `models` replaces the whole built-in list, for both vendors. A vendor you leave out has no models, so each of its POST requests is refused. `GET /openai/v1/models` carries no model, so `models` does not refuse it.
+- A model that is not in the list is refused with 403 `model`.
+- A `max_tokens`, `max_output_tokens` or `max_completion_tokens` above the model's maximum is refused with 403 `max_tokens`. The message is `agent-gateway max_tokens: max_tokens: at most <n>`.
+- The gateway adds no limit to a request that sets none of them.
+
+| Rule | Error |
+|---|---|
+| The vendor names are `anthropic` and `openai` | `config: policy.models: "gemini": only anthropic and openai` |
+| Each maximum is at least 1 | `config: policy.models.anthropic.claude-opus-5-5: max output tokens must be at least 1` |
+
+Open bug: `check` accepts `"models": {}`, which refuses every model. Fix planned: [#66](https://github.com/dbabi/agent-gateway/issues/66).
+
+### `extra_betas`
+
+On a request to `/anthropic`, the gateway forwards only the `anthropic-beta` values it knows.
+It knows a built-in list, `Betas` in [internal/schema/schema.go](../../internal/schema/schema.go), and the betas of the families the policy opens:
+
+| Open | Betas it adds |
+|---|---|
+| `web_fetch` in `server_tools` | `web-fetch-2025-09-10` |
+| `code_execution` in `server_tools` | `code-execution-2025-05-22`, `code-execution-2025-08-25` |
+| `mcp_servers: true`, or `mcp` in `server_tools` | `mcp-client-2025-04-04`, `mcp-client-2025-11-20` |
+
+- Any other value is refused with 400 and the vendor's own wording: `capability_rejected: beta_header:<value>`. Claude Code then retries without that beta.
+- `extra_betas` adds values to the list. `check` accepts any value.
+- A beta opens no request field. A field outside the closed schemas is still refused.
+- `extra_betas` applies to Anthropic only. On a request to `/openai`, the only `OpenAI-Beta` value the gateway forwards is `responses=experimental`.
+
+Open bug: the gateway checks only the beta header of the vendor a request goes to, but it forwards both headers. So a request to `/openai` passes any `anthropic-beta` value to OpenAI, and a request to `/anthropic` passes any `OpenAI-Beta` value to Anthropic. Fix planned: [#59](https://github.com/dbabi/agent-gateway/issues/59).
+
+## `caps`
+
+Each cap is an integer.
+A missing cap, or 0, takes its default.
+A negative cap is refused: `config: caps: no cap may be negative`.
+
+| Cap | Default | What it bounds | Past the cap |
+|---|---|---|---|
+| `max_body_bytes` | 33554432 (32 MiB) | A request body as sent, and again after gunzip | 413 `body_bytes`, or 413 `decoded_bytes` |
+| `max_reply_bytes` | 67108864 (64 MiB) | A reply, buffered or streamed | 502 `reply_bytes`, or the stream is cut |
+| `max_bodies` | 6 | Request bodies read and checked at once, across all sessions | The request waits for a free slot |
+| `body_timeout_s` | 60 | Seconds for a request body to arrive in full, once the gateway starts to read it | 408 `read_timeout` |
+| `max_conns` | 64 | On the model API: connections at once, on each listener. On the proxy: connections at once, across all proxy listeners. | On the model API, a new connection waits. On the proxy, it gets 503 `too_many_conns`. |
+| `session_requests` | 8 | Model requests in flight, per session | 429 `session_requests` |
+| `session_conns` | 32 | Proxy tunnels open, per session | 429 `session_conns` |
+| `proxy_idle_s` | 300 (5 minutes) | Seconds either direction of a tunnel may go without a byte | The tunnel closes |
+
+The first four defaults are `DefaultCaps` in [internal/gateway/gateway.go](../../internal/gateway/gateway.go). The other four are set in [internal/config/config.go](../../internal/config/config.go).
+On the model API, a 429 refusal carries `x-should-retry: true`, and every other refusal carries `false`.
+
+Open bugs:
+
+- `check` accepts values so large that they overflow. At `max_reply_bytes` 9223372036854775807, every buffered reply reaches the agent with its status and an empty body, and the cap never cuts a stream. A `body_timeout_s` above 9223372036 wraps around to some other timeout, or to none. Keep caps near their defaults. Fix planned: [#51](https://github.com/dbabi/agent-gateway/issues/51).
+- `max_bodies`: one session with slow request bodies can hold every slot and stall the other sessions ([#29](https://github.com/dbabi/agent-gateway/issues/29)). The canary scans run after the slot is freed, so the cap does not bound them ([#58](https://github.com/dbabi/agent-gateway/issues/58)).
+- `max_conns` on the model API: a client that sends its headers and then holds back the body keeps its slot. It needs no session key to do this. Fix planned: [#37](https://github.com/dbabi/agent-gateway/issues/37).
+- `max_conns` on the proxy: a connection takes a slot before its session key is checked. So connections with no key can hold every slot, 30 seconds at a time. Two sessions at the default `session_conns` also fill the default 64. Fix planned: [#49](https://github.com/dbabi/agent-gateway/issues/49).
+- `proxy_idle_s` times each direction alone. A download where the client sends nothing for longer than `proxy_idle_s` is cut while bytes still flow down. A long upload is cut the same way. Fix planned: [#47](https://github.com/dbabi/agent-gateway/issues/47).
+
+### Limits you cannot set
+
+| Limit | Value |
+|---|---|
+| JSON nesting in a request body | 64 levels |
+| JSON values in a request body | 262144 |
+| `Content-Encoding` of a request body | `identity` or `gzip` |
+| Request headers on the model API | 64 KiB, sent within 30 seconds |
+| A CONNECT request to the proxy | 16 KiB, sent within 30 seconds |
+
+## `proxy`
+
+The proxy is a CONNECT proxy for package registries.
+These settings apply only when `proxy_listen` has an entry.
+
+| Field | Type | Default | What it is |
+|---|---|---|---|
+| `allow` | list of strings | `[]` | The `host:port` targets a CONNECT may reach, and no others |
+| `require_session` | boolean | `true` | Whether a CONNECT must carry a session key |
+
+### `allow`
+
+Each entry is a host name and a port, such as `registry.npmjs.org:443`.
+
+- The host is a name, never an IP address. It needs at least two labels, made of ASCII letters, digits and hyphens.
+- Write a non-ASCII name in its `xn--` form.
+- Upper case is folded to lower case.
+- The port is 1 to 65535, with no leading zero.
+- A CONNECT must match an entry exactly, host and port. `registry.npmjs.org:443` does not allow `npmjs.org:443` or `registry.npmjs.org:80`.
+- With an empty list, every CONNECT is refused.
+
+| Entry | Error |
+|---|---|
+| `1.2.3.4:443` | `config: proxy.allow: "1.2.3.4:443": host is an IP address` |
+| `npmjs:443` | `config: proxy.allow: "npmjs:443": host needs at least two labels` |
+| `*.npmjs.org:443` | `config: proxy.allow: "*.npmjs.org:443": host is not an ASCII LDH name (IDNA A-labels only)` |
+| `registry.npmjs.org.:443`, with a final dot | `config: proxy.allow: "registry.npmjs.org.:443": host is not an ASCII LDH name` |
+| `registry.npmjs.org` | `config: proxy.allow: "registry.npmjs.org": want host:port` |
+| `registry.npmjs.org:0443` | `config: proxy.allow: "registry.npmjs.org:0443": port must be 1-65535` |
+| `api.anthropic.com` or `api.openai.com`, on any port | `config: proxy.allow: api.anthropic.com:443: the vendors' APIs go through the gateway, never the proxy` |
+
+At each CONNECT:
+
+- The proxy resolves the name itself. If any answer is not a public address, it refuses the whole name.
+- It connects only to the addresses it checked. A name that changes its answer after the check is never reached at the new address.
+- It relays the tunnel's bytes as they are. It never terminates TLS.
+- It takes only CONNECT. A plain HTTP proxy request is refused with 405 `plain_http`, so point tools at it with `HTTPS_PROXY`.
+
+Each refusal carries an `Agent-Gateway-Denial: code=<code>` header:
+
+| Status and code | Cause |
+|---|---|
+| 407 `proxy_auth` | No known session key, while `require_session` is `true` |
+| 403 `not_allowlisted` | The target is not in `allow` |
+| 403 `llm_vendor` | The target is a vendor API host |
+| 403 `non_public` | An answer for the name is not a public address |
+| 429 `session_conns`, 503 `too_many_conns` | A cap. See [caps](#caps). |
+
+Open bugs:
+
+- The proxy does not check the TLS server name (SNI) inside the tunnel. So a tunnel to a host on a shared CDN can carry TLS to another name on that CDN. The npm and PyPI hosts in the examples are on shared CDNs. Fix planned: [#36](https://github.com/dbabi/agent-gateway/issues/36).
+- The proxy looks up the name as written, so the system's DNS search domains can answer for it. Fix planned: [#64](https://github.com/dbabi/agent-gateway/issues/64).
+
+### `require_session`
+
+- `true`, the default: a CONNECT must carry a session key in `Proxy-Authorization`. [How an agent sends its key](#how-an-agent-sends-its-key) shows how. Without a known key, it gets 407 `proxy_auth`.
+- `false`: a CONNECT with no key is served. Any local process that can reach a proxy listener can then use the proxy.
+- With `false`, a CONNECT with no key has an empty session in its audit record. `session_conns` does not apply to it.
+- When `proxy_listen` has an entry, `false` logs `WARNING proxy.require_session is false: any local process may use the proxy`.
+
+## `unsafe_test_hosts`
+
+For tests only. Never use it in production.
+
+It maps a host name to loopback addresses:
+
+```json
+"unsafe_test_hosts": {"upstream.test": ["127.0.0.1"]}
+```
+
+- The gateway answers that name with those addresses. It does no DNS lookup and no public-address check for it.
+- This applies to the upstreams and to the proxy.
+- A `base_url` with that host may use plain `http`.
+- The name is not added to `proxy.allow`. A proxy target still needs its own entry, such as `registry.test:18129`.
+- Each name logs a warning at every `check` and every start: `WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production`.
+
+| Rule | Error |
+|---|---|
+| The name follows the host rules of `proxy.allow`, so `localhost` is refused | `config: unsafe_test_hosts: "localhost" is no host name` |
+| Each address is a loopback IP address | `config: unsafe_test_hosts: upstream.test: "10.0.0.1" is not a loopback address` |
+
+[scripts/e2e-cli.sh](../../scripts/e2e-cli.sh) and [scripts/docker-quickstart.sh](../../scripts/docker-quickstart.sh) use it to send model requests to the stand-in upstream, [cmd/fake-upstream](../../cmd/fake-upstream/main.go).
+The end-to-end script's config does it like this:
+
+```json
+"upstreams": {
+  "anthropic": {"base_url": "http://upstream.test:18129", "key_env": "E2E_ANTHROPIC_KEY"},
+  "openai": {"base_url": "http://upstream.test:18129", "key_env": "E2E_OPENAI_KEY"}
+},
+"unsafe_test_hosts": {"upstream.test": ["127.0.0.1"]}
+```
+
+[Testing](Testing.md) shows how to run both scripts.
+
+## See also
+
+- [Getting Started](Getting-Started.md): run the gateway, point Claude Code and Codex at it, and add the proxy.
+- [Security Model](Security-Model.md): what each check stops, and the known limits.
+- [How It Works](How-It-Works.md): the request path behind each refusal.
+- [DECISIONS.md](../../DECISIONS.md): why the config is JSON, why listeners are loopback only, and why `unsafe_test_hosts` exists (items 10 to 12).
+- [internal/config/config.go](../../internal/config/config.go): the checks themselves.
