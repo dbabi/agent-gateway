@@ -1,0 +1,3 @@
+$ agent-gateway check -config gw.json   # policy {"server_tools":["mcp"]}
+agent-gateway: config: policy.server_tools: "mcp": want one of web_search, web_fetch, code_execution, tool_search, advisor, file_search, code_interpreter, image_generation, computer_use
+exit 1

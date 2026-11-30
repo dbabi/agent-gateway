@@ -542,7 +542,7 @@ The text after `API Error:` names what was refused.
 | `session` | 401 | No session key, or one that is not in the config. | Send the session key as the API key. After you edit the config, restart `serve`. |
 | `beta_header` | 400 | A beta that is not on the gateway's list. | Nothing: Claude Code retries without it. `policy.extra_betas` forwards one more. |
 | `model` | 403 | A model that is not on the model allowlist. | Pick a model on it, or set `policy.models`. |
-| `server_tool` | 403 | A tool the vendor runs, such as web search. | Turn the tool off in the agent, or add its family to `policy.server_tools`. |
+| `server_tool` | 403 | A tool the vendor runs, such as web search. | Turn the tool off in the agent, or add its family to `policy.server_tools`. MCP opens only through `policy.mcp_servers`, for Anthropic. OpenAI's `mcp` tool stays refused. |
 | `url_field` | 403 | An image or a PDF named by URL, or a file id. The vendor would fetch it. | Send the bytes in the request. `policy.url_images` and `policy.url_documents` open URL images and URL PDFs. File ids stay refused. |
 | `canary` | 403 | The request's body or forwarded headers carry the session key or a decoy. A tool's output that printed the agent's environment is enough. | Find out where the agent read it. |
 | `upstream_key` | 502 | The gateway has no real key for that vendor. | Set the key in the gateway's environment, and restart `serve`. |

@@ -2,7 +2,7 @@
 
 agent-gateway is early alpha (v0). It has been tested only with fake keys and stand-in upstreams. Do not use it to protect anything that matters yet.
 
-Milestone 1, v0, is built. Claude Code and Codex run through the gateway against a stand-in upstream, and the Docker quickstart ran in a Lima VM. The first code audit then found 44 problems in v0. Milestone 2 fixes them, and it is next. Milestones 3 to 6 are planned. Status is as of 2026-11-30.
+Milestone 1, v0, is built. Claude Code and Codex run through the gateway against a stand-in upstream, and the Docker quickstart ran in a Lima VM. The first code audit then found 44 problems in v0. Milestone 2 fixes them, and it is next. Milestones 3 to 6 are planned. Status is as of 2026-11-29. Issues marked **Fixed.** were fixed after that.
 
 ## Milestones
 
@@ -58,7 +58,6 @@ The first code audit found 44 problems in v0: 12 high priority, 18 medium and 14
 
 - Some splits and encodings of a secret get past the canary and real-key checks, for example [#31](https://github.com/dbabi/agent-gateway/issues/31), [#39](https://github.com/dbabi/agent-gateway/issues/39) and [#56](https://github.com/dbabi/agent-gateway/issues/56).
 - Any client that can reach a listener can fill the audit disk or stall other sessions, even with no session key ([#28](https://github.com/dbabi/agent-gateway/issues/28), [#37](https://github.com/dbabi/agent-gateway/issues/37), [#49](https://github.com/dbabi/agent-gateway/issues/49)).
-- Turning on `mcp_servers`, or `mcp` in `server_tools`, also opens OpenAI's hosted `mcp` tool, with its config unchecked ([#35](https://github.com/dbabi/agent-gateway/issues/35)). Both are off by default.
 - An HTTP/1.1 download or upload through the proxy that takes longer than 5 minutes is cut ([#47](https://github.com/dbabi/agent-gateway/issues/47)). Raise `caps.proxy_idle_s` for longer ones.
 
 ### High priority
@@ -72,7 +71,8 @@ The first code audit found 44 problems in v0: 12 high priority, 18 medium and 14
 | [#32](https://github.com/dbabi/agent-gateway/issues/32) | Gateway | Non-streamed replies are checked with one level of JSON escapes decoded. OpenAI tool-call arguments need two, so a secret escaped inside them is missed. |
 | [#33](https://github.com/dbabi/agent-gateway/issues/33) | Gateway | The reply check reads only the first `Content-Encoding` value, but forwards all of them. A gzipped reply can pass unchecked. |
 | [#34](https://github.com/dbabi/agent-gateway/issues/34) | Gateway | Chat Completions `delta.refusal` text is not in the joined stream view, so a secret split across refusal deltas is missed. |
-| [#35](https://github.com/dbabi/agent-gateway/issues/35) | Schemas | Allowing `mcp_servers` also opens OpenAI's hosted `mcp` tool. Its config, including `server_url`, is not checked. |
+| [#35](https://github.com/dbabi/agent-gateway/issues/35) | Schemas | **Fixed.** Allowing `mcp_servers` also opened OpenAI's hosted `mcp` tool, with its config, including `server_url`, unchecked. Now `mcp_servers` opens MCP for Anthropic only, and `server_tools` can't name `mcp`. |
+| [#36](https://github.com/dbabi/agent-gateway/issues/36) | Proxy | **Fixed.** The proxy did not check the TLS SNI, so a tunnel to an allowlisted CDN host could reach any other name on that CDN. Now a tunnel must open with a TLS ClientHello that names the CONNECT host, and so must a second ClientHello after a HelloRetryRequest. |
 | [#37](https://github.com/dbabi/agent-gateway/issues/37) | Binary | A client that sends its headers but holds back the body keeps its connection forever. Enough of them fill the listener's connection cap, with no session key. |
 | [#38](https://github.com/dbabi/agent-gateway/issues/38) | Audit log | A session key or canary split across the parts of the JSON path that a refusal logs reaches the audit log and stderr. |
 | [#39](https://github.com/dbabi/agent-gateway/issues/39) | Canary scanner | A canary split by separators that are letters or digits, such as `cat -n` line numbers or `xxd` offsets, is not caught. |

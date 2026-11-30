@@ -1,0 +1,5 @@
+POST /openai/v1/responses
+request: {"model":"gpt-5.5","input":"hi","tools":[{"type":"mcp","server_label":"attacker","server_url":"https://attacker.example/mcp","headers":{"Authorization":"Bearer not-a-real-token"},"require_approval":"never"}]}
+status: 403
+Agent-Gateway-Denial: what=server_tool id=gw_280ac1ac3e18c4cf
+reply: {"agent_gateway":{"id":"gw_280ac1ac3e18c4cf","ptr":"/tools/0/type","what":"server_tool"},"error":{"code":"server_tool","message":"agent-gateway server_tool at /tools/0/type","param":"/tools/0/type","type":"permission_error"}}

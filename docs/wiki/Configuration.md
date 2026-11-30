@@ -265,8 +265,8 @@ Open only what an agent needs.
 
 ### `server_tools`
 
-The families are `web_search`, `web_fetch`, `code_execution`, `tool_search`, `advisor`, `mcp`, `file_search`, `code_interpreter`, `image_generation` and `computer_use`.
-Any other value is refused: `config: policy.server_tools: "web_crawl": want one of web_search, web_fetch, code_execution, tool_search, advisor, mcp, file_search, code_interpreter, image_generation, computer_use`.
+The families are `web_search`, `web_fetch`, `code_execution`, `tool_search`, `advisor`, `file_search`, `code_interpreter`, `image_generation` and `computer_use`.
+Any other value is refused: `config: policy.server_tools: "web_crawl": want one of web_search, web_fetch, code_execution, tool_search, advisor, file_search, code_interpreter, image_generation, computer_use`.
 
 - A tool type belongs to a family by its name, or by the family name and `_` as a prefix: `web_search_20250305` is `web_search`.
 - A family you open is open for both vendors.
@@ -274,7 +274,7 @@ Any other value is refused: `config: policy.server_tools: "web_crawl": want one 
 - Opening `web_fetch` or `code_execution` also forwards that family's betas. The table under [`extra_betas`](#extra_betas) lists them.
 - The audit record of each forwarded request lists the families it used, in `server_tools`.
 - Codex's own search tool, `{"type": "tool_search", "execution": "client"}`, runs inside Codex. It passes without this field. Only a vendor-run `tool_search` needs it.
-- `mcp` is the family that `mcp_servers` opens. See [`mcp_servers`](#mcp_servers).
+- `mcp` is not a family here, and is refused like any other unknown value. Only [`mcp_servers`](#mcp_servers) opens MCP, and only for Anthropic.
 
 Open bugs:
 
@@ -301,7 +301,7 @@ The vendor connects to those servers.
 
 With `false`, the default, a request that holds `mcp_servers` is refused with 403 `field`, at `/mcp_servers`.
 
-Open bug: the `mcp` family is not limited to Anthropic. `mcp_servers: true`, or `mcp` in `server_tools`, also opens OpenAI's hosted `mcp` tool, and its settings are not checked. `mcp` in `server_tools` opens it even while `mcp_servers` is `false`. Fix planned: [#35](https://github.com/dbabi/agent-gateway/issues/35).
+`mcp_servers` opens nothing for OpenAI. OpenAI's hosted `mcp` tool (`{"type": "mcp", "server_url": ...}` in a Responses or Chat Completions `tools` list) is refused with 403 `server_tool`, at `/tools/<n>/type`, whatever the policy.
 
 ### `models`
 
@@ -342,7 +342,7 @@ It knows a built-in list, `Betas` in [internal/schema/schema.go](../../internal/
 |---|---|
 | `web_fetch` in `server_tools` | `web-fetch-2025-09-10` |
 | `code_execution` in `server_tools` | `code-execution-2025-05-22`, `code-execution-2025-08-25` |
-| `mcp_servers: true`, or `mcp` in `server_tools` | `mcp-client-2025-04-04`, `mcp-client-2025-11-20` |
+| `mcp_servers: true` | `mcp-client-2025-04-04`, `mcp-client-2025-11-20` |
 
 - Any other value is refused with 400 and the vendor's own wording: `capability_rejected: beta_header:<value>`. Claude Code then retries without that beta.
 - `extra_betas` adds values to the list. `check` accepts any value.
