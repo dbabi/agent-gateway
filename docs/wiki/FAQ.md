@@ -13,7 +13,7 @@ No. Do not use it to protect anything that matters yet ([SECURITY.md](../../SECU
 At the time of writing (2026-11-30):
 
 - It has never run against the real Anthropic or OpenAI APIs. That run needs the owner's real keys ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
-- Some bugs from the first code audit are still open, all of them low priority ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)). Some let a request past a check: a request to one vendor carries the other vendor's beta header to it unchecked ([#59](https://github.com/dbabi/agent-gateway/issues/59)). Others leave no trace: a body read error that is not a cap gets `200 OK`, with no body and no audit record ([#60](https://github.com/dbabi/agent-gateway/issues/60)).
+- Some bugs from the first code audit are still open, all of them low priority ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)). Some leave no trace: a body read error that is not a cap gets `200 OK`, with no body and no audit record ([#60](https://github.com/dbabi/agent-gateway/issues/60)).
 - There is no release. You build it from source. Signed binaries and a container image are planned ([#22](https://github.com/dbabi/agent-gateway/issues/22)).
 - Sessions and the policy live in the config file, and one policy covers every session. Any change needs a restart, which cuts live streams and tunnels. Short-lived session keys ([#15](https://github.com/dbabi/agent-gateway/issues/15)), a policy per session ([#16](https://github.com/dbabi/agent-gateway/issues/16)) and reload on SIGHUP ([#17](https://github.com/dbabi/agent-gateway/issues/17)) are planned.
 - There are no metrics ([#18](https://github.com/dbabi/agent-gateway/issues/18)) and no threat model ([#23](https://github.com/dbabi/agent-gateway/issues/23)) yet.
@@ -148,7 +148,7 @@ Measured with Claude Code 2.1.332: it sent 4 betas that are not on the list, got
 
 To forward one more beta, add it to `policy.extra_betas`. If the policy allows `web_fetch`, `code_execution` or MCP, the gateway also forwards their betas. Other server tools bring none, so any beta they need goes in `extra_betas` too. A forwarded beta opens no body field, because the closed schema still checks the body. [Configuration](Configuration.md) has the policy fields.
 
-Open bug: the gateway checks only the beta header of the vendor that a request goes to, but it forwards both vendors' beta headers. So a request to `/openai/` forwards any `anthropic-beta` value, and a request to `/anthropic/` forwards any `openai-beta` value ([#59](https://github.com/dbabi/agent-gateway/issues/59)).
+The other vendor's beta header never goes: a request to `/openai/` drops `anthropic-beta`, and a request to `/anthropic/` drops `openai-beta`.
 
 ### Why is `localhost` refused as a listener?
 

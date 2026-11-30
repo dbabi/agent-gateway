@@ -344,7 +344,7 @@ It knows a built-in list, `Betas` in [internal/schema/schema.go](../../internal/
 - A beta opens no request field. A field outside the closed schemas is still refused.
 - `extra_betas` applies to Anthropic only. On a request to `/openai`, the only `OpenAI-Beta` value the gateway forwards is `responses=experimental`.
 
-Open bug: the gateway checks only the beta header of the vendor a request goes to, but it forwards both headers. So a request to `/openai` passes any `anthropic-beta` value to OpenAI, and a request to `/anthropic` passes any `OpenAI-Beta` value to Anthropic. Fix planned: [#59](https://github.com/dbabi/agent-gateway/issues/59).
+The other vendor's beta header is dropped: a request to `/openai` sends OpenAI no `anthropic-beta`, and a request to `/anthropic` sends Anthropic no `OpenAI-Beta`.
 
 ## `caps`
 

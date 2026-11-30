@@ -180,7 +180,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		body, err := s.readBody(w, r, q.start)
 		if err == nil {
 			c, rj = schema.Validate(ep, body, s.Policy)
-			slot = s.requestCanary(r, q.session, c.Body) // the costliest check, so within the slot too
+			slot = s.requestCanary(r, q.session, ep.Vendor, c.Body) // the costliest check, so within the slot too
 		}
 		return err
 	}()
@@ -201,11 +201,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.deny(w, q, http.StatusForbidden, "canary", "", "", slot)
 		return
 	}
-	hdr := "anthropic-beta"
-	if ep.Vendor == "openai" {
-		hdr = "openai-beta"
-	}
-	if b := schema.CheckBetas(ep.Vendor, r.Header.Values(hdr), s.Policy); b != nil {
+	if b := schema.CheckBetas(ep.Vendor, r.Header.Values(betaHeader(ep.Vendor)), s.Policy); b != nil {
 		s.reject(w, q, b)
 		return
 	}
@@ -266,12 +262,12 @@ func clientKey(h http.Header) string {
 	return k
 }
 
-// requestCanary is the slot of the first of the session's canaries found in what would leave for the vendor: the
+// requestCanary is the slot of the first of the session's canaries found in what would leave for vendor: the
 // forwarded headers and the checked body. Never the client's auth headers, which always hold the session key and
 // never leave.
-func (s *Server) requestCanary(r *http.Request, ss *session.Session, body []byte) string {
+func (s *Server) requestCanary(r *http.Request, ss *session.Session, vendor string, body []byte) string {
 	sc := ss.Scanner()
-	for _, k := range forwardHeaders {
+	for _, k := range forwarded(vendor) {
 		for _, v := range r.Header.Values(k) {
 			sc.Write([]byte(v + "\n"))
 		}
@@ -501,14 +497,28 @@ func nilIfEmpty(s string) any {
 	return s
 }
 
-// forwardHeaders are the client headers the gateway passes on, besides the key it injects: the API version, the
-// checked betas, and the content negotiation. Client auth never goes: the placeholder key, an Authorization header,
-// a cookie.
+// forwardHeaders are the client headers the gateway passes on to either vendor, besides the key it injects: the API
+// version and the content negotiation. Each vendor also gets its own betas, and no other's (forwarded). Client auth
+// never goes: the placeholder key, an Authorization header, a cookie. Nor does the client's Content-Type: a POST goes
+// as application/json, the one type its body was checked as.
 var (
-	forwardHeaders = []string{"Content-Type", "Accept", "Anthropic-Version", "Anthropic-Beta", "Openai-Beta", "User-Agent",
+	forwardHeaders = []string{"Accept", "Anthropic-Version", "User-Agent",
 		"X-Openai-Internal-Codex-Responses-Lite"} // Codex's request format; only "true" passes
 	reVersion = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 )
+
+// betaHeader is the header that carries vendor's betas: the one CheckBetas checks for it.
+func betaHeader(vendor string) string {
+	if vendor == "openai" {
+		return "Openai-Beta"
+	}
+	return "Anthropic-Beta"
+}
+
+// forwarded is the client headers that go to vendor: forwardHeaders, and its own betas, the only ones checked.
+func forwarded(vendor string) []string {
+	return append([]string{betaHeader(vendor)}, forwardHeaders...)
+}
 
 // send is the upstream request: the checked body, the forwarded headers and the injected key.
 func (s *Server) send(r *http.Request, ep schema.Endpoint, c schema.Checked, up Upstream) (*http.Response, error) {
@@ -523,7 +533,7 @@ func (s *Server) send(r *http.Request, ep schema.Endpoint, c schema.Checked, up 
 	if err != nil {
 		return nil, err
 	}
-	for _, k := range forwardHeaders {
+	for _, k := range forwarded(ep.Vendor) {
 		for _, v := range r.Header.Values(k) {
 			if k == "Anthropic-Version" && !reVersion.MatchString(v) || k == "X-Openai-Internal-Codex-Responses-Lite" && v != "true" {
 				continue
@@ -537,7 +547,9 @@ func (s *Server) send(r *http.Request, ep schema.Endpoint, c schema.Checked, up 
 		out.Header.Set("Authorization", "Bearer "+up.Key)
 	}
 	out.Header.Set("Accept-Encoding", "identity") // the reply is scanned as sent: no compressed bytes
-	if ep.Method != http.MethodPost {
+	if ep.Method == http.MethodPost {
+		out.Header.Set("Content-Type", "application/json")
+	} else {
 		out.ContentLength = 0
 	}
 	return s.Transport.RoundTrip(out)

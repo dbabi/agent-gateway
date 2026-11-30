@@ -279,3 +279,11 @@ Each decision, and why. Newest last.
     4 requests of one session scanned at once (results/gateway/body-cap-scan/). The scan now runs while the request
     holds its slot, given back by the same defer, so `max_bodies` bounds the bodies read and checked at once, as
     README.md says. A slot is held longer, so a request may wait longer for one, up to the same 5 s.
+42. **Each vendor gets only its own beta header, and every POST goes as `application/json`** (#59). `send` passed both
+    `anthropic-beta` and `openai-beta` to either vendor, while `CheckBetas` checks only the header of the vendor the
+    request goes to. So `/openai` took any `anthropic-beta` value to OpenAI, and `/anthropic` any `openai-beta` value to
+    Anthropic, both unchecked. A vendor ignores the other's header today, but `base_url` may name any upstream, and one
+    that fronts both vendors would honor it. Now each request forwards only its own vendor's beta header, the one
+    checked; the other is dropped, not refused, since it means nothing to the vendor the request goes to. The client's
+    `Content-Type` stayed as sent too, though the body is checked only as UTF-8 JSON: a POST now goes with
+    `Content-Type: application/json`, and a GET with none (results/gateway/cross-vendor-beta/).

@@ -385,6 +385,47 @@ func TestForward(t *testing.T) {
 	}
 }
 
+// Each vendor gets only its own beta header, the only one the gateway checks, and a POST goes up as application/json,
+// the only type the gateway reads a body as (#59). The other vendor's beta header, with a value its own vendor's
+// check refuses, and the client's Content-Type stay behind. A GET goes up with no Content-Type.
+func TestCrossVendorBetaDropped(t *testing.T) {
+	e := newEnv(t, nil)
+	for _, c := range []struct{ method, path, body, own, ownBeta, other, otherBeta string }{
+		{"POST", "/anthropic/v1/messages", msg("hi"), "Anthropic-Beta", "claude-code-20250219", "Openai-Beta", "assistants=v2"},
+		{"POST", "/openai/v1/responses", openai("/openai/v1/responses", "hi"), "Openai-Beta", "responses=experimental", "Anthropic-Beta",
+			"files-api-2025-04-14"},
+		{"POST", "/openai/v1/chat/completions", openai("/openai/v1/chat/completions", "hi"), "Openai-Beta", "responses=experimental",
+			"Anthropic-Beta", "files-api-2025-04-14"},
+		{"GET", "/openai/v1/models", "", "Openai-Beta", "responses=experimental", "Anthropic-Beta", "files-api-2025-04-14"},
+	} {
+		r, _ := http.NewRequest(c.method, e.gw.URL+c.path, strings.NewReader(c.body))
+		r.Header.Set("X-Api-Key", e.key)
+		r.Header.Set("Content-Type", "text/plain")
+		r.Header.Set(c.own, c.ownBeta)
+		r.Header.Set(c.other, c.otherBeta)
+		n := e.up.n()
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 || e.up.n() != n+1 {
+			t.Fatalf("%s %s: %d, upstream reached %v", c.method, c.path, resp.StatusCode, e.up.n() != n)
+		}
+		up, _ := e.up.last()
+		wantType := "application/json"
+		if c.method == "GET" {
+			wantType = ""
+		}
+		got := fmt.Sprintf("%s %q, %s %q, Content-Type %q", c.own, up.Header.Values(c.own), c.other, up.Header.Values(c.other),
+			up.Header.Values("Content-Type"))
+		t.Logf("%s %s: the upstream got %s", c.method, c.path, got)
+		if want := fmt.Sprintf("%s [%q], %s [], Content-Type %q", c.own, c.ownBeta, c.other, strings.Fields(wantType)); got != want {
+			t.Errorf("%s %s: the upstream got %s, want %s", c.method, c.path, got, want)
+		}
+	}
+}
+
 func TestStream(t *testing.T) {
 	e := newEnv(t, nil)
 	resp := e.post(t, "/anthropic/v1/messages", strings.Replace(msg("MODE:stream"), `"max_tokens"`, `"stream":true,"max_tokens"`, 1), nil)

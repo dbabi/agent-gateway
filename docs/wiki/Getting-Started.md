@@ -63,7 +63,7 @@ bin/agent-gateway mint > .run/session.key && chmod 600 .run/session.key
 ```
 
 - `mint` prints a new session key: 108 characters that start with `sk-ant-api03-`. It looks like an Anthropic key on purpose, so an agent takes it for one and secret scanners flag it. No vendor accepts it.
-- The session key is also the session's first canary. The gateway refuses a request whose body or forwarded headers carry it. It forwards only a few headers, such as `Content-Type` and `User-Agent`, and drops the rest without a scan ([How It Works](How-It-Works.md#11-key-injection)). Keep the key out of prompts, and out of files the agent sends to the model.
+- The session key is also the session's first canary. The gateway refuses a request whose body or forwarded headers carry it. It forwards only a few headers, such as `Accept` and `User-Agent`, and drops the rest without a scan ([How It Works](How-It-Works.md#11-key-injection)). Keep the key out of prompts, and out of files the agent sends to the model.
 - git ignores `.run/`. This page keeps its files there.
 
 ### Step 3: write a config

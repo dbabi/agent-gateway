@@ -257,10 +257,7 @@ Any other value gets 400 `beta_header`.
 A refused value that matches `^[a-z0-9][a-z0-9=_.-]{0,63}$` gets the vendor's own wording: `capability_rejected: beta_header:<value>`. The audit record also names it in `name`.
 Claude Code then retries without that beta. [Testing](Testing.md) covers the run that measured it.
 Any other refused value, such as one with upper case or a space, gets only the message `agent-gateway beta_header`. Its audit record has no `name`.
-
-| Known limit | Issue |
-|---|---|
-| Both vendors' beta headers go to either vendor, and only the target vendor's header is checked. | [#59](https://github.com/dbabi/agent-gateway/issues/59) |
+Only the header checked goes to the vendor: a request to `/openai` drops `anthropic-beta`, and one to `/anthropic` drops `openai-beta`.
 
 ### 8. Canary scan
 
@@ -315,7 +312,8 @@ If the write fails, the request gets 503 `audit_unavailable`, and the vendor get
 - The URL: the vendor's base URL and its own path. The base URL is `upstreams.<vendor>.base_url`, by default `https://api.anthropic.com` or `https://api.openai.com`.
 - The query, only as `beta=true`.
 - The checked body.
-- These headers of the agent's request, and no others: `Content-Type`, `Accept`, `Anthropic-Version` (only as a date, `YYYY-MM-DD`), `Anthropic-Beta`, `Openai-Beta`, `User-Agent`, and `X-Openai-Internal-Codex-Responses-Lite` (only `true`, Codex's request format).
+- These headers of the agent's request, and no others: `Accept`, `Anthropic-Version` (only as a date, `YYYY-MM-DD`), `User-Agent`, `X-Openai-Internal-Codex-Responses-Lite` (only `true`, Codex's request format), and the vendor's own beta header, the one [step 7](#7-betas) checked: `Anthropic-Beta` to Anthropic, `Openai-Beta` to OpenAI.
+- `Content-Type: application/json` on a POST, whatever the agent sent: the one type the body was checked as.
 - The real key, in `x-api-key` for Anthropic or in `Authorization: Bearer` for OpenAI.
 - `Accept-Encoding: identity`, so the reply comes back uncompressed and the reply checks read it as sent.
 

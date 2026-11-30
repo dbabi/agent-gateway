@@ -1,0 +1,15 @@
+# #59 after the fix: each vendor gets only its own beta header, a POST goes up as application/json whatever the client
+# sent, and a GET with no Content-Type
+# code: branch issue-58-gateway-low, the commit that adds this file
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 58.73 43.31 30.71, written 2026-11-30T23:12Z from the run below
+# fake keys only
+
+# go test -race -count=1 -v -run TestCrossVendorBetaDropped ./internal/gateway/
+=== RUN   TestCrossVendorBetaDropped
+    gateway_test.go:422: POST /anthropic/v1/messages: the upstream got Anthropic-Beta ["claude-code-20250219"], Openai-Beta [], Content-Type ["application/json"]
+    gateway_test.go:422: POST /openai/v1/responses: the upstream got Openai-Beta ["responses=experimental"], Anthropic-Beta [], Content-Type ["application/json"]
+    gateway_test.go:422: POST /openai/v1/chat/completions: the upstream got Openai-Beta ["responses=experimental"], Anthropic-Beta [], Content-Type ["application/json"]
+    gateway_test.go:422: GET /openai/v1/models: the upstream got Openai-Beta ["responses=experimental"], Anthropic-Beta [], Content-Type []
+--- PASS: TestCrossVendorBetaDropped (0.01s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	1.728s
