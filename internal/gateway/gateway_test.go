@@ -120,6 +120,32 @@ func newEnv(t *testing.T, mod func(*Server)) *env {
 	return e
 }
 
+// textEvent is an Anthropic stream event that carries s as a text delta.
+func textEvent(s string) string {
+	b, _ := json.Marshal(s)
+	return "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":" + string(b) + "}}\n\n"
+}
+
+// roundTrip is an upstream with no network: a Transport that answers every request with f.
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// keyRun is the length of the longest run of key's bytes, in order, that b holds: how much of a key got through.
+func keyRun(b []byte, key string) int {
+	n := 0
+	for i := range b {
+		for j := range len(key) {
+			k := 0
+			for i+k < len(b) && j+k < len(key) && b[i+k] == key[j+k] {
+				k++
+			}
+			n = max(n, k)
+		}
+	}
+	return n
+}
+
 func upstreamReply(w http.ResponseWriter, mode string, e *env) {
 	sse := func(events ...string) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -130,10 +156,7 @@ func upstreamReply(w http.ResponseWriter, mode string, e *env) {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	text := func(s string) string {
-		b, _ := json.Marshal(s)
-		return "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":" + string(b) + "}}\n\n"
-	}
+	text := textEvent
 	switch mode {
 	case "stream":
 		sse("event: message_start\ndata: {}\n\n", text("hello"), text(" world"), "event: message_stop\ndata: {}\n\n")
@@ -491,6 +514,33 @@ func TestReplyChecks(t *testing.T) {
 		}
 		if !strings.Contains(string(b), "fine") && !strings.Contains(string(b), "ok") {
 			t.Errorf("%s: the clean chunks before the match were held back: %q", mode, b)
+		}
+	}
+	// A read can end anywhere in a line. At every read boundary of a stream that splits the key across two events, and
+	// when the stream's last line has no newline, the stream is cut and no part of the key reaches the agent (#31).
+	replies := make(chan io.Reader, 1)
+	f := newEnv(t, func(s *Server) {
+		s.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(<-replies)}, nil
+		})
+	})
+	split := textEvent("fine") + textEvent("then "+realAnthropic[:40]) + textEvent(realAnthropic[40:])
+	for name, stream := range map[string]string{"a stream": split, "a stream with no newline at its end": strings.TrimSuffix(split, "\n\n")} {
+		var leaks []string
+		for at := 1; at < len(stream); at++ {
+			replies <- io.MultiReader(strings.NewReader(stream[:at]), strings.NewReader(stream[at:])) // two reads, split at byte at
+			resp := f.post(t, "/anthropic/v1/messages", msg("hi"), nil)
+			b, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if n := keyRun(b, realAnthropic); err == nil || n >= 8 {
+				leaks = append(leaks, fmt.Sprintf("byte %d (cut %v, %d bytes of the key)", at, err != nil, n))
+			}
+		}
+		if len(leaks) > 0 {
+			t.Errorf("%s that splits the key across two events, read in two parts: %d of %d read boundaries passed part of the key: %s",
+				name, len(leaks), len(stream)-1, strings.Join(leaks[:min(len(leaks), 5)], ", "))
+		} else {
+			t.Logf("%s that splits the key across two events: at each of %d read boundaries, cut with no part of the key passed", name, len(stream)-1)
 		}
 	}
 	// an upstream error passes as the vendor sent it

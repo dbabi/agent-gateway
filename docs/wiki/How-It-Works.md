@@ -395,14 +395,18 @@ Where each check runs:
 
 ### Hold-back
 
-In a stream, bytes wait in the gateway in two cases:
+In a stream, bytes wait in the gateway in three cases:
 
 - The raw matcher holds back a tail that could start the real key.
+- Only whole lines go out. The SSE-joined view reads a line only when its newline arrives, so the rest of a line waits for it.
+  A read that ends inside a line passes none of that line.
 - While the SSE-joined text ends in what could start the real key, nothing more goes out.
   If the next event completes the key, the stream is cut, and the held bytes never reach the agent.
   If it does not, the held bytes go out.
 
-When the stream ends, everything held goes out, since nothing can complete the key any more.
+When the stream ends, a last line with no newline is read into the SSE-joined view too.
+If it completes the key, the stream is cut.
+Otherwise everything held goes out, since nothing can complete the key any more.
 
 Canary scans hold nothing back.
 A canary hit cuts the stream, but bytes before the match may already have reached the agent.
@@ -410,6 +414,8 @@ A canary is the agent's own value, so only the detection matters ([DECISIONS.md]
 
 To cut a stream, the gateway writes an `alert` record and the `llm_end` record, then aborts the connection (`http.ErrAbortHandler`).
 The agent's read of the reply fails.
+The `ALERT` line on stderr says that bytes before the cut may have reached the agent.
+For a refused header or buffered reply, it says that none of the reply did.
 
 ### Reply caps
 
@@ -437,7 +443,6 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 
 | Known limit | Issue |
 |---|---|
-| The hold-back can release part of an SSE line. So the first part of a real key split across two events can reach the agent. | [#31](https://github.com/dbabi/agent-gateway/issues/31) |
 | Buffered replies are decoded one JSON level deep, but OpenAI tool-call arguments need two. | [#32](https://github.com/dbabi/agent-gateway/issues/32) |
 | Only the first `Content-Encoding` value is checked, and every value is forwarded. | [#33](https://github.com/dbabi/agent-gateway/issues/33) |
 | Chat Completions' `delta.refusal` is not in the SSE-joined view. | [#34](https://github.com/dbabi/agent-gateway/issues/34) |

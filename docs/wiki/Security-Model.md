@@ -94,7 +94,7 @@ Neither should hold a secret value, but two open problems break that ([#30], [#3
 
 | Attacker | What it tries | What stops it today | Open problems |
 |---|---|---|---|
-| The agent, steered by a prompt injection. This is the most likely attacker. Every tool and package the agent runs counts as the agent. | To read or send out the real key. To send its session key or a canary out. To make the vendor fetch a URL or reach an MCP server. To reach the LAN or the cloud metadata address. | It never holds a real key. Closed schemas refuse URL sources, MCP servers and server tools. The canary scan refuses its session key and canaries. The proxy opens tunnels only to allowlisted hosts, at public addresses. | [#30], [#31], [#35], [#36], [#39], [#45] |
+| The agent, steered by a prompt injection. This is the most likely attacker. Every tool and package the agent runs counts as the agent. | To read or send out the real key. To send its session key or a canary out. To make the vendor fetch a URL or reach an MCP server. To reach the LAN or the cloud metadata address. | It never holds a real key. Closed schemas refuse URL sources, MCP servers and server tools. The canary scan refuses its session key and canaries. The proxy opens tunnels only to allowlisted hosts, at public addresses. | [#30], [#35], [#36], [#39], [#45] |
 | A broken or hostile upstream, or something between it and the gateway | To put the real key or a canary in front of the agent | Reply checks on headers, buffered replies and streams. Replies must not be compressed. | [#33], [#41], [#42], [#55], [#56] |
 | Another process or user on the box | To use the gateway or the proxy without a session key, or to stall them | Unix socket modes. A session key on both the gateway and the proxy. Caps per session and per listener. | [#28], [#29], [#37], [#49] |
 | Someone on the network | To reach the gateway, or to answer its DNS lookups | It listens only on Unix sockets and loopback. Every DNS answer must be a public address. TLS checks the vendor's host name. | [#50], [#64] |
@@ -177,7 +177,7 @@ Cap and policy fields are under `caps` and `policy` in the config ([Configuratio
 | `Content-Encoding` is absent or `identity`. The gateway asks for `identity`. | Compressed bytes that the scans cannot read | `502 upstream` | [#33] |
 | Hop-by-hop headers and `Set-Cookie` are dropped | Cookies and connection headers from the upstream | — | — |
 | A buffered reply is read whole, up to `caps.max_reply_bytes` (default 64 MiB). It is scanned raw and with JSON escapes decoded. The real key is found raw, in base64 (standard or URL-safe) or percent-encoded. The canaries are found in the same forms as in requests. | A reply that holds the real key or a canary | `502 upstream` or `502 canary_reply`, and an alert. `502 reply_bytes` past the cap, with no alert. | [#32], [#55] |
-| A stream is scanned as it passes: raw, and as the joined view (Anthropic `text`, `partial_json` and `thinking`; Responses `delta`; Chat `content` and tool-call `arguments`). While the joined text ends in the start of the real key, events are held back. | A real key split across two events. A canary anywhere in the stream. A stream past `caps.max_reply_bytes`. | The stream is cut, and an alert is written | [#12], [#31], [#34], [#41], [#42], [#43], [#56] |
+| A stream is scanned as it passes: raw, and as the joined view (Anthropic `text`, `partial_json` and `thinking`; Responses `delta`; Chat `content` and tool-call `arguments`). Only whole lines go out, and while the joined text ends in the start of the real key, events are held back. | A real key split across two events. A canary anywhere in the stream. A stream past `caps.max_reply_bytes`. | The stream is cut, and an alert is written | [#12], [#34], [#41], [#42], [#43], [#56] |
 
 ### Proxy tunnels
 
@@ -263,17 +263,16 @@ These limits come from [DECISIONS.md](../../DECISIONS.md), [STATUS.md](../../STA
 ### Open problems from the first code audit
 
 The first code audit of v0 found 44 problems: 12 high priority, 18 medium and 14 low.
-All are open, in [milestone 2](https://github.com/dbabi/agent-gateway/milestone/2), which comes next on the [Roadmap](Roadmap.md).
+Those still open are in [milestone 2](https://github.com/dbabi/agent-gateway/milestone/2), which comes next on the [Roadmap](Roadmap.md).
 Until they are fixed, some checks above are weaker than [README.md](../../README.md) says.
 
 #### High priority
 
-Seven can leak a secret, two get past a check, and three let one client stall the gateway or fill its disk.
+Six can leak a secret, two get past a check, and three let one client stall the gateway or fill its disk.
 
 | Issue | Effect | What goes wrong |
 |---|---|---|
 | [#30] | Secret leak | A refusal logs the request's own JSON key names. A canary used as a key name reaches stderr. In the audit log it turns the record into `audit_redacted`, which hides the refusal's details. |
-| [#31] | Secret leak | In a stream, a read can end inside an SSE line. The first half of a real key split across two events then reaches the agent before the cut. The stderr alert line still says none of it did. |
 | [#32] | Secret leak | OpenAI tool-call `arguments` are JSON inside a JSON string. Buffered replies and requests decode only one level, so one `\u` escape hides a real key or a canary there. |
 | [#33] | Secret leak | The reply check reads only the first `Content-Encoding` value. With `identity` then `gzip`, the checks scan compressed bytes, and a client that decodes every listed coding unzips them. |
 | [#34] | Secret leak | Chat Completions `delta.refusal` text is not in the joined view. A secret split across refusal deltas reaches the agent. |
@@ -410,7 +409,6 @@ The problems listed on this page are already known.
 [#28]: https://github.com/dbabi/agent-gateway/issues/28
 [#29]: https://github.com/dbabi/agent-gateway/issues/29
 [#30]: https://github.com/dbabi/agent-gateway/issues/30
-[#31]: https://github.com/dbabi/agent-gateway/issues/31
 [#32]: https://github.com/dbabi/agent-gateway/issues/32
 [#33]: https://github.com/dbabi/agent-gateway/issues/33
 [#34]: https://github.com/dbabi/agent-gateway/issues/34

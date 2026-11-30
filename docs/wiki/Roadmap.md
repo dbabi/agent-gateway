@@ -56,7 +56,7 @@ Status: **next**. [Milestone 2 on GitHub](https://github.com/dbabi/agent-gateway
 
 The first code audit found 44 problems in v0: 12 high priority, 18 medium and 14 low. Until they are fixed, expect these limits:
 
-- Some splits and encodings of a secret get past the canary and real-key checks, for example [#31](https://github.com/dbabi/agent-gateway/issues/31), [#39](https://github.com/dbabi/agent-gateway/issues/39) and [#56](https://github.com/dbabi/agent-gateway/issues/56).
+- Some splits and encodings of a secret get past the canary and real-key checks, for example [#39](https://github.com/dbabi/agent-gateway/issues/39) and [#56](https://github.com/dbabi/agent-gateway/issues/56).
 - Any client that can reach a listener can fill the audit disk or stall other sessions, even with no session key ([#28](https://github.com/dbabi/agent-gateway/issues/28), [#37](https://github.com/dbabi/agent-gateway/issues/37), [#49](https://github.com/dbabi/agent-gateway/issues/49)).
 - A proxy tunnel to an allowlisted host on a CDN can reach any other name on that CDN ([#36](https://github.com/dbabi/agent-gateway/issues/36)).
 - Turning on `mcp_servers`, or `mcp` in `server_tools`, also opens OpenAI's hosted `mcp` tool, with its config unchecked ([#35](https://github.com/dbabi/agent-gateway/issues/35)). Both are off by default.

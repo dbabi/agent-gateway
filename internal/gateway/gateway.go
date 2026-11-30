@@ -509,11 +509,16 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 	buf := make([]byte, 32<<10)
 	for {
 		k, err := resp.Body.Read(buf)
-		if k > 0 {
+		end := errors.Is(err, io.EOF)
+		if k > 0 || end {
 			seen += int64(k)
 			sc.Write(buf[:k])
 			out, found := m.feed(buf[:k])
-			txt := unescapeJSON(joined.feed(buf[:k]))
+			lines := joined.feed(buf[:k])
+			if end {
+				lines = append(lines, joined.feed([]byte("\n"))...) // a last line with no newline is read too, before it goes out
+			}
+			txt := unescapeJSON(lines)
 			_, jfound := jm.feed(txt)
 			js.Write(txt)
 			cut := ""
@@ -532,12 +537,13 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 				panic(http.ErrAbortHandler) // the agent sees a cut stream, never the bytes that held the match
 			}
 			// while the joined text ends in what could start the key, its events wait: the event that would
-			// complete it is cut, and the ones before it never reached the agent either
+			// complete it is cut, and the ones before it never reached the agent either. Only whole lines go out,
+			// since the joined view reads a line only at its end: the rest of a line waits for its newline.
 			pending = append(pending, out...)
-			if len(jm.tail) == 0 && len(pending) > 0 {
-				wn, werr := w.Write(pending)
+			if i := bytes.LastIndexByte(pending, '\n'); i >= 0 && len(jm.tail) == 0 {
+				wn, werr := w.Write(pending[:i+1])
 				n += int64(wn)
-				pending = pending[:0]
+				pending = append(pending[:0], pending[i+1:]...)
 				if werr != nil {
 					return n, "client_gone"
 				}
@@ -545,7 +551,7 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 			}
 		}
 		if err != nil {
-			if !errors.Is(err, io.EOF) {
+			if !end {
 				log.Printf("%s: stream: %v", q.id, err)
 				return n, "upstream_cut" // what was held back stays held: the stream is broken anyway
 			}
@@ -560,6 +566,10 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 
 // alert logs and audits a reply the gateway refused or cut: the real key reflected, a canary, or too many bytes.
 func (s *Server) alert(q *req, reason, where string) {
-	log.Printf("ALERT %s: %s in the %s reply (%s); none of it reached the agent", q.id, reason, q.vendor, where)
+	fate := "none of it reached the agent"
+	if where == "stream" {
+		fate = "the stream was cut; bytes before the cut may have reached the agent"
+	}
+	log.Printf("ALERT %s: %s in the %s reply (%s); %s", q.id, reason, q.vendor, where, fate)
 	s.Audit.Write(map[string]any{"type": "alert", "id": q.id, "session": q.session.Name, "reason": reason, "where": where})
 }
