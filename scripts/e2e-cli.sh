@@ -145,7 +145,8 @@ grep -q "fake upstream reply" "$OUT/$stamp/claude.out" || { echo "claude did not
 grep -q "fake upstream reply" "$OUT/$stamp/codex.out" || { echo "codex did not print the stand-in's reply"; ok=0; }
 
 [ $ok -eq 1 ] || die "see $OUT/$stamp"
-# only a passing run is recorded, and TestReplay swaps the new corpus in only when it holds both CLIs' requests
+# only a passing run is recorded, and TestReplay swaps the new corpus in only when it holds both CLIs' requests and
+# passes the corpus checks, so a recording that fails leaves the corpus as it was
 if [ "${1:-}" = "-record" ]; then
   (cd internal/schema && go test -run 'TestReplay$' -record "$TMP/bodies.jsonl" -v . ) ||
     die "the run passed, but its replay corpus was not recorded (see above)"

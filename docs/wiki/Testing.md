@@ -201,7 +201,7 @@ CODEX=/path/to/codex scripts/e2e-cli.sh
 - The stand-in checks the key on every request and logs its verdict: `ok:<fingerprint>`, `bad` or `none`. The fingerprint is the first 8 hex digits of the key's SHA-256. The stand-in never logs the key.
 - A passing run ends with `PASS: both CLIs ran through the gateway; every upstream request carried the injected key (<run directory>)` and exits 0.
 - A failing run prints one line per failed check, then `FAIL: see <run directory>`, and exits 1.
-- With `-record`, a failing run is not recorded, so the corpus stays as it was. If the run passes but `TestReplay` fails on the record, the script prints `FAIL: the run passed, but its replay corpus was not recorded (see above)` and exits 1. See [Troubleshooting](#troubleshooting).
+- With `-record`, a failing run is not recorded, so the corpus stays as it was. If the run passes but `TestReplay` fails on the record, the corpus stays as it was too: the script prints `FAIL: the run passed, but its replay corpus was not recorded (see above)` and exits 1. See [Troubleshooting](#troubleshooting).
 - A wrong CLI version or a busy port stops the run before it starts, with exit 1 and no run directory.
 
 ### Output
@@ -248,12 +248,9 @@ The stand-in never records the `x-api-key` or `Authorization` header.
 `scripts/e2e-cli.sh -record` writes the corpus again.
 Once the run has passed, it calls `go test -run 'TestReplay$' -record <file>` in `internal/schema`, with the stand-in's record of every request.
 That writes one file per CLI request as `NN-<cli>.json` into a new directory beside `testdata/replay/`.
-Only if those files hold requests of both CLIs do they replace `testdata/replay/`. Otherwise `TestReplay` fails with `<file> holds requests of map[...], not of both CLIs: testdata/replay is left as it was`.
-Then it runs the checks above on the new files.
-`TestRecordKeepsCorpus` checks both outcomes on every `go test`, in a copy of the corpus.
-
-> **Warning:** the new files replace the corpus before the checks above run on them. So a record that fails those checks, such as one where a CLI took no tool turn, still changes the corpus, and the script prints `FAIL:`.
-> Before you commit, check that the run printed `PASS:`, and read `git status internal/schema/testdata/replay/`.
+Only if those files hold requests of both CLIs, and pass the checks above, do they replace `testdata/replay/`.
+Otherwise `TestReplay` fails, and the corpus stays as it was, with `<file> holds requests of map[...], not of both CLIs: testdata/replay is left as it was`, or with the failed checks and then `the new corpus fails the checks above: testdata/replay is left as it was`.
+`TestRecordKeepsCorpus` checks each outcome on every `go test`, in a copy of the corpus: a record with no Codex request, an empty one, one with each CLI's first turn only, and the corpus's own requests, which give it back byte for byte.
 
 ### Update the CLI pins
 
@@ -467,7 +464,7 @@ A later commit can change a result, so run the test again before you rely on it.
 - **`FAIL: claude is <version>, the corpus pins 2.1.332: ...`**, or the same for `codex`. Install the pinned version, or move the pin: see [Update the CLI pins](#update-the-cli-pins).
 - **`FAIL: port 18120 is in use`**, or 18121 or 18129. Another process listens there, such as a gateway you started. Find it with `lsof -nP -iTCP:18120 -sTCP:LISTEN`.
 - **`FAIL: <file> holds a key value`.** A file the run kept holds one of its keys. Delete that run's directory under `results/`, and do not commit it.
-- **`scripts/e2e-cli.sh -record` ends with `FAIL: the run passed, but its replay corpus was not recorded (see above)`.** `TestReplay` failed on the record, and the `go test` lines above say why. If they say `not of both CLIs: testdata/replay is left as it was`, the corpus did not change: the record lacked one CLI's requests, or its user agent no longer starts with `claude-cli/`, `codex_cli_rs/` or `codex_exec/` (`reUA` in [`internal/schema/replay_test.go`](../../internal/schema/replay_test.go)). Otherwise the new corpus is in place and failed the checks. If they report `the corpus has no request with a tool_use block or item`, or names `tool_result`, `thinking`, `function_call` or `function_call_output`, a CLI took no tool turn. The first three types are Claude Code's, the last two Codex's. The stand-in found no tool it knows: it calls Claude Code's `Bash`, and Codex's `exec`, `exec_command`, `shell_command` or `shell`. If a new CLI version renamed its tool, add the new name to `toolTurn` in [`cmd/fake-upstream/main.go`](../../cmd/fake-upstream/main.go). Do not commit the corpus from this run: run `git restore internal/schema/testdata/replay`, and delete any new file that `git status` lists there.
+- **`scripts/e2e-cli.sh -record` ends with `FAIL: the run passed, but its replay corpus was not recorded (see above)`.** `TestReplay` failed on the record, the corpus did not change, and the `go test` lines above say why. If they say `not of both CLIs`, the record lacked one CLI's requests, or its user agent no longer starts with `claude-cli/`, `codex_cli_rs/` or `codex_exec/` (`reUA` in [`internal/schema/replay_test.go`](../../internal/schema/replay_test.go)). If they report `the corpus has no request with a tool_use block or item`, or names `tool_result`, `thinking`, `function_call` or `function_call_output`, a CLI took no tool turn. The first three types are Claude Code's, the last two Codex's. The stand-in found no tool it knows: it calls Claude Code's `Bash`, and Codex's `exec`, `exec_command`, `shell_command` or `shell`. If a new CLI version renamed its tool, add the new name to `toolTurn` in [`cmd/fake-upstream/main.go`](../../cmd/fake-upstream/main.go), and record again.
 - **`... was recorded with ..., but scripts/e2e-cli.sh pins ...`** from `TestReplayPins`. A pin changed and the corpus did not. Record it again.
 - **`after the slots freed: 429`** from `TestSessionRequests`. A known race on one CPU ([#54](https://github.com/dbabi/agent-gateway/issues/54)). Run the test again.
 - **`gofmt: <files>`** from `scripts/check.sh`. Run `gofmt -w` on those files.

@@ -95,7 +95,7 @@ To move to new CLI versions:
 1. Install the new `claude` and `codex`.
 2. Set `CLAUDE_VERSION` and `CODEX_VERSION` at the top of `scripts/e2e-cli.sh`.
 3. Run `scripts/e2e-cli.sh -record`.
-4. Check that the last line starts with `PASS:`. A run that fails is not recorded, so the corpus stays as it was. If the run passed but its new corpus failed `TestReplay`'s checks, the script ends with `FAIL: the run passed, but its replay corpus was not recorded (see above)`, and the new files may already be in place. Then run `git restore internal/schema/testdata/replay`, and delete any new file that `git status` lists there.
+4. Check that the last line starts with `PASS:`. A run that fails is not recorded, so the corpus stays as it was. If the run passed but its new corpus failed `TestReplay`'s checks, the script ends with `FAIL: the run passed, but its replay corpus was not recorded (see above)`, and the corpus stays as it was too.
 5. Run `scripts/check.sh`.
 
 ### What CI runs
