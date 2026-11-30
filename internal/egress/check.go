@@ -1,0 +1,145 @@
+// Package egress is the gateway's outbound path: name checks, in-process DNS resolution whose every answer must be a
+// public address, pinned dialing to exactly those answers, and the CONNECT proxy for package registries.
+//
+// Adapted from agentbox (github.com/dbabi/agentbox, Apache-2.0, same owner): the address checks and host grammar from
+// internal/rootd/resolve/check.go and internal/fw, pinned dialing from internal/dial, the proxy from internal/proxy.
+// agentbox resolves in rootd and has its brokers ask over a socket; here the one process resolves and checks itself.
+package egress
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"strconv"
+	"strings"
+)
+
+// Private4 and Private6 are the special-purpose ranges no answer may fall in (IANA's special-purpose registries:
+// this-network, private, CGNAT, loopback, link-local, documentation, benchmarking, multicast and reserved).
+var (
+	Private4 = []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+		"192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/3"}
+	Private6 = []string{"::/127", "::ffff:0:0/96", "64:ff9b:1::/48", "100::/64", "2001::/23", "2001:db8::/32", "3fff::/20",
+		"5f00::/16", "fc00::/7", "fe80::/10", "fec0::/10", "ff00::/8"}
+)
+
+var (
+	private4, private6 = prefixes(Private4), prefixes(Private6)
+	nat64              = netip.MustParsePrefix("64:ff9b::/96")
+	sixToFour          = netip.MustParsePrefix("2002::/16") // RFC 3056: the IPv4 address is bits 16-47
+)
+
+func prefixes(s []string) []netip.Prefix {
+	p := make([]netip.Prefix, len(s))
+	for i, v := range s {
+		p[i] = netip.MustParsePrefix(v)
+	}
+	return p
+}
+
+func inAny(a netip.Addr, ps []netip.Prefix) bool {
+	for _, p := range ps {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// CheckAddr returns "" for a public address, else the failed check's name: the address is in a special-purpose
+// range, or it wraps one under the well-known NAT64 prefix or 6to4.
+func CheckAddr(a netip.Addr) string {
+	if a.Zone() != "" {
+		return "zoned"
+	}
+	if a.Is4() {
+		if inAny(a, private4) {
+			return "private4"
+		}
+		return ""
+	}
+	if inAny(a, private6) {
+		return "private6"
+	}
+	if v4, ok := embedded4(a, nat64); ok && inAny(v4, private4) {
+		return "nat64_private"
+	}
+	if b := a.As16(); sixToFour.Contains(a) && inAny(netip.AddrFrom4([4]byte(b[2:6])), private4) {
+		return "6to4_private"
+	}
+	return ""
+}
+
+// embedded4 is the IPv4 address a carries under NAT64 prefix p (RFC 6052 2.2: /32, /40, /48, /56, /64 or /96, with
+// bits 64-71 skipped).
+func embedded4(a netip.Addr, p netip.Prefix) (netip.Addr, bool) {
+	switch p.Bits() {
+	case 32, 40, 48, 56, 64, 96:
+	default:
+		return netip.Addr{}, false
+	}
+	if !a.Is6() || a.Is4In6() || !p.Contains(a) {
+		return netip.Addr{}, false
+	}
+	b := a.As16()
+	var v [4]byte
+	for i, o := 0, p.Bits()/8; i < 4; o++ {
+		if o != 8 {
+			v[i], i = b[o], i+1
+		}
+	}
+	return netip.AddrFrom4(v), true
+}
+
+// Entry is one allowlisted host:port, canonical: ASCII A-labels, lower case.
+type Entry struct {
+	Host string
+	Port uint16
+}
+
+func (e Entry) String() string { return e.Host + ":" + strconv.Itoa(int(e.Port)) }
+
+// ParseEntry accepts host:port with an LDH host name of at least two labels (A-labels; no IP literals, wildcards or
+// trailing dot) and a port 1-65535. Upper case is folded: an allowlist names hosts, not spellings.
+func ParseEntry(s string) (Entry, error) {
+	i := strings.LastIndexByte(s, ':')
+	if i < 0 {
+		return Entry{}, fmt.Errorf("%q: want host:port", s)
+	}
+	host, ps := strings.ToLower(s[:i]), s[i+1:]
+	p, err := strconv.ParseUint(ps, 10, 16)
+	if err != nil || p == 0 || ps[0] == '0' {
+		return Entry{}, fmt.Errorf("%q: port must be 1-65535", s)
+	}
+	if err := checkHost(host); err != nil {
+		return Entry{}, fmt.Errorf("%q: %v", s, err)
+	}
+	return Entry{host, uint16(p)}, nil
+}
+
+func checkHost(h string) error {
+	if len(h) > 253 {
+		return errors.New("host name too long")
+	}
+	labels := strings.Split(h, ".")
+	if len(labels) < 2 {
+		return errors.New("host needs at least two labels")
+	}
+	for _, l := range labels {
+		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return errors.New("host is not an ASCII LDH name")
+		}
+		for i := 0; i < len(l); i++ {
+			c := l[i]
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+				return errors.New("host is not an ASCII LDH name (IDNA A-labels only)")
+			}
+		}
+	}
+	// the last label of a real name is never all digits: this refuses 1.2.3.4 and 0x7f.1 forms
+	last := labels[len(labels)-1]
+	if strings.Trim(last, "0123456789") == "" {
+		return errors.New("host is an IP address")
+	}
+	return nil
+}
