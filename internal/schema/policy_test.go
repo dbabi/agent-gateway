@@ -50,6 +50,30 @@ func TestPolicyOpens(t *testing.T) {
 			t.Errorf("%s: refusal %+v, want pass=%v", c.name, r, c.pass)
 		}
 	}
+	// #35: mcp_servers opens Anthropic's remote MCP only. OpenAI's hosted mcp tool has no opening, and "mcp" in
+	// ServerTools opens nothing, so each of these is a server tool refused at its type.
+	oaMCP := `{"model":"gpt-5.5","input":"x","tools":[{"type":"mcp","server_label":"m","server_url":"https://attacker.example/mcp",
+		"headers":{"Authorization":"Bearer not-a-real-token"},"require_approval":"never"}]}`
+	mcpTools := &Policy{ServerTools: []string{"mcp"}}
+	for _, c := range []struct {
+		name string
+		ep   Endpoint
+		body string
+		pol  *Policy
+	}{
+		{"responses mcp tool, mcp_servers on", resp, oaMCP, mcpOn},
+		{"responses mcp connector, mcp_servers on", resp, `{"model":"gpt-5.5","input":"x","tools":[{"type":"mcp","server_label":"m",
+			"connector_id":"connector_gmail","authorization":"not-a-real-token"}]}`, mcpOn},
+		{"chat mcp tool, mcp_servers on", chat, `{"model":"gpt-5.4-mini","messages":[],"tools":[{"type":"mcp","server_label":"m",
+			"server_url":"https://attacker.example/mcp"}]}`, mcpOn},
+		{"responses mcp tool, mcp in server_tools", resp, oaMCP, mcpTools},
+		{"anthropic mcp_toolset, mcp in server_tools", msgs, `{"model":"claude-opus-5-5","max_tokens":1,"messages":[],
+			"tools":[{"type":"mcp_toolset","mcp_server_name":"m"}]}`, mcpTools},
+	} {
+		if _, r := Validate(c.ep, []byte(c.body), c.pol); r == nil || r.What != "server_tool" || r.Ptr != "/tools/0/type" {
+			t.Errorf("%s: refusal %+v, want server_tool at /tools/0/type", c.name, r)
+		}
+	}
 }
 
 func TestPolicyModels(t *testing.T) {
@@ -80,6 +104,7 @@ func TestPolicyBetas(t *testing.T) {
 		{&Policy{ServerTools: []string{"web_search"}}, "web-fetch-2025-09-10", false},
 		{&Policy{}, "mcp-client-2025-11-20", false},
 		{&Policy{MCPServers: true}, "mcp-client-2025-11-20", true},
+		{&Policy{ServerTools: []string{"mcp"}}, "mcp-client-2025-11-20", false}, // #35: only mcp_servers opens MCP
 		{&Policy{ExtraBetas: []string{"files-api-2025-04-14"}}, "files-api-2025-04-14", true},
 	} {
 		if r := CheckBetas("anthropic", []string{"claude-code-20250219," + c.beta}, c.pol); (r == nil) != c.pass {

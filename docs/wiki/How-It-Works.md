@@ -221,7 +221,7 @@ Once the body is in, `readBody` lifts the read deadline, so a long reply is not 
 | One of the six fields of check 3 | `field` | 403 | `policy.mcp_servers`, for Anthropic's `mcp_servers` only |
 | The URL of an image or a document | `url_field` | 403 | `policy.url_images`, `policy.url_documents` |
 | Any other URL key, or a file id | `url_field` | 403 | nothing |
-| A server tool | `server_tool` | 403 | `policy.server_tools`, by family (`schema.Families`) |
+| A server tool | `server_tool` | 403 | `policy.server_tools`, by family (`schema.Families`). An `mcp` tool: `policy.mcp_servers`, for Anthropic only |
 | An unknown block, source or tool type | `block_type`, `source_type`, `tool_type` | 403 | nothing |
 | A model not on the allowlist | `model` | 403 | `policy.models` |
 | An output token limit above the model's | `max_tokens` | 403 | `policy.models` |
@@ -236,7 +236,6 @@ Every `go test` checks them against the default policy, so a schema change that 
 
 | Known limit | Issue |
 |---|---|
-| `policy.mcp_servers` also opens OpenAI's hosted `mcp` tool, and its config is not checked. | [#35](https://github.com/dbabi/agent-gateway/issues/35) |
 | An allowed server tool's own config is not checked, so container ids and file ids pass inside it. | [#46](https://github.com/dbabi/agent-gateway/issues/46) |
 | `tool_choice.tools` is not checked, and the URL scan skips subtrees by key name, not by position. | [#45](https://github.com/dbabi/agent-gateway/issues/45) |
 | With `tool_search` allowed, Codex's turn after a search is refused. Other allowed server tools fail on their second turn. | [#44](https://github.com/dbabi/agent-gateway/issues/44) |

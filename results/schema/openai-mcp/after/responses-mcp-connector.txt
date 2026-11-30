@@ -1,0 +1,5 @@
+POST /openai/v1/responses
+request: {"model":"gpt-5.5","input":"hi","tools":[{"type":"mcp","server_label":"gmail","connector_id":"connector_gmail","authorization":"not-a-real-token","require_approval":"never"}]}
+status: 403
+Agent-Gateway-Denial: what=server_tool id=gw_dc50add8933f931e
+reply: {"agent_gateway":{"id":"gw_dc50add8933f931e","ptr":"/tools/0/type","what":"server_tool"},"error":{"code":"server_tool","message":"agent-gateway server_tool at /tools/0/type","param":"/tools/0/type","type":"permission_error"}}

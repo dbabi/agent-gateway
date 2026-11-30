@@ -1,0 +1,21 @@
+$ go test -count=1 -run 'TestPolicyOpens|TestPolicyBetas' -v ./internal/schema/
+=== RUN   TestPolicyOpens
+    policy_test.go:74: responses mcp tool, mcp_servers on: refusal <nil>, want server_tool at /tools/0/type
+    policy_test.go:74: responses mcp connector, mcp_servers on: refusal <nil>, want server_tool at /tools/0/type
+    policy_test.go:74: chat mcp tool, mcp_servers on: refusal <nil>, want server_tool at /tools/0/type
+    policy_test.go:74: responses mcp tool, mcp in server_tools: refusal <nil>, want server_tool at /tools/0/type
+    policy_test.go:74: anthropic mcp_toolset, mcp in server_tools: refusal <nil>, want server_tool at /tools/0/type
+--- FAIL: TestPolicyOpens (0.00s)
+=== RUN   TestPolicyBetas
+    policy_test.go:111: mcp-client-2025-11-20 under &{ServerTools:[mcp] URLImages:false URLDocuments:false MCPServers:false Models:map[] ExtraBetas:[]}: <nil>, want pass=false
+--- FAIL: TestPolicyBetas (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.541s
+FAIL
+$ go test -count=1 -run TestParseRefuses -v ./internal/config/
+=== RUN   TestParseRefuses
+    config_test.go:94: mcp in server_tools: accepted
+--- FAIL: TestParseRefuses (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/config	0.546s
+FAIL

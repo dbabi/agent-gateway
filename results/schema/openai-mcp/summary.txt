@@ -1,0 +1,15 @@
+# #35: policy.mcp_servers opened OpenAI's hosted mcp tool, with its config unchecked
+before: agent-gateway and fake-upstream built at 1810474 (origin/main, unfixed)
+after:  the same, built from the fix (#35 on branch issue-35-schema-mcp-policy)
+each:   go build -o BIN/ ./cmd/agent-gateway ./cmd/fake-upstream
+        TMPDIR=/tmp/agent-gateway-fix-35 results/schema/openai-mcp/run.sh BIN results/schema/openai-mcp/{before,after}
+run.sh: gateway on a Unix socket, policy {"mcp_servers":true}, in front of fake-upstream on a free loopback port;
+        fake keys only. upstream-received.jsonl is what the stand-in got. No key or session key is in any file here.
+
+request (agent -> gateway)                                       before                         after
+/openai/v1/responses   mcp tool, server_url + headers            200, forwarded as sent         403 server_tool /tools/0/type, not forwarded
+/openai/v1/responses   mcp tool, connector_id + authorization    200, forwarded as sent         403 server_tool /tools/0/type, not forwarded
+/anthropic/v1/messages mcp_servers + mcp_toolset, mcp beta       200, forwarded                 200, forwarded (unchanged)
+agent-gateway check    policy {"server_tools":["mcp"]}           config ok, exit 0              refused, exit 1
+
+Validate, the regression tests: go-test-before.txt fails (7 cases), go-test-after.txt passes.
