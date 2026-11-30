@@ -1,0 +1,27 @@
+# bash results/gateway/live-socket/run.sh ./agent-gateway   (after go build ./cmd/agent-gateway)
+# Two agent-gateway serve processes with the same config, one Unix socket, then a third after the first is killed.
+# HEAD /anthropic/api/hello over the socket needs no key; curl exit 7 is "could not connect".
+# Apple M5 Pro, darwin/arm64
+
+## before the fix: cmd/agent-gateway/main.go as at afab89a
+first serve: running; HEAD /anthropic/api/hello over gw.sock: 200 (curl exit 0)
+second serve, same config: running after 1 s; HEAD over gw.sock now: 200 (curl exit 0); stopping it with SIGTERM
+second serve: exit 0
+second serve's stderr:
+WARNING upstreams.anthropic: no key set; its requests are refused
+gateway on unix:$DIR/gw.sock
+gw.sock: missing
+first serve: running; HEAD /anthropic/api/hello over gw.sock: 000 (curl exit 7)
+first serve killed with SIGKILL; gw.sock: missing, HEAD: 000 (curl exit 7)
+third serve, same config: running; HEAD /anthropic/api/hello over gw.sock: 200 (curl exit 0)
+
+## after the fix (#52)
+first serve: running; HEAD /anthropic/api/hello over gw.sock: 200 (curl exit 0)
+second serve, same config: exit 1
+second serve's stderr:
+WARNING upstreams.anthropic: no key set; its requests are refused
+agent-gateway: $DIR/gw.sock is in use: another listener serves it
+gw.sock: present
+first serve: running; HEAD /anthropic/api/hello over gw.sock: 200 (curl exit 0)
+first serve killed with SIGKILL; gw.sock: present, HEAD: 000 (curl exit 7)
+third serve, same config: running; HEAD /anthropic/api/hello over gw.sock: 200 (curl exit 0)

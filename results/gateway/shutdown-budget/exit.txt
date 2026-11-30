@@ -1,0 +1,13 @@
+# bash results/gateway/shutdown-budget/run.sh ./agent-gateway   (after go build ./cmd/agent-gateway)
+# agent-gateway serve on a Unix socket with caps.max_conns 2, both slots held, then SIGTERM. serve's shutdown budget is
+# 10 s. idle: two keep-alive connections, idle after HEAD /anthropic/api/hello (the server's IdleTimeout is 2 minutes).
+# held: one idle connection, and a POST with the session key whose body never comes (body_timeout_s 60).
+# Apple M5 Pro, darwin/arm64
+
+## before the fix: cmd/agent-gateway/main.go as at 965f5e7
+idle: serve exit 0, 119.1 s after SIGTERM
+held: serve exit 0, 59.5 s after SIGTERM
+
+## after the fix (#53)
+idle: serve exit 0, 0.1 s after SIGTERM
+held: serve exit 0, 10.0 s after SIGTERM

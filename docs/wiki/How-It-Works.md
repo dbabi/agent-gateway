@@ -130,6 +130,8 @@ A listener is a Unix socket, or a loopback IP literal with a port.
 `config.Parse` refuses any other address, even `localhost`, and `bind` checks again.
 `bind` creates a socket that only its owner can use, then sets `socket_mode` (default `0600`).
 `socket_mode` may open the socket to its group, never to others.
+A socket file already at the path is replaced only if a dial to it is refused, so no process serves it. If a listener answers, `bind` fails with `is in use`, and the running gateway keeps its socket.
+`serve` binds every listener before it serves any, so a `serve` that fails to bind one serves nothing and removes only the sockets it made.
 
 In a container with `--network none`, `agent-gateway forward` relays a loopback port to the socket, byte for byte.
 The [Docker quickstart](../../README.md#quickstart-next-to-docker) uses it.
@@ -140,7 +142,7 @@ A listener that still stops takes no other with it. `serve` logs it and goes on 
 | Known limit | Issue |
 |---|---|
 | A connection takes its place before its request headers are read, and they have 30 s. So clients with no session key can hold every place, 30 s at a time, with headers they never finish. | — |
-| `bind` removes any socket file already at its path, even a live one. So a second `serve` with the same config, or a failed bind, removes the socket of a gateway that is still running. | [#52](https://github.com/dbabi/agent-gateway/issues/52) |
+| Two `serve`s started at the same moment on one stale socket can both find it stale, and the second replaces the first one's new socket. On macOS, a gateway whose connection backlog is full refuses the dial, so its socket looks stale. | — |
 
 ### 2. Route
 
@@ -201,14 +203,11 @@ So one session that stalls its bodies holds only its share, and the other sessio
 | Body bytes after gunzip | `caps.max_body_bytes` | 32 MiB | 413 `decoded_bytes` |
 | Time to send the whole body, from the request's arrival | `caps.body_timeout_s` | 60 s | 408 `read_timeout` |
 
+`config.Parse` refuses a cap below 0 or past its most (1 GiB for bytes, a day for seconds) before it uses it, so no cap can overflow and turn itself off.
 `Content-Encoding` may be absent, `identity`, or `gzip` once.
 Anything else, or a broken gzip stream, gets 400 `field`: `Content-Encoding: only identity and gzip are accepted`.
 The gateway checks and forwards the decoded body.
 Once the body is in, `readBody` lifts the read deadline, so a long reply is not cut.
-
-| Known limit | Issue |
-|---|---|
-| A cap so large that it overflows turns off the body timeout or the reply cap. `agent-gateway check` still accepts the config. | [#51](https://github.com/dbabi/agent-gateway/issues/51) |
 
 ### 6. Schema
 

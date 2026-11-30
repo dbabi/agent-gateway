@@ -1,0 +1,46 @@
+# 1. TMPDIR=<scratch> go test -count=1 -run 'TestRecordKeepsCorpus' -v ./internal/schema/
+# before the fix: internal/schema/replay_test.go as at a9084ce, with this branch's TestRecordKeepsCorpus. writeReplay
+# swapped the new files in before TestReplay checked them, so a record of each CLI's first turn only, which holds both
+# CLIs but no tool turn, replaced the corpus's 4 files with 2 and then failed the checks.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 50.88 41.91 33.58
+=== RUN   TestRecordKeepsCorpus
+=== RUN   TestRecordKeepsCorpus/no_Codex_request
+=== RUN   TestRecordKeepsCorpus/no_request
+=== RUN   TestRecordKeepsCorpus/no_tool_turn
+    replay_test.go:240: TestReplay -record: exit status 1, want it to pass: false, and to print "fails the checks above"
+        --- FAIL: TestReplay (0.00s)
+            replay_test.go:176: recorded 2 requests into testdata/replay
+            replay_test.go:118: the corpus has no request with a tool_use block or item: record it again from an e2e run whose CLIs took a tool turn
+            replay_test.go:118: the corpus has no request with a tool_result block or item: record it again from an e2e run whose CLIs took a tool turn
+            replay_test.go:118: the corpus has no request with a thinking block or item: record it again from an e2e run whose CLIs took a tool turn
+            replay_test.go:118: the corpus has no request with a function_call block or item: record it again from an e2e run whose CLIs took a tool turn
+            replay_test.go:118: the corpus has no request with a function_call_output block or item: record it again from an e2e run whose CLIs took a tool turn
+        FAIL
+    replay_test.go:244: the corpus holds 2 files after the run, 4 before
+    replay_test.go:248: 02-claude-cli.json changed in the run: open $TMPDIR/.../001/testdata/replay/02-claude-cli.json: no such file or directory
+    replay_test.go:248: 03-codex_exec.json changed in the run: open $TMPDIR/.../001/testdata/replay/03-codex_exec.json: no such file or directory
+    replay_test.go:248: 04-codex_exec.json changed in the run: open $TMPDIR/.../001/testdata/replay/04-codex_exec.json: no such file or directory
+=== RUN   TestRecordKeepsCorpus/both_CLIs
+--- FAIL: TestRecordKeepsCorpus (0.21s)
+    --- PASS: TestRecordKeepsCorpus/no_Codex_request (0.04s)
+    --- PASS: TestRecordKeepsCorpus/no_request (0.04s)
+    --- FAIL: TestRecordKeepsCorpus/no_tool_turn (0.04s)
+    --- PASS: TestRecordKeepsCorpus/both_CLIs (0.08s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.761s
+FAIL
+
+# 2. cd internal/schema && go test -c -o schema.test . && ./schema.test -test.run '^TestRecordKeepsCorpus$' -test.v
+# before the fix: internal/schema/replay_test.go as at a9084ce. The test ran os.Args[0], here ./schema.test, with
+# cmd.Dir set to a temp dir, so the child never started: the two refusal cases passed on that error alone.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 48.41 41.54 33.50
+=== RUN   TestRecordKeepsCorpus
+=== RUN   TestRecordKeepsCorpus/no_Codex_request
+=== RUN   TestRecordKeepsCorpus/no_request
+=== RUN   TestRecordKeepsCorpus/both_CLIs
+    replay_test.go:230: TestReplay -record: fork/exec ./schema.test: no such file or directory, want it to pass: true
+--- FAIL: TestRecordKeepsCorpus (0.05s)
+    --- PASS: TestRecordKeepsCorpus/no_Codex_request (0.02s)
+    --- PASS: TestRecordKeepsCorpus/no_request (0.01s)
+    --- FAIL: TestRecordKeepsCorpus/both_CLIs (0.02s)
+FAIL

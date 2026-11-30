@@ -2,8 +2,10 @@
 
 Updated 2026-11-30. v0 is done and public at https://github.com/dbabi/agent-gateway. CI (unit on amd64 and arm64, lint,
 docker build) runs on every push, and the `main` ruleset requires `test` and `lint`. The 12 high-priority findings of
-the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are #44 to #50, each with a regression test that
-failed before its fix. The other 25 findings are open in
+the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are #44 to #50, #51 (caps past their most are refused),
+#52 (a second `serve` no longer takes a running gateway's socket), #53 (shutdown keeps its 10 s budget with every
+connection slot held) and #57 (`scripts/e2e-cli.sh -record` records only a passing run), each with a regression test
+that failed before its fix. The other 21 findings are open in
 [milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Work is tracked in issues and on the project board;
 the wiki is synced from `docs/wiki`.
 

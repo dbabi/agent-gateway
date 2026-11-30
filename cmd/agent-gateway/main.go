@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -129,25 +130,22 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 			ln.Close()
 		}
 	}
-	listen := func(l config.Listener) (net.Listener, error) {
+	// every listener binds before any serves, so a serve that can't bind them all serves nothing
+	for _, l := range slices.Concat(c.Listen, c.ProxyListen) {
 		ln, err := bind(l, c.SocketMode)
 		if err != nil {
 			closeAll()
-			return nil, err
+			return err
 		}
 		lns = append(lns, ln)
 		if ready != nil {
 			ready(l.Network, ln)
 		}
-		return ln, nil
 	}
-	errs := make(chan error, len(c.Listen)+len(c.ProxyListen))
+	errs := make(chan error, len(lns))
 	var srvs []*http.Server
-	for _, l := range c.Listen {
-		ln, err := listen(l)
-		if err != nil {
-			return err
-		}
+	for i, l := range c.Listen {
+		ln := lns[i]
 		// ReadTimeout bounds a body no handler reads; readBody sets its own deadline and lifts it for the reply. No
 		// WriteTimeout: it would cut a long stream, and a refusal is a few hundred bytes the kernel buffers.
 		srv := &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second, ReadTimeout: c.Caps.BodyTimeout,
@@ -159,11 +157,8 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 	if len(c.ProxyListen) > 0 {
 		p := &egress.Proxy{Allow: c.ProxyAllow, Dialer: d, Sessions: c.Sessions, RequireSession: c.RequireSession, Audit: al,
 			MaxConns: c.MaxConns, Idle: c.ProxyIdle, Vendors: config.VendorHosts}
-		for _, l := range c.ProxyListen {
-			ln, err := listen(l)
-			if err != nil {
-				return err
-			}
+		for i, l := range c.ProxyListen {
+			ln := lns[len(c.Listen)+i]
 			go func() { errs <- p.Serve(ln) }()
 			log.Printf("proxy on %s:%s, %d entries", l.Network, ln.Addr(), len(c.ProxyAllow))
 		}
@@ -185,16 +180,23 @@ wait:
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	for _, s := range srvs {
-		s.Shutdown(sctx)
-	}
+	// every listener, the proxy's too, stops taking connections before any server drains, and the servers drain at
+	// once, so none keeps serving while another waits on a request in flight.
+	// shortcut: a proxy connection accepted before this can still send its CONNECT during the drain; the exit cuts its
+	// tunnel. Closing the proxy's open connections would need it to track them.
 	closeAll()
+	var wg sync.WaitGroup
+	for _, s := range srvs {
+		wg.Go(func() { s.Shutdown(sctx) })
+	}
+	wg.Wait()
 	gw.Flush() // the last second's count of suppressed refusals, before the stop record
 	al.Write(map[string]any{"type": "stop"})
 	return failed
 }
 
-// bind listens on l. A Unix socket's stale file is removed only if it is a socket, and the new one gets mode.
+// bind listens on l. A file already at a Unix socket's path is removed only if it is a stale socket: one that refuses a
+// dial, so no process serves it. A live socket, or one whose dial fails otherwise, is left alone. The new one gets mode.
 func bind(l config.Listener, mode os.FileMode) (net.Listener, error) {
 	if l.Network == "tcp" {
 		return listenLoopback(l.Addr)
@@ -202,6 +204,16 @@ func bind(l config.Listener, mode os.FileMode) (net.Listener, error) {
 	if st, err := os.Lstat(l.Addr); err == nil {
 		if st.Mode()&os.ModeSocket == 0 {
 			return nil, fmt.Errorf("%s exists and is not a socket", l.Addr)
+		}
+		// shortcut: two serves started at once can both find the socket stale and race to replace it, and macOS refuses a
+		// dial to a live socket whose backlog is full; a lock file next to the socket would settle both.
+		c, err := net.DialTimeout("unix", l.Addr, time.Second)
+		if err == nil {
+			c.Close()
+			return nil, fmt.Errorf("%s is in use: another listener serves it", l.Addr)
+		}
+		if !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, syscall.ENOENT) {
+			return nil, fmt.Errorf("%s exists, and whether another listener serves it is unknown: %w", l.Addr, err)
 		}
 		os.Remove(l.Addr)
 	}
@@ -227,24 +239,35 @@ func listenLoopback(addr string) (net.Listener, error) {
 	return net.Listen("tcp", addr)
 }
 
-// limit caps the connections ln serves at once: past n, Accept waits for one to close.
+// limit caps the connections ln serves at once: past n, Accept waits for one to close, or for Close.
 func limit(ln net.Listener, n int) net.Listener {
-	return &limited{Listener: ln, sem: make(chan struct{}, n)}
+	return &limited{Listener: ln, sem: make(chan struct{}, n), done: make(chan struct{})}
 }
 
 type limited struct {
 	net.Listener
-	sem chan struct{}
+	sem  chan struct{}
+	done chan struct{} // closed by Close, so http.Server.Shutdown never waits on a full cap for Serve to return
+	once sync.Once
 }
 
 func (l *limited) Accept() (net.Conn, error) {
-	l.sem <- struct{}{}
+	select {
+	case l.sem <- struct{}{}:
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
 	c, err := l.Listener.Accept()
 	if err != nil {
 		<-l.sem
 		return nil, err
 	}
 	return &limitedConn{Conn: c, release: func() { <-l.sem }}, nil
+}
+
+func (l *limited) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return l.Listener.Close()
 }
 
 type limitedConn struct {

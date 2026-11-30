@@ -198,3 +198,24 @@ Each decision, and why. Newest last.
     setting, an answer of `<prefix>::a9fe:a9fe` under a network-specific prefix in `2000::/3` still looks global:
     only the network knows the prefix. Each prefix must be /32, /40, /48, /56, /64 or /96 (RFC 6052), the lengths
     the check can read, and it applies to every pinned dial, the vendors' too (results/egress/ipv6-check/).
+33. **Each cap has a most, checked before it is used** (#51). `max_reply_bytes` 2^63-1 passed `check`, and the
+    gateway's `MaxReply+1` wrapped negative, so every buffered reply went out with an empty body and no stream was
+    cut. `body_timeout_s` 9300000000 overflowed `time.Duration` to a negative timeout, which is none. Now a cap below 0
+    or past its most is refused before it is converted: 1 GiB for the byte caps, a day for the seconds, and 1<<20 for
+    the counts, more files than Linux lets a process hold open by default. 0 still takes the default.
+34. **A socket file is replaced only if a dial to it is refused** (#52). `bind` removed any socket at its path, so a
+    second `serve` with the same config took the running gateway's path, and when its TCP port was taken, its close
+    unlinked the path: the first gateway ran on with no way in and no error. Now `bind` dials the file first. A
+    listener that answers is `is in use`, and so is a repeated path in one config (#65). Only a refused dial, or a file
+    gone meanwhile, lets it replace the file; any other dial error, such as `EACCES`, stops `serve`, since it can't
+    tell. `serve` binds every listener before it serves any. A lock file would also stop two `serve`s started at once
+    on one stale socket from both replacing it, and see through macOS refusing a dial when a live socket's backlog is
+    full, but a dial covers the second `serve` this was about.
+35. **A full connection cap never holds up shutdown** (#53). `limited.Accept` waited for a free slot before it called
+    `Accept`, and closing the listener did not wake it. `http.Server.Shutdown` waits for `Serve` to return before it
+    closes idle connections or reads its context, so with every slot held, `SIGTERM` waited for a connection to close:
+    2 minutes for an idle keep-alive one, 60 s for a withheld body, past the 10 s budget and into a service manager's
+    `SIGKILL`. `limited.Close` now ends that wait. `serve` also closes every listener first, the proxy's too, and shuts
+    its servers down at once: one at a time, while the first drained a request, the others took new connections and
+    tunnels. Shutdown then closes idle connections at once and gives requests in flight the 10 s; the process exit cuts
+    what is left, tunnels included. A proxy connection accepted before the stop can still open its tunnel meanwhile.

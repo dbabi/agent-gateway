@@ -1,0 +1,32 @@
+# 1. TMPDIR=<scratch> go test -count=1 -run 'TestRecordKeepsCorpus' -v ./internal/schema/
+# after the fix (#57): writeReplay writes the new corpus beside the old one and swaps it in only when it holds both
+# CLIs' requests and passes TestReplay's checks. The three failing records fail with their own message and leave the
+# corpus as it was; the corpus's own four requests, recorded again, give it back byte for byte.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 48.41 41.54 33.50
+=== RUN   TestRecordKeepsCorpus
+=== RUN   TestRecordKeepsCorpus/no_Codex_request
+=== RUN   TestRecordKeepsCorpus/no_request
+=== RUN   TestRecordKeepsCorpus/no_tool_turn
+=== RUN   TestRecordKeepsCorpus/both_CLIs
+--- PASS: TestRecordKeepsCorpus (0.17s)
+    --- PASS: TestRecordKeepsCorpus/no_Codex_request (0.07s)
+    --- PASS: TestRecordKeepsCorpus/no_request (0.03s)
+    --- PASS: TestRecordKeepsCorpus/no_tool_turn (0.03s)
+    --- PASS: TestRecordKeepsCorpus/both_CLIs (0.04s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/schema	1.466s
+
+# 2. cd internal/schema && go test -c -o schema.test . && ./schema.test -test.run '^TestRecordKeepsCorpus$' -test.v
+# after the fix: the test runs os.Executable(), so a binary run by a relative path starts its child too.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 47.89 41.55 33.55
+=== RUN   TestRecordKeepsCorpus
+=== RUN   TestRecordKeepsCorpus/no_Codex_request
+=== RUN   TestRecordKeepsCorpus/no_request
+=== RUN   TestRecordKeepsCorpus/no_tool_turn
+=== RUN   TestRecordKeepsCorpus/both_CLIs
+--- PASS: TestRecordKeepsCorpus (0.16s)
+    --- PASS: TestRecordKeepsCorpus/no_Codex_request (0.04s)
+    --- PASS: TestRecordKeepsCorpus/no_request (0.04s)
+    --- PASS: TestRecordKeepsCorpus/no_tool_turn (0.04s)
+    --- PASS: TestRecordKeepsCorpus/both_CLIs (0.05s)
+PASS

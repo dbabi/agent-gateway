@@ -140,8 +140,8 @@ It runs in the foreground and logs to stderr, with times in UTC:
 ```
 
 - Each refused model request adds a `DENY` line. Past 10 a second, refusals with no known session key share one `DENY suppressed=` line a second.
-- Ctrl-C stops the gateway. It writes a `stop` record to the audit log.
-- Run one `serve` per socket path. A second `serve` on the same Unix socket path removes the first one's socket ([#52](https://github.com/dbabi/agent-gateway/issues/52)).
+- Ctrl-C, or SIGTERM, stops the gateway within 10 s. It closes every listener and the idle model-API connections at once, gives model requests in flight up to 10 s, then cuts what is left, tunnels included. It writes a `stop` record to the audit log.
+- Run one `serve` per socket path. A second `serve` on a Unix socket path that a running gateway serves stops with `<path> is in use: another listener serves it`, and leaves that socket alone.
 
 These are the base URLs for any client:
 

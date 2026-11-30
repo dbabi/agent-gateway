@@ -336,6 +336,199 @@ func TestBind(t *testing.T) {
 	}
 }
 
+// A path whose socket a listener still serves is never taken over (#52). bind removed any socket file at its path, so
+// a second bind of it took the running listener's path, and a second serve with the same config, whose later listener
+// failed, then unlinked it outright: the first gateway ran on, cut off from its agents, with no error of its own.
+func TestBindLiveSocket(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "agent-gateway-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	taken, err := listenLoopback("127.0.0.1:0") // a TCP port another listener holds
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	for _, tc := range []struct {
+		name   string
+		second func(path string) error
+	}{
+		{"bind", func(path string) error {
+			ln, err := bind(config.Listener{Network: "unix", Addr: path}, 0o600)
+			if err == nil {
+				ln.Close()
+			}
+			return err
+		}},
+		{"serve", func(path string) error { // the same socket, then the taken port
+			c, err := config.Parse([]byte(fmt.Sprintf(`{"listen":["unix:%s","%s"],"audit_log":"%s/audit.jsonl",
+				"upstreams":{"anthropic":{"key_env":"AGW_TEST_KEY"}},"sessions":[{"name":"s1","key":"%s"}]}`,
+				path, taken.Addr(), dir, canary.Mint())), func(string) string { return realKey })
+			if err != nil {
+				t.Fatal(err)
+			}
+			return serve(context.Background(), c, nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(dir, tc.name+".sock")
+			first, err := bind(config.Listener{Network: "unix", Addr: path}, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer first.Close()
+			if err := tc.second(path); err == nil || !strings.Contains(err.Error(), path+" is in use") {
+				t.Errorf("a second %s on a live socket's path: %v, want an in-use error", tc.name, err)
+			}
+			c, err := net.Dial("unix", path)
+			if err != nil {
+				t.Fatalf("after a second %s, the first listener's socket: %v", tc.name, err)
+			}
+			c.Close()
+			first.(*net.UnixListener).SetDeadline(time.Now().Add(5 * time.Second))
+			if c, err = first.Accept(); err != nil { // the dial reached the first listener, not a new one at its path
+				t.Fatalf("after a second %s, the first listener: %v", tc.name, err)
+			}
+			c.Close()
+		})
+	}
+}
+
+// Shutdown keeps its budget while every connection slot is held (#53). limited.Accept waited for a slot before it
+// called Accept, and Close did not wake it. http.Server.Shutdown waits for Serve to return before it closes idle
+// connections or reads its context, so it waited for a held connection to close: 2 minutes for an idle keep-alive one.
+func TestShutdownHonorsBudget(t *testing.T) {
+	ln, err := listenLoopback("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	srv := &http.Server{IdleTimeout: time.Minute, Handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/hold" {
+			<-release
+		}
+	})}
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(limit(ln, 2)) }()
+	// both slots: a keep-alive connection, idle after one request, and one whose request is still being answered
+	var conns []net.Conn
+	for _, path := range []string{"/idle", "/hold"} {
+		c, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, c)
+		fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: gw\r\n\r\n", path)
+	}
+	c := conns[0]
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if resp, err := http.ReadResponse(bufio.NewReader(c), nil); err != nil || resp.Close {
+		t.Fatalf("the keep-alive request: %v %v", resp, err)
+	}
+	time.Sleep(100 * time.Millisecond) // the /hold request reaches its handler, and Serve waits for a slot
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	shut := make(chan error, 1)
+	go func() { shut <- srv.Shutdown(ctx) }()
+	select {
+	case err := <-shut:
+		t.Logf("Shutdown with a 500 ms budget and both slots held: %v after %v", err, time.Since(start).Round(time.Millisecond))
+		if d := time.Since(start); d > 2*time.Second {
+			t.Errorf("Shutdown took %v, past its 500 ms budget", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Errorf("Shutdown with a 500 ms budget had not returned after 5 s")
+		close(release) // free the slots, so Shutdown and Serve can end
+		for _, c := range conns {
+			c.Close()
+		}
+		<-shut
+		return
+	}
+	close(release)
+	for _, c := range conns {
+		c.Close()
+	}
+	if err := <-served; err != http.ErrServerClosed {
+		t.Errorf("Serve: %v", err)
+	}
+}
+
+// Shutdown stops every listener at once (#53). serve shut its servers down one at a time and closed the proxy's
+// listeners only after the last, so while the first server drained a request, the other listeners took new
+// connections and CONNECTs, and the second server's idle keep-alive connection still answered.
+func TestShutdownStopsEveryListener(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "agent-gateway-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	key := canary.Mint()
+	c, err := config.Parse([]byte(fmt.Sprintf(`{"listen":["127.0.0.1:0","127.0.0.1:0"],"proxy_listen":["127.0.0.1:0"],
+		"audit_log":"%s/audit.jsonl","upstreams":{"anthropic":{"key_env":"AGW_TEST_KEY"}},"sessions":[{"name":"s1","key":"%s"}],
+		"proxy":{"allow":["registry.test:443"]}}`, dir, key)), func(string) string { return realKey })
+	if err != nil {
+		t.Fatal(err)
+	}
+	addrs := make(chan string, 3)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, c, func(_ string, ln net.Listener) { addrs <- ln.Addr().String() }) }()
+	first, second, proxy := <-addrs, <-addrs, <-addrs
+	// the first listener: a request in flight until the test closes it, since its body never comes
+	held, err := net.Dial("tcp", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	fmt.Fprintf(held, "POST /anthropic/v1/messages HTTP/1.1\r\nHost: gw\r\nX-Api-Key: %s\r\nContent-Length: 100\r\n\r\n", key)
+	// the second: a keep-alive connection, idle after one request
+	idle, err := net.Dial("tcp", second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idle.Close()
+	io.WriteString(idle, "HEAD /anthropic/api/hello HTTP/1.1\r\nHost: gw\r\n\r\n")
+	br := bufio.NewReader(idle)
+	if resp, err := http.ReadResponse(br, &http.Request{Method: "HEAD"}); err != nil || resp.StatusCode != 200 || resp.Close {
+		t.Fatalf("the keep-alive request: %v %v", resp, err)
+	}
+	time.Sleep(100 * time.Millisecond) // the held request reaches its handler
+	cancel()
+	deadline := time.Now().Add(time.Second)
+	for _, l := range []struct{ name, addr string }{{"the second listener", second}, {"the proxy listener", proxy}} {
+		for {
+			c, err := net.Dial("tcp", l.addr)
+			if err != nil {
+				break
+			}
+			c.Close()
+			if time.Now().After(deadline) {
+				t.Errorf("%s still takes connections 1 s into the first listener's drain", l.name)
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	idle.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := br.ReadByte(); err != io.EOF {
+		t.Errorf("the second listener's idle keep-alive connection, during the first listener's drain: %v, want it closed", err)
+	}
+	select {
+	case <-done:
+		t.Fatal("serve returned with a request still in flight: there was no drain to test")
+	default:
+	}
+	held.Close() // the request ends, and so does the drain
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("serve did not stop")
+	}
+}
+
 // limit holds the n+1th connection until one closes.
 func TestLimit(t *testing.T) {
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")

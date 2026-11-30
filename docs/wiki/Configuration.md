@@ -18,7 +18,7 @@ This page lists every field, with its type, its default and the check that refus
 | Changing the config while the gateway runs | Not built. A change takes effect at the next start. Reload on `SIGHUP` is planned ([#17](https://github.com/dbabi/agent-gateway/issues/17)). |
 | A policy per session | Not built. One policy applies to every session. Planned ([#16](https://github.com/dbabi/agent-gateway/issues/16)). |
 | Sessions added while the gateway runs, with a time limit | Not built. Sessions live in the config file. Planned ([#15](https://github.com/dbabi/agent-gateway/issues/15)). |
-| Configs that pass `check` but cannot serve | Open bugs ([#51](https://github.com/dbabi/agent-gateway/issues/51), [#65](https://github.com/dbabi/agent-gateway/issues/65), [#66](https://github.com/dbabi/agent-gateway/issues/66)). Each case is listed under its field below. |
+| Configs that pass `check` but cannot serve | Open bugs ([#65](https://github.com/dbabi/agent-gateway/issues/65), [#66](https://github.com/dbabi/agent-gateway/issues/66)). Each case is listed under its field below. |
 
 ## Write and check a config
 
@@ -118,14 +118,15 @@ At `serve`:
 
 - `serve` checks each TCP listener again as it binds it, and binds only a loopback address.
 - A Unix socket's directory must exist. If it does not, `serve` stops with `bind: no such file or directory`.
-- If a socket file is already at the path, `serve` removes it and makes a new socket.
+- If a socket file is already at the path, `serve` dials it first. If a listener answers, such as a gateway that is still running, `serve` stops and leaves it alone: `agent-gateway: /run/agent-gateway/gw.sock is in use: another listener serves it`. If the dial is refused, the socket is stale, left by a gateway that stopped without removing it, and `serve` replaces it. Any other dial error also stops `serve`.
 - If any other kind of file is at the path, `serve` stops: `agent-gateway: /run/agent-gateway/gw.sock exists and is not a socket`.
+- `serve` binds every listener before it serves any. If one fails to bind, `serve` stops, and it removes only the sockets it made.
 
 Open bugs:
 
-- `check` accepts an entry used twice, in one list or across both. At `serve`, the later Unix listener takes the path from the earlier one, and a repeated TCP address stops `serve`. Fix planned: [#65](https://github.com/dbabi/agent-gateway/issues/65).
+- `check` accepts an entry used twice, in one list or across both. At `serve`, a repeated Unix path stops `serve` with `is in use`, and so does a repeated TCP address. Fix planned: [#65](https://github.com/dbabi/agent-gateway/issues/65).
 - `check` accepts a socket path too long to bind: more than 103 bytes on macOS, or more than 107 on Linux. `serve` then stops with `bind: invalid argument`. Fix planned: [#66](https://github.com/dbabi/agent-gateway/issues/66).
-- A second `serve` with the same config removes the running gateway's socket files. Agents can then no longer reach the running gateway through them. Fix planned: [#52](https://github.com/dbabi/agent-gateway/issues/52).
+- Two `serve`s started at the same moment on one stale socket can both find it stale. The second then replaces the first one's new socket. On macOS, a running gateway whose connection backlog is full refuses the dial, so its socket looks stale.
 
 ## `socket_mode`
 
@@ -347,20 +348,20 @@ Open bug: the gateway checks only the beta header of the vendor a request goes t
 
 ## `caps`
 
-Each cap is an integer.
+Each cap is an integer from 0 to its most.
 A missing cap, or 0, takes its default.
-A negative cap is refused: `config: caps: no cap may be negative`.
+A value below 0 or past the most is refused before it is used, so no cap can overflow and turn itself off: `config: caps.max_reply_bytes: 9223372036854775807: want 0 (the default) to 1073741824`.
 
-| Cap | Default | What it bounds | Past the cap |
-|---|---|---|---|
-| `max_body_bytes` | 33554432 (32 MiB) | A request body as sent, and again after gunzip | 413 `body_bytes`, or 413 `decoded_bytes` |
-| `max_reply_bytes` | 67108864 (64 MiB) | A reply, buffered or streamed | 502 `reply_bytes`, or the stream is cut |
-| `max_bodies` | 6 | Request bodies read and checked at once, across all sessions. One session holds at most half of them (at least 1). | The request waits up to 5 s, or half of `body_timeout_s` if that is shorter, then gets 503 `body_slots` |
-| `body_timeout_s` | 60 | Seconds for a request body to arrive in full, from the end of its headers. The headers have 30 s of their own. On the model API it is also the HTTP server's read timeout, from the start of a request: a last bound for a body that no handler reads. | 408 `read_timeout`, or the connection closes |
-| `max_conns` | 64 | On the model API: connections at once, on each listener. On the proxy: connections whose session key checked out, across all proxy listeners. Apart from those, with `require_session: false`, connections with no key. Apart from both, connections that have not sent their CONNECT yet. | On the model API, a new connection waits. On the proxy, a CONNECT gets 503 `too_many_conns`, and a new connection closes the one that has waited longest for its CONNECT. |
-| `session_requests` | 8 | Model requests in flight, per session | 429 `session_requests` |
-| `session_conns` | 32 | Proxy tunnels open, per session | 429 `session_conns` |
-| `proxy_idle_s` | 300 (5 minutes) | Seconds a tunnel may go with no byte moving either way. A long one-way download or upload is not idle. | The tunnel closes |
+| Cap | Default | Most | What it bounds | Past the cap |
+|---|---|---|---|---|
+| `max_body_bytes` | 33554432 (32 MiB) | 1073741824 (1 GiB) | A request body as sent, and again after gunzip | 413 `body_bytes`, or 413 `decoded_bytes` |
+| `max_reply_bytes` | 67108864 (64 MiB) | 1073741824 (1 GiB) | A reply, buffered or streamed | 502 `reply_bytes`, or the stream is cut |
+| `max_bodies` | 6 | 1048576 | Request bodies read and checked at once, across all sessions. One session holds at most half of them (at least 1). | The request waits up to 5 s, or half of `body_timeout_s` if that is shorter, then gets 503 `body_slots` |
+| `body_timeout_s` | 60 | 86400 (a day) | Seconds for a request body to arrive in full, from the end of its headers. The headers have 30 s of their own. On the model API it is also the HTTP server's read timeout, from the start of a request: a last bound for a body that no handler reads. | 408 `read_timeout`, or the connection closes |
+| `max_conns` | 64 | 1048576 | On the model API: connections at once, on each listener. On the proxy: connections whose session key checked out, across all proxy listeners. Apart from those, with `require_session: false`, connections with no key. Apart from both, connections that have not sent their CONNECT yet. | On the model API, a new connection waits. On the proxy, a CONNECT gets 503 `too_many_conns`, and a new connection closes the one that has waited longest for its CONNECT. |
+| `session_requests` | 8 | 1048576 | Model requests in flight, per session | 429 `session_requests` |
+| `session_conns` | 32 | 1048576 | Proxy tunnels open, per session | 429 `session_conns` |
+| `proxy_idle_s` | 300 (5 minutes) | 86400 (a day) | Seconds a tunnel may go with no byte moving either way. A long one-way download or upload is not idle. | The tunnel closes |
 
 The first four defaults are `DefaultCaps` in [internal/gateway/gateway.go](../../internal/gateway/gateway.go). The other four are set in [internal/config/config.go](../../internal/config/config.go).
 On the model API, a 429 refusal and a 503 `body_slots` carry `x-should-retry: true`, and every other refusal carries `false`.
@@ -368,7 +369,6 @@ A refusal sent before the request's body is read whole closes the connection, wi
 
 Open bugs:
 
-- `check` accepts values so large that they overflow. At `max_reply_bytes` 9223372036854775807, every buffered reply reaches the agent with its status and an empty body, and the cap never cuts a stream. A `body_timeout_s` above 9223372036 wraps around to some other timeout, or to none. Keep caps near their defaults. Fix planned: [#51](https://github.com/dbabi/agent-gateway/issues/51).
 - `max_bodies`: the canary scans run after the slot is freed, so the cap does not bound them ([#58](https://github.com/dbabi/agent-gateway/issues/58)).
 - `max_conns` on the model API: a connection takes a slot before its request headers are read, and they have 30 seconds. So connections with no key can hold every slot, 30 seconds at a time, with headers they never finish.
 - `max_conns` on the proxy is shared by every session: two sessions at the default `session_conns` (32) can fill the default 64, and starve a third. Set `max_conns` to at least the number of sessions times `session_conns`.
