@@ -341,7 +341,7 @@ A match found later cuts the stream.
 |---|---|---|
 | 1 | Auth failure: the vendor answered 401 or 403. | 502 `upstream`, with no vendor byte |
 | 2 | Header scan: the vendor's `Agent-Gateway-*` headers are dropped. Every other header value is checked. | 502 `upstream` for the real key, 502 `canary_reply` for a canary, and an alert |
-| 3 | Encoding: `Content-Encoding` must be absent or one `identity` value, and `Content-Type` may have at most one value. Every value goes to the agent, so every value is checked. | 502 `upstream` |
+| 3 | Encoding: `Content-Encoding` must be absent or one `identity` value, and `Content-Type` must name at most one type. A client may decode each coding listed, or read the body as any type listed. It reads two `Content-Type` lines as one value, joined by a comma, so a comma refuses the reply too. The type still picks step 5 or 6, not the request's `stream`: a reply labelled `text/event-stream` to a request without `stream` gets the stream checks, while the agent's SDK reads it as JSON ([#42](https://github.com/dbabi/agent-gateway/issues/42), [#56](https://github.com/dbabi/agent-gateway/issues/56)). | 502 `upstream` |
 | 4 | Headers out: every header passes, except the connection-level ones (such as `Connection` and `Transfer-Encoding`), `Content-Length` and `Set-Cookie`. | none |
 | 5 | A buffered reply, one that is not SSE or not a 2xx: the gateway reads it whole, then checks it. | 502 `reply_bytes`, `upstream` or `canary_reply`. A key or a canary also raises an alert. |
 | 6 | A stream, a 2xx SSE reply: the status line goes out first. Each read is checked before it passes. | The stream is cut, and an alert is raised. |
@@ -436,7 +436,7 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 | `reflect` | The reply held the real key. |
 | `canary_reply` | The reply held a canary. |
 | `encoding` | The vendor sent a compressed reply, or more than one `Content-Encoding` value. |
-| `content_type` | The vendor sent more than one `Content-Type` value. |
+| `content_type` | The vendor sent more than one `Content-Type` value: two lines, or one line that lists two types. |
 | `reply_bytes` | The reply passed `caps.max_reply_bytes`. |
 | `upstream_read` | Reading a buffered reply failed. |
 | `upstream_cut` | The vendor's stream broke. |

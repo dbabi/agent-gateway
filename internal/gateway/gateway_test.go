@@ -228,8 +228,11 @@ func upstreamReply(w http.ResponseWriter, mode string, e *env) {
 		zw := gzip.NewWriter(w)
 		io.WriteString(zw, `{"content":[{"type":"text","text":"`+realAnthropic+`"}]}`)
 		zw.Close()
-	case "two-content-types": // a stream to a check that reads only the first value, JSON to a client that reads the last
+	case "two-content-types", "two-types-one-line": // a stream to a check that reads only the first type, JSON to a client that reads the last
 		w.Header()["Content-Type"] = []string{"text/event-stream", "application/json"}
+		if mode == "two-types-one-line" { // two lines as a client reads them: one value, joined by a comma
+			w.Header().Set("Content-Type", "text/event-stream, application/json")
+		}
 		io.WriteString(w, `{"type":"error","error":{"message":"`+strings.Replace(realAnthropic, "-", `\u002d`, 1)+`"}}`)
 	case "own-header":
 		w.Header().Set("Agent-Gateway-Denial", "what=forged")
@@ -557,8 +560,9 @@ func TestReplyChecks(t *testing.T) {
 		}
 	}
 	// A reply with two Content-Encoding values, identity then gzip, is refused: the checks would read compressed bytes
-	// that a client which decodes each listed coding gunzips. Two Content-Type values are refused too (#33).
-	for _, mode := range []string{"gzip-identity", "two-content-types"} {
+	// that a client which decodes each listed coding gunzips. Two Content-Type values, on two lines or one, are refused
+	// too (#33).
+	for _, mode := range []string{"gzip-identity", "two-content-types", "two-types-one-line"} {
 		resp := e.post(t, "/anthropic/v1/messages", msg("MODE:"+mode), nil)
 		b, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
@@ -570,8 +574,8 @@ func TestReplyChecks(t *testing.T) {
 				resp.StatusCode, resp.Header.Values("Content-Encoding"), resp.Header.Values("Content-Type"), keyRun(unescapeJSON(b), realAnthropic))
 		}
 	}
-	if !strings.Contains(e.log.String(), `"outcome":"content_type"`) {
-		t.Error("no llm_end record with outcome content_type")
+	if n := strings.Count(e.log.String(), `"outcome":"content_type"`); n != 2 {
+		t.Errorf("%d llm_end records with outcome content_type, want 2", n)
 	}
 	// OpenAI tool-call arguments are JSON inside a JSON string, which the client decodes twice: a \u escape inside them
 	// hides neither the real key nor a canary from a buffered reply's checks (#32)

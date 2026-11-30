@@ -460,8 +460,10 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "encoding") // it was asked for identity, and can't be scanned
 		return 0, "encoding"
 	}
-	if ct := resp.Header.Values("Content-Type"); len(ct) > 1 {
-		log.Printf("%s: upstream sent %d Content-Type values", q.id, len(ct))
+	// a client reads two lines as one value, joined by a comma, so one line that lists two types is refused too (and
+	// so is a comma in a quoted parameter, which no vendor sends)
+	if ct := strings.Join(resp.Header.Values("Content-Type"), ","); strings.Contains(ct, ",") {
+		log.Printf("%s: upstream sent %d Content-Type values", q.id, strings.Count(ct, ",")+1)
 		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "content_type") // the checks read the body as one type only
 		return 0, "content_type"
 	}
