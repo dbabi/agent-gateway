@@ -72,7 +72,7 @@ The first step that fails answers the agent, and the vendor gets nothing.
 | 11 | [Key injection](#11-key-injection) | `Server.send` | none |
 | 12 | [Pinned dial](#12-pinned-dial) | `egress.Dialer.Transport` | 502 `upstream` |
 
-Steps 6 to 8 answer in the reverse order. `schema.Validate` runs first, while the request holds its body slot, but a canary gets its refusal first, then a beta, then the schema.
+Steps 6 to 8 answer in the reverse order. `schema.Validate` and then the canary scan run first, while the request holds its body slot, but a canary gets its refusal first, then a beta, then the schema.
 So a canary used as a JSON key name or a beta gets 403 `canary`, never a refusal that would quote it.
 
 ### Refusals
@@ -185,12 +185,8 @@ Sessions live in the config file. Short-lived session keys over an admin socket 
 | Model requests in flight | `caps.session_requests` | 8 | One session. The slot is held until the reply ends. | 429 `session_requests`, with `X-Should-Retry: true` |
 | Bodies read and checked at once | `caps.max_bodies` | 6 | All sessions. One session holds at most half of them (at least 1). | The request waits up to 5 s, or half of `caps.body_timeout_s` if that is shorter, then gets 503 `body_slots`, with `X-Should-Retry: true`. |
 
-A request takes one of its session's share of the body slots, then a body slot, before `readBody`. It gives both back after `schema.Validate`, or when `readBody` or `schema.Validate` panics.
+A request takes one of its session's share of the body slots, then a body slot, before `readBody`. It gives both back after the canary scan, the costliest check, or when `readBody`, `schema.Validate` or the scan panics.
 So one session that stalls its bodies holds only its share, and the other sessions still get slots.
-
-| Known limit | Issue |
-|---|---|
-| The canary scan runs after the body slot is given back, so `max_bodies` does not bound it. | [#58](https://github.com/dbabi/agent-gateway/issues/58) |
 
 ### 5. Body caps
 
@@ -268,7 +264,7 @@ Any other refused value, such as one with upper case or a space, gets only the m
 
 ### 8. Canary scan
 
-`Server.requestCanary` scans what would leave for the vendor:
+`Server.requestCanary` scans what would leave for the vendor, while the request still holds its body slot ([step 4](#4-slots)):
 
 1. The values of the forwarded headers ([step 11](#11-key-injection)), then the checked body, as one stream.
 2. If the body holds a backslash, the body again with its JSON escapes decoded (`unescapeJSON`). That is the body as the vendor's JSON parser reads it.

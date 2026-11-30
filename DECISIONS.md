@@ -273,3 +273,9 @@ Each decision, and why. Newest last.
     whole (37), so each batch that goes out, and the rest at the stream's end, is now checked first with its JSON
     escapes decoded once and twice, by the reflect matcher and a canary scanner, as a buffered reply is. It needs no
     hold-back of its own: no byte goes out before its event is checked, and a JSON escape never spans two lines.
+41. **The body slots bound the canary scans too** (#58). A request gave its body slot back after `schema.Validate`,
+    before `requestCanary`, the costliest check: a pass over the body raw and one over each JSON-decoded copy of it.
+    So the scans at once were bounded by sessions times `session_requests`, not by `max_bodies`: with `max_bodies` 1,
+    4 requests of one session scanned at once (results/gateway/body-cap-scan/). The scan now runs while the request
+    holds its slot, given back by the same defer, so `max_bodies` bounds the bodies read and checked at once, as
+    README.md says. A slot is held longer, so a request may wait longer for one, up to the same 5 s.

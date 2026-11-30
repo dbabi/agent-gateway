@@ -174,11 +174,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	var c schema.Checked
 	var rj *schema.Rejection
+	var slot string
 	err := func() error {
 		defer func() { <-s.bodies; <-share }() // on a panic too: a slot not given back is lost for good
 		body, err := s.readBody(w, r, q.start)
 		if err == nil {
 			c, rj = schema.Validate(ep, body, s.Policy)
+			slot = s.requestCanary(r, q.session, c.Body) // the costliest check, so within the slot too
 		}
 		return err
 	}()
@@ -195,7 +197,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return // the client went away
 	}
 	// the canaries first: a refusal of the betas or the schema would quote a canary used as a beta or a key name
-	if slot := s.requestCanary(r, q.session, c.Body); slot != "" {
+	if slot != "" {
 		s.deny(w, q, http.StatusForbidden, "canary", "", "", slot)
 		return
 	}

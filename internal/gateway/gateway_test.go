@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -652,6 +653,70 @@ func TestBodyTimeoutFromArrival(t *testing.T) {
 	}
 	if got := <-b; got != "408 read_timeout" {
 		t.Errorf("the request that waited 1 s for its slot, its body done 3.5 s after it arrived: %s, want 408 read_timeout", got)
+	}
+}
+
+// The body slots bound the canary scans too, the costliest check (#58). With MaxBodies 1 and 4 requests in flight,
+// each a body that still holds escapes after one JSON decode, so it is scanned raw and in two decoded views, a sample
+// of every goroutine's stack, taken until all 4 are done, never finds two of them inside requestCanary.
+func TestCanaryScanUnderBodyCap(t *testing.T) {
+	e := newEnv(t, func(s *Server) { s.Caps.MaxBodies = 1 })
+	body := msg(strings.Repeat(`say "hi"\n`, 16<<10)) // 224 KiB on the wire, as `say \"hi\"\\n`
+	results := make(chan string, 4)
+	for range 4 { // the session's cap of requests in flight
+		go func() {
+			r, _ := http.NewRequest("POST", e.gw.URL+"/anthropic/v1/messages", strings.NewReader(body))
+			r.Header.Set("X-Api-Key", e.key)
+			resp, err := http.DefaultClient.Do(r)
+			if err != nil {
+				results <- err.Error()
+				return
+			}
+			status, what, _ := denial(t, resp)
+			results <- strings.TrimSpace(fmt.Sprintf("%d %s", status, what))
+		}()
+	}
+	// in counts the goroutines whose stack, in a dump of every goroutine's, holds fn
+	in := func(dump, fn string) int {
+		n := 0
+		for _, g := range strings.Split(dump, "\n\n") {
+			if strings.Contains(g, fn) {
+				n++
+			}
+		}
+		return n
+	}
+	buf := make([]byte, 4<<20)
+	var got []string
+	samples, scanning, most, mostRead := 0, 0, 0, 0
+	for len(got) < 4 {
+		select {
+		case s := <-results:
+			got = append(got, s)
+			continue
+		default:
+		}
+		dump := string(buf[:runtime.Stack(buf, true)])
+		samples++
+		n := in(dump, "gateway.(*Server).requestCanary(")
+		if n > 0 {
+			scanning++
+		}
+		most = max(most, n)
+		mostRead = max(mostRead, in(dump, "gateway.(*Server).readBody(")+in(dump, "schema.Validate("))
+	}
+	t.Logf("%d samples while 4 requests were in flight, %d of them with a goroutine in requestCanary. Most goroutines at "+
+		"once in requestCanary: %d; in readBody or schema.Validate: %d. The requests got %v", samples, scanning, most, mostRead, got)
+	for _, s := range got {
+		if s != "200" {
+			t.Errorf("a request got %s, want 200", s)
+		}
+	}
+	if scanning == 0 {
+		t.Fatal("no sample found a goroutine in requestCanary: the test measured nothing")
+	}
+	if most > 1 {
+		t.Errorf("%d goroutines at once in requestCanary with MaxBodies 1", most)
 	}
 }
 

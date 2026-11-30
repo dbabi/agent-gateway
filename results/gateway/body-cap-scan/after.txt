@@ -1,0 +1,22 @@
+# #58 after the fix: requestCanary runs while the request holds its body slot, so with MaxBodies 1 and 4 requests in
+# flight, at most 1 goroutine is ever in requestCanary, and every request still gets 200.
+# code: branch issue-58-gateway-low, the commit that adds this file
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 19.92 21.50 19.68, written 2026-11-30T23:04Z from the run below
+# fake keys only
+
+# go test -race -count=1 -v -run TestCanaryScanUnderBodyCap ./internal/gateway/
+=== RUN   TestCanaryScanUnderBodyCap
+    gateway_test.go:708: 4100 samples while 4 requests were in flight, 2282 of them with a goroutine in requestCanary. Most goroutines at once in requestCanary: 1; in readBody or schema.Validate: 1. The requests got [200 200 200 200]
+--- PASS: TestCanaryScanUnderBodyCap (0.96s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	2.689s
+# go test -count=1 -v -run TestCanaryScanUnderBodyCap ./internal/gateway/
+=== RUN   TestCanaryScanUnderBodyCap
+    gateway_test.go:708: 1222 samples while 4 requests were in flight, 1046 of them with a goroutine in requestCanary. Most goroutines at once in requestCanary: 1; in readBody or schema.Validate: 1. The requests got [200 200 200 200]
+--- PASS: TestCanaryScanUnderBodyCap (0.26s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	0.761s
+# go test -race -count=20 -run TestCanaryScanUnderBodyCap ./internal/gateway/
+ok  	github.com/dbabi/agent-gateway/internal/gateway	26.228s
+# go test -race -count=5 -cpu 1 -run TestCanaryScanUnderBodyCap ./internal/gateway/
+ok  	github.com/dbabi/agent-gateway/internal/gateway	5.767s

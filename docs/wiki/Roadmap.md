@@ -102,7 +102,7 @@ The first code audit found 44 problems in v0: 12 high priority, 18 medium and 14
 
 | Issue | Part | Problem |
 |---|---|---|
-| [#58](https://github.com/dbabi/agent-gateway/issues/58) | Gateway | The body slot is freed before the canary scans, so the cap on body slots does not cover the costliest check. |
+| [#58](https://github.com/dbabi/agent-gateway/issues/58) | Gateway | **Fixed.** The body slot was freed before the canary scans, so the cap on body slots did not cover the costliest check. Now a request holds its body slot until its canary scan is done. |
 | [#59](https://github.com/dbabi/agent-gateway/issues/59) | Gateway | Both vendors' beta headers go to either vendor, and only the target vendor's header is checked. |
 | [#60](https://github.com/dbabi/agent-gateway/issues/60) | Gateway | A body read error that is not a cap gets 200 OK, with no body and no audit record. |
 | [#61](https://github.com/dbabi/agent-gateway/issues/61) | Tests | The reply tests skip OpenAI replies, reads that end mid-line, upstream breaks and canaries in headers. |
