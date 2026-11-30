@@ -2,6 +2,7 @@ package egress
 
 import (
 	"bufio"
+	"container/list"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -45,8 +46,7 @@ type Proxy struct {
 	once  sync.Once
 	slots chan struct{}
 	mu    sync.Mutex
-	heads []net.Conn // a ring of the connections whose head has not come yet; heads[next] is the oldest
-	next  int
+	heads list.List // the connections whose head has not come yet, oldest first
 }
 
 const (
@@ -86,16 +86,13 @@ func (p *Proxy) Serve(ln net.Listener) error {
 // ServeConn answers one connection: one request, then a tunnel or a refusal.
 func (p *Proxy) ServeConn(c net.Conn) {
 	defer c.Close()
-	p.once.Do(func() {
-		n := max(p.MaxConns, 1)
-		p.slots, p.heads = make(chan struct{}, n), make([]net.Conn, n)
-	})
-	i := p.awaitHead(c)
+	p.once.Do(func() { p.slots = make(chan struct{}, max(p.MaxConns, 1)) })
+	w := p.awaitHead(c)
 	lr := &io.LimitedReader{R: c, N: maxHead}
 	br := bufio.NewReaderSize(lr, maxRecord) // room to peek a tunnel's first record
 	c.SetReadDeadline(time.Now().Add(headTimeout))
 	req, err := http.ReadRequest(br)
-	if !p.headCame(c, i) || err != nil {
+	if !p.headCame(w) || err != nil {
 		return // no request, or a newer connection closed this one: nothing to answer
 	}
 	c.SetReadDeadline(time.Time{})
@@ -219,28 +216,29 @@ func (p *Proxy) ServeConn(c net.Conn) {
 		"down": got + tgot, "ms": time.Since(start).Milliseconds()})
 }
 
-// awaitHead puts c in the ring of connections whose head has not come yet, and returns its place. The one whose place
-// it takes is closed: the oldest, and a client sends its head at once, so that one is likely to send none.
-func (p *Proxy) awaitHead(c net.Conn) int {
+// awaitHead adds c to the connections whose head has not come yet. If MaxConns of them wait already, the one that has
+// waited longest is closed: a client sends its head at once, so that one is likely to send none.
+func (p *Proxy) awaitHead(c net.Conn) *list.Element {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	i := p.next
-	p.next = (i + 1) % len(p.heads)
-	if old := p.heads[i]; old != nil {
-		old.Close()
+	if p.heads.Len() >= max(p.MaxConns, 1) {
+		old := p.heads.Front()
+		p.heads.Remove(old)
+		old.Value.(net.Conn).Close()
+		old.Value = nil // its headCame is false
 	}
-	p.heads[i] = c
-	return i
+	return p.heads.PushBack(c)
 }
 
-// headCame takes c out of the ring. It is false if a newer connection took c's place, and closed it.
-func (p *Proxy) headCame(c net.Conn, i int) bool {
+// headCame takes w out of the connections whose head has not come yet. It is false if a newer one closed w's to make
+// room.
+func (p *Proxy) headCame(w *list.Element) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.heads[i] != c {
+	if w.Value == nil {
 		return false
 	}
-	p.heads[i] = nil
+	p.heads.Remove(w)
 	return true
 }
 

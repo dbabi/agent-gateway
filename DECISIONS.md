@@ -134,11 +134,13 @@ Each decision, and why. Newest last.
 28. **A proxy connection takes a box-wide slot only once its session key checks out** (#49). It took one as it was
     accepted, and had 30 s to send its head, so `max_conns` silent connections with no key starved every session
     with 503 `too_many_conns`. The slot is now taken after the key check (after the head, with `require_session:
-    false`), and the head has 5 s: a client sends its CONNECT at once. Until then a connection waits in a ring of
-    `max_conns` places, and a new one closes the one whose place it takes, the oldest. A cap that refused new
-    connections once full would let silent ones starve the sessions again, 5 s at a time; with the ring, a
-    session's CONNECT is lost only if `max_conns` connections arrive while its head is on its way. Silent
-    connections no longer get a refusal or an audit record each. Not done: the config does not refuse a
+    false`), and the head has 5 s: a client sends its CONNECT at once. Until then a connection is one of at most
+    `max_conns` that wait for theirs, and past that a new one closes the one that has waited longest. A cap that
+    refused new connections once full would let silent ones starve the sessions again, 5 s at a time; with this one,
+    a session's CONNECT is lost only if `max_conns` connections arrive while its head is on its way, and all but the
+    last of them still wait for theirs. Only those count: a ring of `max_conns` places, which closed whatever it found
+    where a new one went, closed a connection that waited alone once `max_conns` more had come and sent their heads.
+    Silent connections no longer get a refusal or an audit record each. Not done: the config does not refuse a
     `max_conns` below sessions times `session_conns`, so two sessions at the defaults can still fill the 64 slots.
 29. **An IPv6 answer is public only in global unicast, or under NAT64 with a public IPv4 address in it** (#50). The
     IPv6 check was a list of special-purpose ranges, so any address it did not list passed: `::169.254.169.254` and

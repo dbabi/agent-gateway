@@ -460,8 +460,8 @@ func TestProxyCaps(t *testing.T) {
 }
 
 // TestUnauthDoesNotStarve: a connection takes a box-wide slot only once its session key checks out. Until its head
-// comes it waits among at most MaxConns others, and a new one closes the oldest, so connections that send nothing
-// can't starve a session's CONNECT (#49).
+// comes it is one of at most MaxConns that wait for theirs, and past that a new one closes the oldest, so connections
+// that send nothing can't starve a session's CONNECT (#49).
 func TestUnauthDoesNotStarve(t *testing.T) {
 	h := newHarness(t, nil)
 	n := h.p.MaxConns
@@ -502,6 +502,41 @@ func TestUnauthDoesNotStarve(t *testing.T) {
 	c.Write([]byte("still open"))
 	if _, err := io.ReadFull(br, make([]byte, len(hello)+len("still open"))); err != nil {
 		t.Fatalf("the tunnel after %d more silent connections: %v", n, err)
+	}
+}
+
+// TestHeadWait: a connection has 5 s to send its CONNECT head. It is closed sooner only to make room, when MaxConns
+// connections wait for theirs and one more comes: the ones that sent theirs meanwhile don't count (#49).
+func TestHeadWait(t *testing.T) {
+	const want = 5 * time.Second // the head timeout the docs promise, not headTimeout: a change to it must fail here
+	h := newHarness(t, func(p *Proxy) { p.MaxConns = 2 })
+	start := time.Now()
+	a, err := net.Dial("tcp", h.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	time.Sleep(50 * time.Millisecond) // a waits for its head
+	for range 2 * h.p.MaxConns {      // twice MaxConns connections come and send theirs at once
+		resp, c, _ := h.connect(t, "pub.example:443", "")
+		c.Close()
+		if resp.StatusCode != 407 {
+			t.Fatalf("a CONNECT with no key: %s", resp.Status)
+		}
+	}
+	b, err := net.Dial("tcp", h.addr) // a and b wait: MaxConns of them, none past it
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	a.SetReadDeadline(start.Add(10 * time.Second))
+	n, err := a.Read(make([]byte, 1))
+	took := time.Since(start)
+	t.Logf("a silent connection, while %d others sent their heads and 1 more waits for its own: read %d, %v after %v",
+		2*h.p.MaxConns, n, err, took.Round(time.Millisecond))
+	if n != 0 || err != io.EOF || took < want || took > want+time.Second {
+		t.Fatalf("the silent connection ended after %v with %v, want EOF at its %v head timeout", took.Round(time.Millisecond),
+			err, want)
 	}
 }
 
