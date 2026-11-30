@@ -273,11 +273,8 @@ Any other value is refused: `config: policy.server_tools: "web_crawl": want one 
 - The audit record of each forwarded request lists the families it used, in `server_tools`.
 - Codex's own search tool, `{"type": "tool_search", "execution": "client"}`, runs inside Codex. It passes without this field. Only a vendor-run `tool_search` needs it.
 - `mcp` is not a family here, and is refused like any other unknown value. Only [`mcp_servers`](#mcp_servers) opens MCP, and only for Anthropic.
-
-Open bugs:
-
-- The gateway does not check an open tool's own settings. With `code_interpreter` open, a container id or `file_ids` passes. With `file_search` open, `vector_store_ids` passes. Fix planned: [#46](https://github.com/dbabi/agent-gateway/issues/46).
-- Some families work for one turn only: the next turn's replay of their output is refused. With `tool_search` open, Codex's client-run search calls are refused too. Fix planned: [#44](https://github.com/dbabi/agent-gateway/issues/44).
+- A later turn sends back an open family's own blocks and items as the vendor sent them: search results, code output, citations. Each family's have a closed shape. Those of a family that is not open are refused.
+- An open tool's settings may not name state kept on the vendor's side. A `code_interpreter` `container` must be a new one, `{"type": "auto"}`, with `memory_limit` if you want one. A container id, `file_ids` (in a `container` too), `files`, `container_id` and `vector_store_ids` are refused with 403 `field`, at their JSON pointer, such as `/tools/0/vector_store_ids`. So are `parameters`, `input_schema`, `function` and `tools`, where the URL scan skips a client tool's schema. That refuses Anthropic's pinned MCP tool listing, `mcp_toolset.tools`, too. No policy field lists vector stores, so `file_search` can search none yet.
 
 ### `url_images` and `url_documents`
 
@@ -361,10 +358,10 @@ A value below 0 or past the most is refused before it is used, so no cap can ove
 | `max_reply_bytes` | 67108864 (64 MiB) | 1073741824 (1 GiB) | A reply, buffered or streamed | 502 `reply_bytes`, or the stream is cut |
 | `max_bodies` | 6 | 1048576 | Request bodies read and checked at once, across all sessions. One session holds at most half of them (at least 1). | The request waits up to 5 s, or half of `body_timeout_s` if that is shorter, then gets 503 `body_slots` |
 | `body_timeout_s` | 60 | 86400 (a day) | Seconds for a request body to arrive in full, from the end of its headers. The headers have 30 s of their own. On the model API it is also the HTTP server's read timeout, from the start of a request: a last bound for a body that no handler reads. | 408 `read_timeout`, or the connection closes |
-| `max_conns` | 64 | 1048576 | On the model API: connections at once, on each listener. On the proxy: connections at once, across all proxy listeners. | On the model API, a new connection waits. On the proxy, it gets 503 `too_many_conns`. |
+| `max_conns` | 64 | 1048576 | On the model API: connections at once, on each listener. On the proxy: connections whose session key checked out, across all proxy listeners. Apart from those, with `require_session: false`, connections with no key. Apart from both, connections that have not sent their CONNECT yet. | On the model API, a new connection waits. On the proxy, a CONNECT gets 503 `too_many_conns`, and a new connection closes the one that has waited longest for its CONNECT. |
 | `session_requests` | 8 | 1048576 | Model requests in flight, per session | 429 `session_requests` |
 | `session_conns` | 32 | 1048576 | Proxy tunnels open, per session | 429 `session_conns` |
-| `proxy_idle_s` | 300 (5 minutes) | 86400 (a day) | Seconds either direction of a tunnel may go without a byte | The tunnel closes |
+| `proxy_idle_s` | 300 (5 minutes) | 86400 (a day) | Seconds a tunnel may go with no byte moving either way. A long one-way download or upload is not idle. | The tunnel closes |
 
 The first four defaults are `DefaultCaps` in [internal/gateway/gateway.go](../../internal/gateway/gateway.go). The other four are set in [internal/config/config.go](../../internal/config/config.go).
 On the model API, a 429 refusal and a 503 `body_slots` carry `x-should-retry: true`, and every other refusal carries `false`.
@@ -374,8 +371,7 @@ Open bugs:
 
 - `max_bodies`: the canary scans run after the slot is freed, so the cap does not bound them ([#58](https://github.com/dbabi/agent-gateway/issues/58)).
 - `max_conns` on the model API: a connection takes a slot before its request headers are read, and they have 30 seconds. So connections with no key can hold every slot, 30 seconds at a time, with headers they never finish.
-- `max_conns` on the proxy: a connection takes a slot before its session key is checked. So connections with no key can hold every slot, 30 seconds at a time. Two sessions at the default `session_conns` also fill the default 64. Fix planned: [#49](https://github.com/dbabi/agent-gateway/issues/49).
-- `proxy_idle_s` times each direction alone. A download where the client sends nothing for longer than `proxy_idle_s` is cut while bytes still flow down. A long upload is cut the same way. Fix planned: [#47](https://github.com/dbabi/agent-gateway/issues/47).
+- `max_conns` on the proxy is shared by every session: two sessions at the default `session_conns` (32) can fill the default 64, and starve a third. Set `max_conns` to at least the number of sessions times `session_conns`.
 
 ### Limits you cannot set
 
@@ -385,17 +381,29 @@ Open bugs:
 | JSON values in a request body | 262144 |
 | `Content-Encoding` of a request body | `identity` or `gzip` |
 | Request headers on the model API | 64 KiB, sent within 30 seconds |
-| A CONNECT request to the proxy | 16 KiB, sent within 30 seconds |
+| A CONNECT request to the proxy | 16 KiB, sent within 5 seconds |
 
 ## `proxy`
 
 The proxy is a CONNECT proxy for package registries.
-These settings apply only when `proxy_listen` has an entry.
+These settings apply only when `proxy_listen` has an entry, except `nat64_prefixes`, which the gateway's own connections to the vendors use too.
 
 | Field | Type | Default | What it is |
 |---|---|---|---|
 | `allow` | list of strings | `[]` | The `host:port` targets a CONNECT may reach, and no others |
 | `require_session` | boolean | `true` | Whether a CONNECT must carry a session key |
+| `nat64_prefixes` | list of strings | `[]` | Your network's own NAT64 prefixes, such as `2001:db8:64::/96`. See [`nat64_prefixes`](#nat64_prefixes). |
+
+### `nat64_prefixes`
+
+On an IPv6-only host, NAT64 reaches IPv4 hosts through IPv6 addresses that carry the IPv4 address under a prefix (RFC 6052).
+The proxy knows the well-known prefix, `64:ff9b::/96`: an answer under it is public only if the IPv4 address it carries is public.
+If your NAT64 uses a prefix of its own, list it here, and its answers get the same check.
+Without it, an answer under that prefix that carries a private address, such as `169.254.169.254`, counts as public when the prefix is in `2000::/3`.
+An answer under a listed prefix is checked by its IPv4 address alone, even when the prefix is a unique-local one such as `fd00:64::/96`.
+
+Each entry is an IPv6 prefix of length 32, 40, 48, 56, 64 or 96, with no bits set past its length.
+`2001:db8:64::/33` gives `config: proxy.nat64_prefixes: "2001:db8:64::/33": a NAT64 prefix is /32, /40, /48, /56, /64 or /96 (RFC 6052)`.
 
 ### `allow`
 
@@ -446,8 +454,8 @@ Open bugs:
 ### `require_session`
 
 - `true`, the default: a CONNECT must carry a session key in `Proxy-Authorization`. [How an agent sends its key](#how-an-agent-sends-its-key) shows how. Without a known key, it gets 407 `proxy_auth`.
-- `false`: a CONNECT with no key is served. Any local process that can reach a proxy listener can then use the proxy.
-- With `false`, a CONNECT with no key has an empty session in its audit record. `session_conns` does not apply to it.
+- `false`: a CONNECT with no key, or a wrong one, is served. Any local process that can reach a proxy listener can then use the proxy.
+- With `false`, a CONNECT with no key has an empty session in its audit record. `session_conns` does not apply to it. It takes its slot from `max_conns` more that only such connections share, so they can't take a session's.
 - When `proxy_listen` has an entry, `false` logs `WARNING proxy.require_session is false: any local process may use the proxy`.
 
 ## `unsafe_test_hosts`

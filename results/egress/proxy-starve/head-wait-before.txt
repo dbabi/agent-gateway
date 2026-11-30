@@ -1,0 +1,10 @@
+# go test -race -count=1 -v -run '^TestHeadWait$' ./internal/egress/
+# branch issue-47-egress at 1280167, with internal/egress/proxy.go as 1280167 has it (go test -overlay), so the
+# ring of max_conns places, and this branch's test; MaxConns 2; go version go1.26.11 darwin/arm64
+=== RUN   TestHeadWait
+    egress_test.go:535: a silent connection, while 4 others sent their heads and 1 more waits for its own: read 0, EOF after 55ms
+    egress_test.go:538: the silent connection ended after 55ms with EOF, want EOF at its 5s head timeout
+--- FAIL: TestHeadWait (0.06s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.583s
+FAIL

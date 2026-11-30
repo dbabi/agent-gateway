@@ -64,6 +64,9 @@ type Dialer struct {
 	// Fixed answers a name with these addresses and no lookup or check: config's unsafe_test_hosts, for stand-in
 	// upstreams on loopback. Empty in production.
 	Fixed map[string][]netip.Addr
+	// NAT64 are the network's own NAT64 prefixes (config's proxy.nat64_prefixes): an answer under one is public only if
+	// the IPv4 address it carries is, as under the well-known 64:ff9b::/96.
+	NAT64 []netip.Prefix
 	dial  func(ctx context.Context, network, addr string) (net.Conn, error) // tests; nil is a net.Dialer
 }
 
@@ -94,7 +97,7 @@ func (d *Dialer) Addrs(ctx context.Context, host string) ([]netip.Addr, error) {
 	var out []netip.Addr
 	for _, a := range as {
 		a = a.Unmap()
-		if why := CheckAddr(a); why != "" {
+		if why := CheckAddr(a, d.NAT64...); why != "" {
 			return nil, &Refused{Reason: NonPublic, Err: fmt.Errorf("%s answered %s (%s)", host, a, why)}
 		}
 		if !containsAddr(out, a) {

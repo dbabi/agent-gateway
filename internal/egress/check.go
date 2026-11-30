@@ -26,6 +26,7 @@ var (
 
 var (
 	private4, private6 = prefixes(Private4), prefixes(Private6)
+	global6            = netip.MustParsePrefix("2000::/3") // RFC 4291's global unicast: no other IPv6 answer is public
 	nat64              = netip.MustParsePrefix("64:ff9b::/96")
 	sixToFour          = netip.MustParsePrefix("2002::/16") // RFC 3056: the IPv4 address is bits 16-47
 )
@@ -47,9 +48,11 @@ func inAny(a netip.Addr, ps []netip.Prefix) bool {
 	return false
 }
 
-// CheckAddr returns "" for a public address, else the failed check's name: the address is in a special-purpose
-// range, or it wraps one under the well-known NAT64 prefix or 6to4.
-func CheckAddr(a netip.Addr) string {
+// CheckAddr returns "" for a public address, else the failed check's name. An IPv4 address is public outside the
+// special-purpose ranges. An IPv6 address is public under the well-known NAT64 prefix, or one of nat64s (a network's
+// own, RFC 6052), if the IPv4 address it carries is. Any other IPv6 address is public only in 2000::/3, outside the
+// special-purpose ranges, and not wrapping a private IPv4 address under 6to4.
+func CheckAddr(a netip.Addr, nat64s ...netip.Prefix) string {
 	if a.Zone() != "" {
 		return "zoned"
 	}
@@ -59,11 +62,19 @@ func CheckAddr(a netip.Addr) string {
 		}
 		return ""
 	}
+	for _, p := range append([]netip.Prefix{nat64}, nat64s...) {
+		if v4, ok := embedded4(a, p); ok {
+			if inAny(v4, private4) {
+				return "nat64_private"
+			}
+			return ""
+		}
+	}
 	if inAny(a, private6) {
 		return "private6"
 	}
-	if v4, ok := embedded4(a, nat64); ok && inAny(v4, private4) {
-		return "nat64_private"
+	if !global6.Contains(a) {
+		return "not_global6"
 	}
 	if b := a.As16(); sixToFour.Contains(a) && inAny(netip.AddrFrom4([4]byte(b[2:6])), private4) {
 		return "6to4_private"
@@ -71,15 +82,35 @@ func CheckAddr(a netip.Addr) string {
 	return ""
 }
 
-// embedded4 is the IPv4 address a carries under NAT64 prefix p (RFC 6052 2.2: /32, /40, /48, /56, /64 or /96, with
-// bits 64-71 skipped).
-func embedded4(a netip.Addr, p netip.Prefix) (netip.Addr, bool) {
-	switch p.Bits() {
-	case 32, 40, 48, 56, 64, 96:
-	default:
-		return netip.Addr{}, false
+// ParseNAT64 accepts a network's own NAT64 prefix: IPv6, /32, /40, /48, /56, /64 or /96 (RFC 6052 2.2), with no bit
+// set past its length.
+func ParseNAT64(s string) (netip.Prefix, error) {
+	p, err := netip.ParsePrefix(s)
+	switch {
+	case err != nil:
+		return netip.Prefix{}, err
+	case !p.Addr().Is6() || p.Addr().Is4In6():
+		return netip.Prefix{}, fmt.Errorf("%q is no IPv6 prefix", s)
+	case !nat64Len(p.Bits()):
+		return netip.Prefix{}, fmt.Errorf("%q: a NAT64 prefix is /32, /40, /48, /56, /64 or /96 (RFC 6052)", s)
+	case p != p.Masked():
+		return netip.Prefix{}, fmt.Errorf("%q has bits set past /%d", s, p.Bits())
 	}
-	if !a.Is6() || a.Is4In6() || !p.Contains(a) {
+	return p, nil
+}
+
+// nat64Len tells whether bits is a NAT64 prefix length that RFC 6052 2.2 allows.
+func nat64Len(bits int) bool {
+	switch bits {
+	case 32, 40, 48, 56, 64, 96:
+		return true
+	}
+	return false
+}
+
+// embedded4 is the IPv4 address a carries under NAT64 prefix p (RFC 6052 2.2, with bits 64-71 skipped).
+func embedded4(a netip.Addr, p netip.Prefix) (netip.Addr, bool) {
+	if !nat64Len(p.Bits()) || !a.Is6() || a.Is4In6() || !p.Contains(a) {
 		return netip.Addr{}, false
 	}
 	b := a.As16()

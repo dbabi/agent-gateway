@@ -1,0 +1,17 @@
+# go test -count=1 -run 'TestReplayTurn2' -v ./internal/schema/
+# before (review of #44): internal/schema/schema.go as at 45bb614 (this branch), with this commit's test: each family's turn 2
+# as the vendors' SDKs shape it (openai-python d46cf5b, anthropic-sdk-typescript 3ece9e3). Fake ids only.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 20.09 30.91 31.99
+=== RUN   TestReplayTurn2
+    policy_test.go:234: web_search turn 2 on anthropic, web_search allowed: {What:field Ptr:/messages/1/content/0/caller Name: Wording:messages.1.content.0.caller: Extra inputs are not permitted Limit:0}
+    policy_test.go:234: web_search turn 2 on openai, web_search allowed: {What:field Ptr:/input/4/action/url Name: Wording:input.4.action.url: Input should be a valid string Limit:0}
+    policy_test.go:234: web_fetch turn 2 on anthropic, web_fetch allowed: {What:field Ptr:/messages/1/content/0/caller Name: Wording:messages.1.content.0.caller: Extra inputs are not permitted Limit:0}
+    policy_test.go:234: tool_search turn 2 on anthropic, tool_search allowed: {What:field Ptr:/messages/1/content/3/content/error_message Name: Wording:messages.1.content.3.content.error_message: Extra inputs are not permitted Limit:0}
+    policy_test.go:234: tool_search turn 2 on openai, tool_search allowed: {What:field Ptr:/input/1/call_id Name: Wording:input.1.call_id: Input should be a valid string Limit:0}
+    policy_test.go:234: image_generation turn 2 on openai, image_generation allowed: {What:field Ptr:/input/1/action Name: Wording:input.1.action: Extra inputs are not permitted Limit:0}
+    policy_test.go:234: computer_use turn 2 on openai, computer_use allowed: {What:field Ptr:/input/3/action Name: Wording:input.3.action: Input should be an object Limit:0}
+    policy_test.go:234: mcp turn 2 on anthropic, mcp allowed: {What:field Ptr:/messages/1/content/1/content/0/citations Name: Wording:messages.1.content.1.content.0.citations: Extra inputs are not permitted Limit:0}
+--- FAIL: TestReplayTurn2 (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.427s
+FAIL

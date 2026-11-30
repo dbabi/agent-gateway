@@ -117,12 +117,93 @@ Each decision, and why. Newest last.
     the connection closes. `HEAD /anthropic/api/hello` with a body is a 404, not the probe. The server's
     `ReadTimeout` is `body_timeout_s`, a last bound for any body no handler reads; `readBody` lifts its own deadline
     for the reply, so a stream outlives it. There is no `WriteTimeout`: it would cut a long stream.
-26. **Each cap has a most, checked before it is used** (#51). `max_reply_bytes` 2^63-1 passed `check`, and the
+26. **Each server-tool family's output, sent back on a later turn, has a closed schema of its own** (#44). The
+    gateway picked a family by a type's name prefix and checked the blocks and items against one loose schema per
+    vendor, before the client's own types. With `tool_search` allowed, Codex's own `tool_search_call` reached that
+    schema, so every Codex turn after a client search got a 400 and skipped the URL scan. Code execution's
+    sub-tools, MCP's `mcp_tool_use` and OpenAI's `computer_call` matched no family, and fields the vendors send
+    (`is_error`, `revised_prompt`) were refused while the rest stayed open. Now a client type is checked as the
+    client's first. Each family's blocks, citations and items are listed by type, with the family that made them (a
+    `server_tool_use` by its name, sub-tools included), and each is closed: in the shapes of the SDKs generated from
+    the vendors' OpenAPI specs (openai-python `ResponseInputItemParam` at d46cf5b and anthropic-sdk-typescript
+    `BetaContentBlockParam` at 3ece9e3, read on github.com), and the types Claude Code 2.1.332 and Codex 0.172.0 read.
+    That includes a server tool's `caller` (programmatic tool calling), image generation's settings, a batch of
+    computer `actions`, and OpenAI's server-run `tool_search_call` and `tool_search_output`: with `tool_search`
+    allowed they may say `"execution":"server"` with a null `call_id`, and are checked as the client's are, so the URL
+    scan reads them and the output's tools are a tools list. A field the vendor may send as null may come back null.
+    A fetched document must be inline, never a `url` source. An MCP result's text may come back with `citations:
+    null`, and a citation in it is refused. `computer_call_output`, the client's screenshot, passes only with
+    `computer_use` allowed. Limit: a field a vendor adds later gets a 400 on the next turn. Not listed: MCP tool-list
+    pinning (an `mcp_tool_listing` block, which the SDK added with the `mcp-client-2026-09-15` beta, one the gateway
+    does not forward), and OpenAI's `file_path` annotation, whose tool the SDK does not name.
+27. **`tool_choice.tools` is a tools list, and the URL scan skips by position** (#45). OpenAI's `allowed_tools`
+    listed any value, so a server tool or an MCP server (`server_url`) passed there under the default policy, and
+    no audit record named it. Its entries now get the same check as the body's own tools list, so a server tool
+    there is the policy's to allow and is recorded; that keeps a server tool usable there when allowed, where
+    names-only references would refuse it. The URL scan skipped any path with a `tools` segment that ended in
+    `parameters` or `input_schema`, and any object typed like a server tool's output wherever it sat. A client
+    tool's schema is now opaque only at its own positions (an entry of the body's tools list, an input item's, or a
+    namespace's, and Chat's `function.parameters`). The scan knows those positions by their shape alone, so the
+    schemas let no other entry hold those keys: a server tool may hold none of them (28). A replay is skipped only
+    where the schemas route one (`replayAt`): message content and its citations, input items and their annotations.
+    So a URL under `tool_choice.tools[0].parameters` or in a citation outside those places is refused.
+28. **An allowed server tool's config names no vendor-side state** (#46). Only the URL scan ran over it, so with
+    `code_interpreter` allowed, `{"container":"cntr_..."}` reused an existing container and `container.file_ids`
+    attached Files API objects from the whole org, and `file_search`'s `vector_store_ids` searched any vector store.
+    Now, wherever a tools list holds an allowed server tool (namespaces, search results, `tool_choice.tools`), its
+    `container` must be a new one, `{"type":"auto"}` (with `memory_limit`), and a container id, `file_ids`, `files`,
+    `container_id` and `vector_store_ids` are refused with 403 `field`, as `never` refuses `container` at the top. So
+    are `parameters`, `input_schema`, `function` and `tools`: a server tool has no schema or tools list of its own,
+    and the URL scan skips a client tool's schema under those keys by their position, whatever the entry, so a URL or
+    a file id there would reach the vendor unscanned. That also refuses Anthropic's pinned MCP tool listing
+    (`mcp_toolset.tools`), which came with a beta the gateway does not forward (26). The rest of the config stays the
+    vendor's to check, and the URL scan reads it. No policy field lists vector stores, so `file_search` can
+    search none: an operator-listed one would need a new field. Limit: a replayed `code_interpreter_call` names its
+    `container_id`, and OpenAI's auto mode may reuse an active container named in the context, so an agent that
+    knows another container's id can still reach it with `code_interpreter` allowed.
+29. **A proxy tunnel is idle only when no byte moves either way** (#47). Each direction set its own read deadline,
+    and either one running out closed both. So an HTTP/1.1 download, whose client sends nothing after its request,
+    was cut `caps.proxy_idle_s` in while bytes still came down, and an upload the same way. Both directions now share
+    the time of the last byte read or written. A read or write deadline that runs out before that time is
+    `proxy_idle_s` old is set again to `proxy_idle_s` past it, so each deadline fires about once per idle timeout,
+    and a tunnel closes `proxy_idle_s` after its last byte either way (results/egress/idle-one-way/).
+30. **An accept error never ends the proxy, and a listener that stops is no clean exit** (#48). `Proxy.Serve`
+    returned on any accept error but a timeout, such as EMFILE, and `serve` then shut every listener down, the
+    gateway's too, and returned nil, so the process exited 0. With a limit of 24 open files, 30 silent proxy
+    connections did exactly that (results/egress/accept-emfile/). `egress.Accept`, used by the proxy and by
+    `forward`, now tries any error but a closed listener again after a pause that doubles from 5 ms to 1 s, as
+    `net/http` does for the errors it calls temporary. A listener that still stops is logged and takes no other with
+    it: `serve` goes on until a signal or until the last listener stops, then returns the error, so the process exits
+    1 and a supervisor sees it.
+31. **A proxy connection takes a box-wide slot only once its session key checks out** (#49). It took one as it was
+    accepted, and had 30 s to send its head, so `max_conns` silent connections with no key starved every session
+    with 503 `too_many_conns`. The slot is now taken after the key check, and the head has 5 s: a client sends its
+    CONNECT at once. With `require_session: false`, a connection with no key, or a wrong one, takes its slot after
+    the head, from `max_conns` more that only such connections share: in the sessions' slots, `max_conns` CONNECT
+    heads with no key held every one through the dial and the wait of up to 10 s for a ClientHello they never sent.
+    Until its head comes, a connection is one of at most `max_conns` that wait for theirs, and past that a new one
+    closes the one that has waited longest. A cap that refused new connections once full would let silent ones
+    starve the sessions again, 5 s at a time; with this one, a session's CONNECT is lost only if `max_conns`
+    connections arrive while its head is on its way, and all but the last of them still wait for theirs. Only those
+    count: a ring of `max_conns` places, which closed whatever it found where a new one went, closed a connection
+    that waited alone once `max_conns` more had come and sent their heads. Silent connections no longer get a
+    refusal or an audit record each. Not done: the config does not refuse a `max_conns` below sessions times
+    `session_conns`, so two sessions at the defaults can still fill the 64 slots.
+32. **An IPv6 answer is public only in global unicast, or under NAT64 with a public IPv4 address in it** (#50). The
+    IPv6 check was a list of special-purpose ranges, so any address it did not list passed: `::169.254.169.254` and
+    `::127.0.0.1` (IPv4-compatible), `::ffff:0:127.0.0.1` (IPv4-translated), `1::1`, `e000::1`. An address outside
+    `2000::/3` is now refused as `not_global6`, after the named ranges, so their names stay. Under the well-known NAT64
+    prefix, or one in the new `proxy.nat64_prefixes`, an answer is judged by the IPv4 address it carries alone, even
+    when the prefix is unique-local: a network's own NAT64 prefix is no less a way to the internet. Without that
+    setting, an answer of `<prefix>::a9fe:a9fe` under a network-specific prefix in `2000::/3` still looks global:
+    only the network knows the prefix. Each prefix must be /32, /40, /48, /56, /64 or /96 (RFC 6052), the lengths
+    the check can read, and it applies to every pinned dial, the vendors' too (results/egress/ipv6-check/).
+33. **Each cap has a most, checked before it is used** (#51). `max_reply_bytes` 2^63-1 passed `check`, and the
     gateway's `MaxReply+1` wrapped negative, so every buffered reply went out with an empty body and no stream was
     cut. `body_timeout_s` 9300000000 overflowed `time.Duration` to a negative timeout, which is none. Now a cap below 0
     or past its most is refused before it is converted: 1 GiB for the byte caps, a day for the seconds, and 1<<20 for
     the counts, more files than Linux lets a process hold open by default. 0 still takes the default.
-27. **A socket file is replaced only if a dial to it is refused** (#52). `bind` removed any socket at its path, so a
+34. **A socket file is replaced only if a dial to it is refused** (#52). `bind` removed any socket at its path, so a
     second `serve` with the same config took the running gateway's path, and when its TCP port was taken, its close
     unlinked the path: the first gateway ran on with no way in and no error. Now `bind` dials the file first. A
     listener that answers is `is in use`, and so is a repeated path in one config (#65). Only a refused dial, or a file
@@ -130,7 +211,7 @@ Each decision, and why. Newest last.
     tell. `serve` binds every listener before it serves any. A lock file would also stop two `serve`s started at once
     on one stale socket from both replacing it, and see through macOS refusing a dial when a live socket's backlog is
     full, but a dial covers the second `serve` this was about.
-28. **A full connection cap never holds up shutdown** (#53). `limited.Accept` waited for a free slot before it called
+35. **A full connection cap never holds up shutdown** (#53). `limited.Accept` waited for a free slot before it called
     `Accept`, and closing the listener did not wake it. `http.Server.Shutdown` waits for `Serve` to return before it
     closes idle connections or reads its context, so with every slot held, `SIGTERM` waited for a connection to close:
     2 minutes for an idle keep-alive one, 60 s for a withheld body, past the 10 s budget and into a service manager's

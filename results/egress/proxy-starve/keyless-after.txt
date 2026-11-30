@@ -1,0 +1,7 @@
+# go test -race -count=1 -v -run '^TestKeylessOwnPool$' ./internal/egress/
+# branch issue-47-egress (the fix); MaxConns 8, require_session false; go version go1.26.11 darwin/arm64
+=== RUN   TestKeylessOwnPool
+    egress_test.go:566: 8 keyless CONNECTs hold their slots, then a session's CONNECT: 200 Connection established
+--- PASS: TestKeylessOwnPool (0.01s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/egress	1.270s
