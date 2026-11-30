@@ -585,12 +585,11 @@ The proxy never terminates TLS: the agent's TLS runs end to end with the registr
 An EOF from one side half-closes the other, so an agent that finished sending still gets its answer.
 An error on either side closes both.
 
-Each direction's read waits at most `caps.proxy_idle_s` for a byte (default 5 minutes). When a wait runs out, both sides close.
+The tunnel is idle when no byte has moved either way for `caps.proxy_idle_s` (default 5 minutes). Then both sides close. Both directions share the time of the last byte moved: a read or write deadline that runs out while the other direction still moves is set again, so a long one-way download or upload is not cut.
 A `connect_end` record then gives the bytes sent up and down, and the time in ms.
 
 | Known limit | Issue |
 |---|---|
-| The idle wait is per direction. A download is cut after 5 minutes in which the agent sent nothing, even while bytes still flow down. | [#47](https://github.com/dbabi/agent-gateway/issues/47) |
 | Connections that send no head hold every connection slot for 30 s, with no session key needed. | [#49](https://github.com/dbabi/agent-gateway/issues/49) |
 | `CheckAddr` passes some IPv6 forms of private IPv4 addresses, and NAT64 prefixes other than `64:ff9b::/96`. | [#50](https://github.com/dbabi/agent-gateway/issues/50) |
 | Lookups use the name as written, so a search domain in `resolv.conf` can answer for it. | [#64](https://github.com/dbabi/agent-gateway/issues/64) |

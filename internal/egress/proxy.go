@@ -10,10 +10,12 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dbabi/agent-gateway/internal/audit"
@@ -258,24 +260,44 @@ func (p *Proxy) refuse(c net.Conn, s *session.Session, entry string, status int,
 
 // tunnel relays both ways until both are done, reading c through cr and up through ur (which may hold peeked bytes),
 // and returns the bytes sent up and down. An EOF half-closes the other side, so a client that finished sending still
-// gets its answer; an error or idle on either side closes both.
+// gets its answer; an error on either side closes both, and so does idle: no byte moved either way for that long. A
+// deadline that runs out while bytes still move the other way is set again, so a long one-way download or upload is
+// not cut.
 func tunnel(c net.Conn, cr io.Reader, up net.Conn, ur io.Reader, idle time.Duration) (sent, got int64) {
+	start := time.Now()
+	var last atomic.Int64 // when a byte last moved, either way: ns after start, on the monotonic clock
+	moved := func() { last.Store(int64(time.Since(start))) }
+	// busy tells whether err is a deadline that ran out before the tunnel went idle, and if so sets it again to idle
+	// past the last byte moved
+	busy := func(err error, set func(time.Time) error) bool {
+		end := start.Add(time.Duration(last.Load()) + idle)
+		if idle <= 0 || !errors.Is(err, os.ErrDeadlineExceeded) || !time.Now().Before(end) {
+			return false
+		}
+		set(end)
+		return true
+	}
+	if idle > 0 {
+		c.SetDeadline(start.Add(idle))
+		up.SetDeadline(start.Add(idle))
+	}
 	var wg sync.WaitGroup
 	pipe := func(dst net.Conn, src io.Reader, srcConn net.Conn, n *int64) {
 		defer wg.Done()
 		buf := make([]byte, 32<<10)
 		for {
-			if idle > 0 {
-				srcConn.SetReadDeadline(time.Now().Add(idle))
-			}
 			k, err := src.Read(buf)
 			if k > 0 {
-				if idle > 0 {
-					dst.SetWriteDeadline(time.Now().Add(idle))
+				moved()
+			}
+			for w := 0; w < k; {
+				m, werr := dst.Write(buf[w:k])
+				w += m
+				*n += int64(m)
+				if m > 0 {
+					moved()
 				}
-				w, werr := dst.Write(buf[:k])
-				*n += int64(w)
-				if werr != nil {
+				if werr != nil && !busy(werr, dst.SetWriteDeadline) {
 					c.Close()
 					up.Close()
 					return
@@ -287,7 +309,7 @@ func tunnel(c net.Conn, cr io.Reader, up net.Conn, ur io.Reader, idle time.Durat
 				}
 				return
 			}
-			if err != nil {
+			if err != nil && !busy(err, srcConn.SetReadDeadline) {
 				c.Close()
 				up.Close()
 				return

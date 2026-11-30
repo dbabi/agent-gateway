@@ -363,7 +363,7 @@ A negative cap is refused: `config: caps: no cap may be negative`.
 | `max_conns` | 64 | On the model API: connections at once, on each listener. On the proxy: connections at once, across all proxy listeners. | On the model API, a new connection waits. On the proxy, it gets 503 `too_many_conns`. |
 | `session_requests` | 8 | Model requests in flight, per session | 429 `session_requests` |
 | `session_conns` | 32 | Proxy tunnels open, per session | 429 `session_conns` |
-| `proxy_idle_s` | 300 (5 minutes) | Seconds either direction of a tunnel may go without a byte | The tunnel closes |
+| `proxy_idle_s` | 300 (5 minutes) | Seconds a tunnel may go with no byte moving either way. A long one-way download or upload is not idle. | The tunnel closes |
 
 The first four defaults are `DefaultCaps` in [internal/gateway/gateway.go](../../internal/gateway/gateway.go). The other four are set in [internal/config/config.go](../../internal/config/config.go).
 On the model API, a 429 refusal and a 503 `body_slots` carry `x-should-retry: true`, and every other refusal carries `false`.
@@ -375,7 +375,6 @@ Open bugs:
 - `max_bodies`: the canary scans run after the slot is freed, so the cap does not bound them ([#58](https://github.com/dbabi/agent-gateway/issues/58)).
 - `max_conns` on the model API: a connection takes a slot before its request headers are read, and they have 30 seconds. So connections with no key can hold every slot, 30 seconds at a time, with headers they never finish.
 - `max_conns` on the proxy: a connection takes a slot before its session key is checked. So connections with no key can hold every slot, 30 seconds at a time. Two sessions at the default `session_conns` also fill the default 64. Fix planned: [#49](https://github.com/dbabi/agent-gateway/issues/49).
-- `proxy_idle_s` times each direction alone. A download where the client sends nothing for longer than `proxy_idle_s` is cut while bytes still flow down. A long upload is cut the same way. Fix planned: [#47](https://github.com/dbabi/agent-gateway/issues/47).
 
 ### Limits you cannot set
 

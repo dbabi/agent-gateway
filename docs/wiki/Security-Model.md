@@ -199,7 +199,7 @@ Cap and policy fields are under `caps` and `policy` in the config ([Configuratio
 
 Once the first record passes, the proxy forwards it and peeks the server's answer, to see whether a second ClientHello comes and needs the same check. Then it relays the rest, and reads none of it.
 It never terminates TLS: the agent's own client checks the registry's certificate.
-The idle timeout, `caps.proxy_idle_s` (default 300), closes a quiet tunnel. Today it counts each direction on its own, so it also cuts an HTTP/1.1 download or upload that takes longer than that ([#47]).
+The idle timeout, `caps.proxy_idle_s` (default 300), closes a tunnel in which no byte has moved either way for that long. A long one-way download or upload is not idle.
 
 ### Listeners, config and the audit log
 
@@ -267,7 +267,7 @@ These limits come from [DECISIONS.md](../../DECISIONS.md), [STATUS.md](../../STA
 The first code audit of v0 found 44 problems: 12 high priority, 18 medium and 14 low.
 The ones below are still open, in [milestone 2](https://github.com/dbabi/agent-gateway/milestone/2), which comes next on the [Roadmap](Roadmap.md).
 Until they are fixed, some checks above are weaker than [README.md](../../README.md) says.
-Fixed so far: [#28] (a client with no key could fill the audit log's disk, since each `404` or `401` wrote an audit line and a stderr line, with no limit), [#29] (one session's slow request bodies could hold every body slot and stall the other sessions), [#30] (a refusal logged the request's own JSON key names, so a canary used as a key name reached stderr), [#31] (a stream could pass part of an SSE line, so the first half of a real key split across two events reached the agent), [#32] (buffered replies and requests decoded one level of JSON escapes, so one `\u` escape hid a secret in OpenAI tool-call `arguments`), [#33] (the reply check read only the first `Content-Encoding` value), [#34] (Chat Completions `delta.refusal` text was not in the joined view), [#35] (`policy.mcp_servers` also opened OpenAI's hosted `mcp` tool), [#36] (the proxy did not check the TLS SNI), [#37] (a client with no key that sent its headers and held back the body kept its connection forever), [#38] (a session key or canary split by `/` across nested JSON key names reached the audit log and stderr) and [#39] (the canary scan missed a value split by line numbers or shown in an `xxd` or `hexdump -C` dump).
+Fixed so far: [#28] (a client with no key could fill the audit log's disk, since each `404` or `401` wrote an audit line and a stderr line, with no limit), [#29] (one session's slow request bodies could hold every body slot and stall the other sessions), [#30] (a refusal logged the request's own JSON key names, so a canary used as a key name reached stderr), [#31] (a stream could pass part of an SSE line, so the first half of a real key split across two events reached the agent), [#32] (buffered replies and requests decoded one level of JSON escapes, so one `\u` escape hid a secret in OpenAI tool-call `arguments`), [#33] (the reply check read only the first `Content-Encoding` value), [#34] (Chat Completions `delta.refusal` text was not in the joined view), [#35] (`policy.mcp_servers` also opened OpenAI's hosted `mcp` tool), [#36] (the proxy did not check the TLS SNI), [#37] (a client with no key that sent its headers and held back the body kept its connection forever), [#38] (a session key or canary split by `/` across nested JSON key names reached the audit log and stderr), [#39] (the canary scan missed a value split by line numbers or shown in an `xxd` or `hexdump -C` dump) and [#47] (the proxy's idle timeout ran per direction, so it cut a long one-way download or upload).
 
 #### High priority
 
@@ -290,7 +290,6 @@ All 12 are fixed.
 | [#52] | Outage | A second `serve` with the same config, or a failed bind, deletes the running gateway's Unix socket. |
 | [#41] | Wrong result | When the upstream breaks mid-stream, the agent sees a clean end. It can take a cut-off tool call as complete. |
 | [#44] | Breaks use | Allowing `tool_search` breaks every Codex turn after a client search. Other server tools, once allowed, fail on their second turn. |
-| [#47] | Breaks use | The proxy's idle timeout runs per direction. It cuts a one-way download or upload after `caps.proxy_idle_s`, 5 minutes by default. |
 | [#51] | Config | A cap value large enough to overflow turns off the reply cap and the body timeout. `check` still says the config is ok. |
 | [#53] | Operations | Shutdown can take minutes, not 10 s, while every connection slot is in use. |
 | [#54] | Test gap | `TestSessionRequests` fails at random, most often on one CPU. |

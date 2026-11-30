@@ -399,6 +399,76 @@ func TestProxyCaps(t *testing.T) {
 	c6.Close()
 }
 
+// TestProxyOneWayStream: a tunnel is idle only when no byte moves either way, so a download whose client sends nothing
+// after its request, and an upload whose server answers only at its end, each run past Idle to the end (#47).
+func TestProxyOneWayStream(t *testing.T) {
+	const n = 30 // bytes, one each 50 ms: 1.5 s, five times Idle
+	hello := record(sni("pub.example"))
+	up, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer up.Close()
+	go func() {
+		for {
+			c, err := up.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				b := make([]byte, len(hello)+1) // the ClientHello, then which way the stream goes
+				if _, err := io.ReadFull(c, b[:len(hello)]); err != nil {
+					return
+				}
+				c.Write([]byte{23, 3, 3, 0, n}) // the server's first record, which the proxy peeks before the tunnel opens
+				if _, err := io.ReadFull(c, b[len(hello):]); err != nil {
+					return
+				}
+				if b[len(hello)] == 'd' {
+					for range n {
+						time.Sleep(50 * time.Millisecond)
+						c.Write([]byte{'d'})
+					}
+					return
+				}
+				k, _ := io.ReadFull(c, make([]byte, n)) // nothing goes down until the whole upload is here
+				c.Write([]byte{byte(k)})
+			}()
+		}
+	}()
+	h := newHarness(t, func(p *Proxy) {
+		p.Idle = 300 * time.Millisecond
+		p.Dialer.dial = func(ctx context.Context, n, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, n, up.Addr().String())
+		}
+	})
+	for _, way := range []string{"down", "up"} {
+		resp, c, br := h.connect(t, "pub.example:443", basic(h.key), append(slices.Clone(hello), way[0])...)
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s: CONNECT %d", way, resp.StatusCode)
+		}
+		start := time.Now()
+		want := append([]byte{23, 3, 3, 0, n}, bytes.Repeat([]byte{'d'}, n)...)
+		if way == "up" {
+			for range n {
+				time.Sleep(50 * time.Millisecond)
+				if _, err := c.Write([]byte{'u'}); err != nil {
+					break
+				}
+			}
+			want = []byte{23, 3, 3, 0, n, n}
+		}
+		c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		got, err := io.ReadAll(br)
+		c.Close()
+		t.Logf("%s: %d of %d bytes in %v, then %v", way, len(got), len(want), time.Since(start).Round(time.Millisecond), err)
+		if !bytes.Equal(got, want) {
+			t.Errorf("%s: got %q, want %q", way, got, want)
+		}
+	}
+}
+
 // newEdge stands in for a CDN edge that picks the site by SNI: a TLS server on loopback that serves any name, records
 // each one it is asked for, and answers every request with "edge". It key-exchanges only with curves, if given.
 func newEdge(t *testing.T, curves ...tls.CurveID) (addr string, seen func() []string) {

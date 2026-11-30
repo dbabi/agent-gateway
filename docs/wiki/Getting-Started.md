@@ -465,7 +465,7 @@ pip install <package>
 - The proxy resolves each name itself, and refuses the name if any answer is not a public address. It refuses IP literals and the vendors' API hosts.
 - The IPv6 check refuses only the ranges it lists, so some IPv6 forms of a private address count as public, and the proxy dials them. Examples are `::127.0.0.1`, `::169.254.169.254`, `::ffff:0:127.0.0.1`, and a private IPv4 address under a NAT64 prefix other than `64:ff9b::/96` ([#50](https://github.com/dbabi/agent-gateway/issues/50)).
 - The proxy checks the TLS server name (SNI) that the tool sends first in the tunnel. A tool that sends none, or another name, gets 403 `sni_mismatch` inside the tunnel.
-- The idle timer runs per direction. A tunnel closes when one direction moves no byte for `caps.proxy_idle_s`, 300 seconds by default, even while the other direction is busy. So a long download can be cut ([#47](https://github.com/dbabi/agent-gateway/issues/47)). A higher `proxy_idle_s` makes this less likely ([Configuration](Configuration.md#caps)).
+- A tunnel closes when no byte has moved either way for `caps.proxy_idle_s`, 300 seconds by default ([Configuration](Configuration.md#caps)). A long download is not idle, even when the tool sends nothing while it runs.
 
 The measured probes used curl, through the proxy to the stand-in upstream in place of a registry ([Testing](Testing.md#probes)). npm and pip have not run through the proxy against the real registries yet. They take the session key from `HTTPS_PROXY` in the same way ([DECISIONS.md](../../DECISIONS.md), decision 8).
 

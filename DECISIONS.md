@@ -117,3 +117,9 @@ Each decision, and why. Newest last.
     the connection closes. `HEAD /anthropic/api/hello` with a body is a 404, not the probe. The server's
     `ReadTimeout` is `body_timeout_s`, a last bound for any body no handler reads; `readBody` lifts its own deadline
     for the reply, so a stream outlives it. There is no `WriteTimeout`: it would cut a long stream.
+26. **A proxy tunnel is idle only when no byte moves either way** (#47). Each direction set its own read deadline,
+    and either one running out closed both. So an HTTP/1.1 download, whose client sends nothing after its request,
+    was cut `caps.proxy_idle_s` in while bytes still came down, and an upload the same way. Both directions now share
+    the time of the last byte read or written. A read or write deadline that runs out before that time is
+    `proxy_idle_s` old is set again to `proxy_idle_s` past it, so each deadline fires about once per idle timeout,
+    and a tunnel closes `proxy_idle_s` after its last byte either way (results/egress/idle-one-way/).
