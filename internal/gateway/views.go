@@ -104,7 +104,8 @@ func hex4(b []byte) (rune, int) {
 const maxLine = 4 << 20
 
 // sseText is the text a client assembles from an SSE stream's delta events: Anthropic's delta.text, partial_json and
-// thinking, OpenAI Responses' delta strings, and Chat Completions' choices[].delta content and tool-call arguments.
+// thinking, OpenAI Responses' delta strings, and Chat Completions' choices[].delta content, refusal and tool-call
+// arguments.
 // feed takes raw stream bytes and returns the delta text of the lines they complete.
 type sseText struct {
 	line []byte
@@ -145,6 +146,7 @@ func deltaText(line []byte) []byte {
 		Choices []struct {
 			Delta struct {
 				Content   *string `json:"content"`
+				Refusal   *string `json:"refusal"` // the SDKs join it into message.refusal, as content into message.content
 				ToolCalls []struct {
 					Function struct {
 						Arguments string `json:"arguments"`
@@ -174,6 +176,9 @@ func deltaText(line []byte) []byte {
 	for _, c := range ev.Choices {
 		if c.Delta.Content != nil {
 			out = append(out, *c.Delta.Content...)
+		}
+		if c.Delta.Refusal != nil {
+			out = append(out, *c.Delta.Refusal...)
 		}
 		for _, t := range c.Delta.ToolCalls {
 			out = append(out, t.Function.Arguments...)

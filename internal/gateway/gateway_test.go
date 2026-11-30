@@ -192,6 +192,16 @@ func upstreamReply(w http.ResponseWriter, mode string, e *env) {
 		sse(text("ends with sk-ant"), "event: message_stop\ndata: {}\n\n")
 	case "canary-decoy-stream":
 		sse(text("ok"), text("token "+e.decoy))
+	case "chat-content-key-stream", "chat-refusal-key-stream", "chat-refusal-decoy-stream": // a secret split across two Chat deltas
+		field, secret := strings.Split(mode, "-")[1], realOpenAI
+		if strings.Contains(mode, "decoy") {
+			secret = e.decoy
+		}
+		delta := func(s string) string {
+			b, _ := json.Marshal(map[string]string{field: s})
+			return `data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":` + string(b) + `}]}` + "\n\n"
+		}
+		sse(delta("I can't"), delta(" help: "+secret[:20]), delta(secret[20:]))
 	case "chat-args-key", "chat-args-decoy", "responses-args-key", "responses-args-decoy":
 		args := toolArgs(realOpenAI)
 		if strings.HasSuffix(mode, "-decoy") {
@@ -589,6 +599,20 @@ func TestReplyChecks(t *testing.T) {
 			t.Errorf("%s: the clean chunks before the match were held back: %q", mode, b)
 		}
 	}
+	// a secret split across two Chat Completions deltas is cut, in refusal deltas as in content deltas (#34)
+	for _, mode := range []string{"chat-content-key-stream", "chat-refusal-key-stream", "chat-refusal-decoy-stream"} {
+		resp := e.post(t, "/openai/v1/chat/completions", openai("/openai/v1/chat/completions", "MODE:"+mode), nil)
+		b, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		secret := realOpenAI
+		if strings.Contains(mode, "decoy") {
+			secret = e.decoy
+		}
+		// a canary's first part may go out before the cut (DECISIONS 5); the real key's never does
+		if err == nil || strings.Contains(string(b), secret[20:]) || secret == realOpenAI && strings.Contains(string(b), secret[:20]) {
+			t.Errorf("%s: cut %v, and %d bytes of the secret in a row reached the agent", mode, err != nil, keyRun(b, secret))
+		}
+	}
 	// A read can end anywhere in a line. At every read boundary of a stream that splits the key across two events, and
 	// when the stream's last line has no newline, the stream is cut and no part of the key reaches the agent (#31).
 	replies := make(chan io.Reader, 1)
@@ -627,8 +651,8 @@ func TestReplyChecks(t *testing.T) {
 	if resp.StatusCode != 200 || resp.Header.Get("Agent-Gateway-Denial") != "" {
 		t.Errorf("a forged denial header passed: %d %q", resp.StatusCode, resp.Header.Get("Agent-Gateway-Denial"))
 	}
-	if n := strings.Count(e.log.String(), `"type":"alert"`); n != 10 {
-		t.Errorf("%d alerts, want 10:\n%s", n, e.log)
+	if n := strings.Count(e.log.String(), `"type":"alert"`); n != 13 {
+		t.Errorf("%d alerts, want 13:\n%s", n, e.log)
 	}
 }
 

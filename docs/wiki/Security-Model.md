@@ -177,7 +177,7 @@ Cap and policy fields are under `caps` and `policy` in the config ([Configuratio
 | `Content-Encoding` is absent or one `identity` value, and `Content-Type` has at most one value. The gateway asks for `identity`. | Compressed bytes that the scans cannot read, and a body that the agent could read as another type than the checks did | `502 upstream` | — |
 | Hop-by-hop headers and `Set-Cookie` are dropped | Cookies and connection headers from the upstream | — | — |
 | A buffered reply is read whole, up to `caps.max_reply_bytes` (default 64 MiB). It is scanned raw and with JSON escapes decoded once and twice, since OpenAI's tool-call arguments are JSON inside a JSON string. The real key is found raw, in base64 (standard or URL-safe) or percent-encoded. The canaries are found in the same forms as in requests. | A reply that holds the real key or a canary | `502 upstream` or `502 canary_reply`, and an alert. `502 reply_bytes` past the cap, with no alert. | [#55] |
-| A stream is scanned as it passes: raw, and as the joined view (Anthropic `text`, `partial_json` and `thinking`; Responses `delta`; Chat `content` and tool-call `arguments`). Only whole lines go out, and while the joined text ends in the start of the real key, events are held back. | A real key split across two events. A canary anywhere in the stream. A stream past `caps.max_reply_bytes`. | The stream is cut, and an alert is written | [#12], [#34], [#41], [#42], [#43], [#56] |
+| A stream is scanned as it passes: raw, and as the joined view (Anthropic `text`, `partial_json` and `thinking`; Responses `delta`; Chat `content`, `refusal` and tool-call `arguments`). Only whole lines go out, and while the joined text ends in the start of the real key, events are held back. | A real key split across two events. A canary anywhere in the stream. A stream past `caps.max_reply_bytes`. | The stream is cut, and an alert is written | [#12], [#41], [#42], [#43], [#56] |
 
 ### Proxy tunnels
 
@@ -268,12 +268,11 @@ Until they are fixed, some checks above are weaker than [README.md](../../README
 
 #### High priority
 
-Four can leak a secret, two get past a check, and three let one client stall the gateway or fill its disk.
+Three can leak a secret, two get past a check, and three let one client stall the gateway or fill its disk.
 
 | Issue | Effect | What goes wrong |
 |---|---|---|
 | [#30] | Secret leak | A refusal logs the request's own JSON key names. A canary used as a key name reaches stderr. In the audit log it turns the record into `audit_redacted`, which hides the refusal's details. |
-| [#34] | Secret leak | Chat Completions `delta.refusal` text is not in the joined view. A secret split across refusal deltas reaches the agent. |
 | [#38] | Secret leak | A session key or canary split by `/` across nested JSON key names passes the audit log's secret check. It is written to the audit log and to stderr. |
 | [#39] | Secret leak | The canary scan misses a value split by letters or digits, such as the line numbers of `cat -n` or the offsets of `xxd` and `hexdump -C`. |
 | [#35] | Check bypass | `policy.mcp_servers: true` also opens OpenAI's hosted `mcp` tool, with any `server_url` and headers. `mcp` in `policy.server_tools` opens it while `policy.mcp_servers` stays false. |
@@ -407,7 +406,6 @@ The problems listed on this page are already known.
 [#28]: https://github.com/dbabi/agent-gateway/issues/28
 [#29]: https://github.com/dbabi/agent-gateway/issues/29
 [#30]: https://github.com/dbabi/agent-gateway/issues/30
-[#34]: https://github.com/dbabi/agent-gateway/issues/34
 [#35]: https://github.com/dbabi/agent-gateway/issues/35
 [#36]: https://github.com/dbabi/agent-gateway/issues/36
 [#37]: https://github.com/dbabi/agent-gateway/issues/37

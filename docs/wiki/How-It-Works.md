@@ -378,7 +378,7 @@ Two encodings sit between those bytes and what the agent reads.
 | View | Function | What it undoes |
 |---|---|---|
 | JSON-unescaped | `unescapeJSON` | JSON string escapes: `\n`, `\t`, `\r`, `\b`, `\f`, `\"`, `\\`, `\/` and `\uXXXX`, with surrogate pairs joined. An escape such as `\n` or `\u002d` inside a value breaks the raw form of a key. A buffered reply and a request body are decoded once and, while escapes are left, a second time (`unescapedViews`): OpenAI's tool-call arguments are a JSON document inside a JSON string. |
-| SSE-joined | `sseText.feed`, `deltaText` | The split into events. It joins the text of the delta events, as the agent's SDK does: Anthropic's `delta.text`, `delta.partial_json` and `delta.thinking`, OpenAI Responses' string `delta`, and Chat Completions' `choices[].delta.content` and `tool_calls[].function.arguments`. |
+| SSE-joined | `sseText.feed`, `deltaText` | The split into events. It joins the text of the delta events, as the agent's SDK does: Anthropic's `delta.text`, `delta.partial_json` and `delta.thinking`, OpenAI Responses' string `delta`, and Chat Completions' `choices[].delta.content`, `delta.refusal` and `tool_calls[].function.arguments`. |
 
 A line longer than 4 MiB is left out of the SSE-joined view. The raw view still scans it.
 
@@ -444,7 +444,6 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 
 | Known limit | Issue |
 |---|---|
-| Chat Completions' `delta.refusal` is not in the SSE-joined view. | [#34](https://github.com/dbabi/agent-gateway/issues/34) |
 | A vendor stream that breaks ends the agent's reply as if it were complete. | [#41](https://github.com/dbabi/agent-gateway/issues/41) |
 | The SSE-joined view trusts the vendor's framing. A bare `\r`, an event with several `data:` lines, a long line, or a stream not labelled `text/event-stream` gets past it. | [#42](https://github.com/dbabi/agent-gateway/issues/42) |
 | The stream views decode text deltas twice. A backslash right before a decoy that starts with `n`, `t`, `r`, `b` or `f` hides it. | [#43](https://github.com/dbabi/agent-gateway/issues/43) |

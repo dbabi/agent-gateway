@@ -76,7 +76,6 @@ A reply that holds the real key is refused, or its stream is cut. The check cove
 
 - hex ([#55](https://github.com/dbabi/agent-gateway/issues/55))
 - JSON-escaped, in a stream event that carries no text delta ([#56](https://github.com/dbabi/agent-gateway/issues/56))
-- split across Chat Completions `delta.refusal` events ([#34](https://github.com/dbabi/agent-gateway/issues/34))
 - split across events by a broken or hostile upstream, in one of four SSE framings that the gateway misreads ([#42](https://github.com/dbabi/agent-gateway/issues/42))
 - JSON-escaped, with the escape split across two `partial_json` deltas ([#12](https://github.com/dbabi/agent-gateway/issues/12))
 

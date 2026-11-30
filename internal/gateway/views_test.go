@@ -52,9 +52,10 @@ func TestSSEText(t *testing.T) {
 		`data: {"type":"response.output_text.delta","delta":"three "}`, "",
 		`data: {"choices":[{"delta":{"content":"four "}}]}`, "",
 		`data: {"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"five"}}]}}]}`, "",
+		`data: {"choices":[{"delta":{"refusal":" six"}}]}`, "",
 		`data: [DONE]`, ": comment", "id: 7", "data: not json", "",
 	}, "\r\n")
-	want := `one {"a":two three four five`
+	want := `one {"a":two three four five six`
 	for _, n := range []int{1, 3, 17, len(stream)} {
 		var s sseText
 		var got []byte
