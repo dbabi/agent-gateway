@@ -579,7 +579,7 @@ Connection: close
 | `non_public` | 403 | The name has an answer that is not a public address. |
 | `plain_http` | 405 | A request that is not `CONNECT`. |
 | `session_conns` | 429 | The session already has 32 tunnels open, the default `caps.session_conns`. |
-| `sni_mismatch` | 403 | The tunnel's first record is not a TLS ClientHello whose server name is the CONNECT host. |
+| `sni_mismatch` | 403 | The tunnel's first record is not a TLS ClientHello whose server name is the CONNECT host, or the second ClientHello after a HelloRetryRequest is not. |
 
 Most tools show only the status. curl prints `CONNECT tunnel failed, response 403`, and npm prints `npm error code E403`. An `sni_mismatch` comes inside the tunnel, after its 200, so a TLS tool shows only a failed handshake: curl exits 35 with a TLS error. The proxy writes each refusal to the audit log, as a `connect` record with `"decision":"deny"`.
 

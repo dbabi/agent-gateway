@@ -136,7 +136,7 @@ No. agent-gateway never acts as a TLS server for the agent, so there is no CA to
 
 The model APIs need no TLS on the agent's side, because that traffic never leaves the machine. Plain HTTP is what lets the gateway check each request and add the real key. A vendor's `base_url` must use `https`. The gateway does not use an `HTTPS_PROXY` from its own environment.
 
-The proxy cannot see inside the TLS session. It checks the host and port in the CONNECT request, then the server name (SNI) in the tunnel's first record, the TLS ClientHello: it must be that host, or the tunnel is refused with `sni_mismatch` ([How It Works](How-It-Works.md#first-record-the-tls-server-name)). A CDN that picks the site by SNI then serves only that host. An HTTP `Host` header for another site, inside the TLS session (domain fronting), stays invisible to the proxy. Whether the CDN serves that site is up to the CDN.
+The proxy cannot see inside the TLS session. It checks the host and port in the CONNECT request, then the server name (SNI) in the tunnel's first record, the TLS ClientHello, and in a second one if the server asks for a retry: it must be that host, or the tunnel is refused with `sni_mismatch` ([How It Works](How-It-Works.md#first-record-the-tls-server-name)). A CDN that picks the site by SNI then serves only that host. An HTTP `Host` header for another site, inside the TLS session (domain fronting), stays invisible to the proxy. Whether the CDN serves that site is up to the CDN.
 
 ## Messages you may see
 

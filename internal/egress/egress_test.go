@@ -378,13 +378,13 @@ func TestProxyCaps(t *testing.T) {
 }
 
 // newEdge stands in for a CDN edge that picks the site by SNI: a TLS server on loopback that serves any name, records
-// each one it is asked for, and answers every request with "edge".
-func newEdge(t *testing.T) (addr string, seen func() []string) {
+// each one it is asked for, and answers every request with "edge". It key-exchanges only with curves, if given.
+func newEdge(t *testing.T, curves ...tls.CurveID) (addr string, seen func() []string) {
 	t.Helper()
 	var mu sync.Mutex
 	var names []string
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "edge") }))
-	srv.TLS = &tls.Config{GetConfigForClient: func(hi *tls.ClientHelloInfo) (*tls.Config, error) {
+	srv.TLS = &tls.Config{CurvePreferences: curves, GetConfigForClient: func(hi *tls.ClientHelloInfo) (*tls.Config, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		names = append(names, hi.ServerName)
@@ -458,6 +458,48 @@ func TestSNIMismatchRefused(t *testing.T) {
 	}
 	if strings.Contains(h.log.String(), h.key) {
 		t.Fatal("the audit log holds the session key")
+	}
+}
+
+// TestSNIHelloRetry: a server may answer a ClientHello with a HelloRetryRequest, and the client then sends a second
+// one (RFC 8446 4.1.4). OpenSSL's server picks its site again by the second one's name
+// (results/egress/sni/hrr-openssl.txt), so the proxy checks that one too. crypto/tls's server refuses a second
+// ClientHello whose name changed, so here the proxy's 403 must come before crypto/tls's alert (#36).
+func TestSNIHelloRetry(t *testing.T) {
+	edge, _ := newEdge(t, tls.CurveP256) // it asks every client with no P-256 key share to retry
+	h := newHarness(t, func(p *Proxy) {
+		p.Idle = 500 * time.Millisecond
+		p.Dialer.dial = func(ctx context.Context, n, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, n, edge)
+		}
+	})
+	// crypto/tls's client sends no P-256 key share, so it retries: a ChangeCipherSpec, then the same name again
+	resp, c, _ := h.connect(t, "pub.example:443", basic(h.key))
+	tc := tls.Client(c, &tls.Config{ServerName: "Pub.Example", InsecureSkipVerify: true})
+	io.WriteString(tc, "GET / HTTP/1.1\r\nHost: pub.example\r\n\r\n")
+	if r, err := http.ReadResponse(bufio.NewReader(tc), nil); err != nil || r.StatusCode != 200 || !tc.ConnectionState().HelloRetryRequest {
+		t.Fatalf("TLS after a retry: %v %v %v, retried %v", resp.Status, r, err, tc.ConnectionState().HelloRetryRequest)
+	}
+	c.Close()
+	// a retry that names another host is refused, right after the HelloRetryRequest
+	resp, c, br := h.connect(t, "pub.example:443", basic(h.key))
+	defer c.Close()
+	exts := [][]byte{ext(43, vec(1, []byte{3, 4})), ext(10, vec(2, []byte{0, 23})), ext(51, vec(2))} // TLS 1.3, P-256, no key share
+	c.Write(record(append([][]byte{sni("pub.example")}, exts...)...))
+	hd := make([]byte, 5)
+	io.ReadFull(br, hd)
+	sh := make([]byte, int(hd[3])<<8|int(hd[4]))
+	if _, err := io.ReadFull(br, sh); err != nil || resp.StatusCode != 200 || hd[0] != 22 || len(sh) < 38 || sh[0] != 2 ||
+		[32]byte(sh[6:38]) != helloRetryRandom {
+		t.Fatalf("no HelloRetryRequest: %s %x %x %v", resp.Status, hd, sh, err)
+	}
+	c.Write(append([]byte(changeCipherSpec), record(append([][]byte{sni("api.openai.com")}, exts...)...)...))
+	if r, err := http.ReadResponse(br, nil); err != nil || r.StatusCode != 403 || r.Header.Get("Agent-Gateway-Denial") != "code=sni_mismatch" {
+		t.Errorf("a retry for api.openai.com: %v %v, want 403 code=sni_mismatch", r, err)
+	}
+	t.Logf("audit log:\n%s", h.log)
+	if n := strings.Count(h.log.String(), `"code":"sni_mismatch"`); n != 1 {
+		t.Errorf("%d sni_mismatch records, want 1", n)
 	}
 }
 
@@ -553,6 +595,23 @@ func TestHelloSNI(t *testing.T) {
 	for in, want := range map[string]int{string(gh) + "more": len(gh), "GET / HTTP/1.1\r\n\r\n": 5, "\x16\x03\x01\x40\x01": 5, "\x16\x03": 2} {
 		if got := peekRecord(bufio.NewReaderSize(strings.NewReader(in), maxRecord)); len(got) != want {
 			t.Errorf("peekRecord(%.12q): %d bytes, want %d", in, len(got), want)
+		}
+	}
+	// helloRetry reads a ServerHello's random, and cannot tell from a record that ends before it
+	hrr := handshake(2, append([]byte{3, 3}, helloRetryRandom[:]...))
+	for _, k := range []struct {
+		name      string
+		rec       []byte
+		retry, ok bool
+	}{
+		{"a HelloRetryRequest", hrr, true, true},
+		{"a ServerHello", handshake(2, make([]byte, 34)), false, true},
+		{"an alert's header", []byte{21, 3, 3, 0, 2}, false, true},
+		{"a HelloRetryRequest cut before its random ends", hrr[:42], false, false},
+		{"nothing", nil, false, false},
+	} {
+		if retry, ok := helloRetry(k.rec); retry != k.retry || ok != k.ok {
+			t.Errorf("helloRetry(%s): %v %v, want %v %v", k.name, retry, ok, k.retry, k.ok)
 		}
 	}
 }

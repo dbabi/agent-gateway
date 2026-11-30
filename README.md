@@ -20,7 +20,8 @@ gateway over a Unix socket or loopback. The gateway:
 - **runs a CONNECT proxy for package registries.** It has a host:port allowlist and resolves DNS in-process. Every
   answer must be a public address, or the whole name is refused. It dials only the checked addresses (no rebinding),
   never forwards to LLM vendors, and never terminates TLS. A tunnel must open with a TLS ClientHello whose server
-  name (SNI) is the CONNECT host, so a CDN that routes by SNI serves that host only.
+  name (SNI) is the CONNECT host, and so must the second one a server may ask for, so a CDN that routes by SNI serves
+  that host only.
 
 It ships as one static binary (5.4 MB image) with one JSON config file and one JSON-lines audit log. A record never
 holds a secret: the log refuses to write any line that holds a configured key or canary.

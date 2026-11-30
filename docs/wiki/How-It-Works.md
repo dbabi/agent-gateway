@@ -451,7 +451,7 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 ## The CONNECT proxy
 
 `Proxy.ServeConn` in [internal/egress/proxy.go](../../internal/egress/proxy.go) answers one request on each connection: a tunnel or a refusal.
-The proxy holds no secrets. Of a tunnel's bytes it reads only the first record, the TLS ClientHello.
+The proxy holds no secrets. Of a tunnel's bytes it reads only the TLS ClientHello and the server's answer to it (twice, if the server asks for a retry).
 With no `proxy_listen` in the config, there is no proxy.
 
 | # | Step | Function | Refusal: status and `code` |
@@ -467,7 +467,7 @@ With no `proxy_listen` in the config, there is no proxy.
 | 9 | [DNS check of every answer](#dns-check-of-every-answer) | `Dialer.Addrs`, `CheckAddr` | 403 `non_public`, 502 `resolve_failed` |
 | 10 | [Pinned dial](#pinned-dial) | `Dialer.Dial` | 502 `dial_failed` |
 | 11 | Audit: a `connect` record with `decision: allow`, before any byte flows | `audit.Log.Write` | 503 `audit_unavailable` |
-| 12 | [First record](#first-record-the-tls-server-name): after the 200, a TLS ClientHello whose SNI is the host | `peekRecord`, `helloSNI` | 403 `sni_mismatch`, inside the tunnel |
+| 12 | [First record](#first-record-the-tls-server-name): after the 200, a TLS ClientHello whose SNI is the host, and a second one if the server asks for a retry | `peekRecord`, `helloSNI`, `helloRetry` | 403 `sni_mismatch`, inside the tunnel |
 | 13 | [Tunnel](#tunnel-and-idle) | `tunnel` | none |
 
 A proxy refusal is a plain HTTP reply, and the connection then closes.
@@ -548,14 +548,15 @@ So the proxy checks it before it relays a byte.
 - It peeks the tunnel's first record: at most 16 KiB, the size limit of a TLS record, within 10 s, or within `caps.proxy_idle_s` if that is shorter.
 - `helloSNI` in [internal/egress/hello.go](../../internal/egress/hello.go) parses it. It must be one whole ClientHello, and its `server_name` extension must hold exactly one `host_name`.
 - That name must be the CONNECT host. Case does not matter, in ASCII only. A trailing dot never matches.
-- The record was peeked, not read, so the tunnel forwards it as it came.
+- The record was peeked, not read, so it goes up as it came.
+- The proxy then peeks the server's first record, within the same time, before it relays it. `helloRetry` reads it. A HelloRetryRequest asks the client for a second ClientHello. That one gets the same check, after at most one ChangeCipherSpec, because OpenSSL's server picks its site again by its name ([results/egress/sni/hrr-openssl.txt](../../results/egress/sni/hrr-openssl.txt)).
 
 Anything else gets 403 `sni_mismatch`, and the proxy closes both connections.
 The refusal is written inside the tunnel. A client that speaks plain HTTP in the tunnel reads it. A TLS client only sees its handshake fail: curl, for example, reports a TLS error, not the 403.
 
 | `what` | The first record |
 |---|---|
-| `not_tls` | Is not a TLS ClientHello: plain HTTP, another protocol, or nothing within the time. Or it is malformed, or split across two records. |
+| `not_tls` | Is not a TLS ClientHello: plain HTTP, another protocol, or nothing within the time. Or it is malformed, or split across two records. Or the server's answer to it did not come within the time, or is too short to show whether it asks for a retry. |
 | `no_sni` | Is a ClientHello with no server name. |
 | `ech` | Is a ClientHello with Encrypted ClientHello (ECH). Its outer name says nothing about the encrypted inner one, which is what picks the site. |
 | none | Is a ClientHello for another name. The name is not logged, because the agent picks it. |
@@ -568,7 +569,7 @@ Limits of the check:
 
 ### Tunnel and idle
 
-`tunnel` relays bytes both ways, starting with the checked ClientHello.
+`tunnel` relays bytes both ways, from where the checks left off: the server's first record down, and whatever the client sent after its ClientHello up.
 The proxy never terminates TLS: the agent's TLS runs end to end with the registry.
 An EOF from one side half-closes the other, so an agent that finished sending still gets its answer.
 An error on either side closes both.
@@ -603,8 +604,8 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 | `llm` | The gateway allows or refuses a request. | `id`, `decision`. Allow: `session`, `vendor`, `endpoint`, `model`, `stream`, `server_tools`, `body.sha256`, `body.len`. Refusal: `status`, `what`, `vendor`, and when known `endpoint`, `session`, `ptr`, `name`. |
 | `llm_end` | The vendor's reply ends. | `id`, `session`, `status` (the vendor's), `outcome`, `bytes` (what reached the agent), `ms` |
 | `alert` | A reply is refused or cut for the real key or a canary, or a stream for its size. | `id`, `session`, `reason` (`reflect`, `canary_reply` or `reply_bytes`), `where` (`header`, `body` or `stream`) |
-| `connect` | The proxy allows or refuses a CONNECT. A tunnel whose first record is refused gets a second one, a refusal with `code` `sni_mismatch`, after its allow record. | `decision`, `session` (empty with no session key). Allow: `entry`, `addr`. Refusal: `code`, and when known `entry`, `what`. |
-| `connect_end` | A tunnel closes. A tunnel refused at its first record has none. | `session`, `entry`, `up` and `down` (bytes), `ms` |
+| `connect` | The proxy allows or refuses a CONNECT. A tunnel refused at a ClientHello gets a second one, a refusal with `code` `sni_mismatch`, after its allow record. | `decision`, `session` (empty with no session key). Allow: `entry`, `addr`. Refusal: `code`, and when known `entry`, `what`. |
+| `connect_end` | A tunnel closes. A tunnel refused at a ClientHello has none. | `session`, `entry`, `up` and `down` (bytes), `ms` |
 | `audit_redacted` | A record held a forbidden value. | `of`: the `type` of the record it replaced |
 
 `endpoint` is the vendor's own path, such as `/v1/messages`.
@@ -648,7 +649,7 @@ It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway, 
 | [internal/egress/check.go](../../internal/egress/check.go) | Address checks and allowlist entries | `CheckAddr`, `Private4`, `Private6`, `ParseEntry` |
 | [internal/egress/dial.go](../../internal/egress/dial.go) | DNS in the process, and pinned dialing | `Dialer.Addrs`, `Dialer.Dial`, `Dialer.Transport` |
 | [internal/egress/proxy.go](../../internal/egress/proxy.go) | The CONNECT proxy | `Proxy.Serve`, `Proxy.ServeConn`, `proxyKey`, `tunnel`, `refuse` |
-| [internal/egress/hello.go](../../internal/egress/hello.go) | A tunnel's first record and its SNI. New code, not from agentbox. | `peekRecord`, `helloSNI`, `tlsReader` |
+| [internal/egress/hello.go](../../internal/egress/hello.go) | A tunnel's first record and its SNI, and whether the server asks for a retry. New code, not from agentbox. | `peekRecord`, `helloSNI`, `helloRetry`, `tlsReader` |
 | [internal/audit/audit.go](../../internal/audit/audit.go) | The audit log | `Open`, `Forbid`, `Write`, `ErrSecret` |
 | [scripts/](../../scripts/) | `check.sh`, `e2e-cli.sh`, `docker-quickstart.sh`, `bench.sh`, and the Lima VM config in `vm/` | |
 | [examples/docker/](../../examples/docker/) | The Docker quickstart's config, agent image and entrypoint | |

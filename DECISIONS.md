@@ -69,14 +69,17 @@ Each decision, and why. Newest last.
 
 20. **The proxy checks each tunnel's TLS server name (#36).** CDNs pick the site by SNI, so a tunnel to an allowlisted
     CDN host could carry TLS to any other name there. After the 200, the proxy peeks the tunnel's first record: at most
-    16 KiB (a TLS record's limit), within 10 s or `caps.proxy_idle_s` if shorter. It must be one whole ClientHello
-    whose `server_name` holds exactly one `host_name`, equal to the CONNECT host with ASCII case folded; a trailing dot
-    never matches. The record is peeked, not consumed, so the tunnel forwards it as it came. Anything else gets
-    `403 sni_mismatch`, written into the tunnel (an HTTP client reads it, a TLS client fails its handshake), and a
-    `connect` deny record after the allow one. Its `what` is `not_tls` (plain HTTP or another protocol, nothing in
-    time, a malformed hello or one split across records), `no_sni`, or `ech`: an Encrypted ClientHello is refused,
-    since its outer name proves nothing about the inner one, which picks the site. The SNI is never logged: the agent
-    picks it. The parser is new (crypto/tls exports none), as strict as OpenSSL and BoringSSL, and fuzzed against
-    crypto/tls's own server. Limits: a Host header for another site inside the TLS (domain fronting) stays invisible,
-    and whether it works is the CDN's call. Every tunnel must now carry TLS, so a plain-HTTP entry such as `:80` (or SSH
-    on `:22`) no longer works: making a plain-HTTP one work would need a Host-header check.
+    16 KiB (a TLS record's limit), within 10 s or `caps.proxy_idle_s` if shorter. It must be one whole ClientHello whose
+    `server_name` holds exactly one `host_name`, equal to the CONNECT host with ASCII case folded; a trailing dot never
+    matches. The record is peeked, not consumed, so the tunnel forwards it as it came. The server's first record is
+    peeked too, within the same time. If it is a HelloRetryRequest, the client's second ClientHello (after at most one
+    ChangeCipherSpec) gets the same check: OpenSSL's server picks its site again by that one's name
+    (`results/egress/sni/hrr-openssl.txt`). An answer that is not there in time, or too short to tell, is refused as
+    `not_tls`. Anything else gets `403 sni_mismatch`, written into the tunnel (an HTTP client reads it, a TLS client
+    fails its handshake), and a `connect` deny record after the allow one. Its `what` is `not_tls` (plain HTTP or
+    another protocol, nothing in time, a malformed hello or one split across records), `no_sni`, or `ech`: an Encrypted
+    ClientHello is refused, since its outer name proves nothing about the inner one, which picks the site. The SNI is
+    never logged: the agent picks it. The parser is new (crypto/tls exports none), as strict as OpenSSL and BoringSSL,
+    and fuzzed against crypto/tls's own server. Limits: a Host header for another site inside the TLS (domain fronting)
+    stays invisible, and whether it works is the CDN's call. Every tunnel must now carry TLS, so a plain-HTTP entry such
+    as `:80` (or SSH on `:22`) no longer works: making a plain-HTTP one work would need a Host-header check.

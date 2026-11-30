@@ -2,11 +2,18 @@ package egress
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"encoding/binary"
 )
 
 // maxRecord is a whole TLS record: a 5-byte header and at most 2^14 bytes (RFC 8446 5.1).
 const maxRecord = 5 + 1<<14
+
+// changeCipherSpec is the whole record a TLS 1.3 client may send before its second ClientHello (RFC 8446 D.4).
+const changeCipherSpec = "\x14\x03\x03\x00\x01\x01"
+
+// helloRetryRandom is the random of a ServerHello that is a HelloRetryRequest (RFC 8446 4.1.3).
+var helloRetryRandom = sha256.Sum256([]byte("HelloRetryRequest"))
 
 // peekRecord peeks the first TLS record in br, which must buffer maxRecord bytes. It stops at the header of a record
 // that is not a handshake or is longer than TLS allows, and a short read returns what came: helloSNI refuses each.
@@ -73,6 +80,16 @@ func helloSNI(rec []byte) (name, what string) {
 		return "", "no_sni"
 	}
 	return name, ""
+}
+
+// helloRetry tells whether rec, the server's first record as peekRecord peeked it, is a HelloRetryRequest, which asks
+// the client for a second ClientHello. ok is false if rec cannot tell: it has no record header, or it is a handshake
+// record that ends before a ServerHello's random would.
+func helloRetry(rec []byte) (retry, ok bool) {
+	if len(rec) < 5 || rec[0] == 22 && len(rec) < 5+4+2+32 {
+		return false, false
+	}
+	return rec[0] == 22 && rec[5] == 2 && [32]byte(rec[11:43]) == helloRetryRandom, true
 }
 
 // tlsReader reads the big-endian numbers and length-prefixed vectors of TLS (RFC 8446 3). A read past the end reads

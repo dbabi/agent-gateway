@@ -122,7 +122,7 @@ The agent reaches both over a Unix socket or loopback. In the Docker quickstart,
 | Agent to gateway | Model requests, with the session key | A Unix socket (mode `0600` by default) or loopback. The session key. Caps, closed schemas, the canary scan, and an audit record before anything goes upstream. See [Model requests](#model-requests). |
 | Gateway to vendor | The checked request and the real key | HTTPS only. TLS checks the vendor's host name. Pinned dialing to public addresses. Proxy variables in the gateway's own environment are ignored. The reply is asked for uncompressed. |
 | Vendor to agent | Replies, buffered or streamed | Reply checks for the real key and the canaries, a size cap, and dropped headers. See [Replies](#replies). |
-| Agent to registries | `CONNECT` tunnels | The session key, the allowlist, the refusal of LLM vendor hosts, public addresses only, pinned dialing, and an audit record before the tunnel opens. The first record must be a TLS ClientHello that names the host. Nothing after it is read. See [Proxy tunnels](#proxy-tunnels). |
+| Agent to registries | `CONNECT` tunnels | The session key, the allowlist, the refusal of LLM vendor hosts, public addresses only, pinned dialing, and an audit record before the tunnel opens. The first record must be a TLS ClientHello that names the host, and so must a second one after a HelloRetryRequest. Nothing else the client sends is read. See [Proxy tunnels](#proxy-tunnels). |
 | Gateway to audit log | One JSON line per decision | A file with mode `0600`, opened for append. A line that holds a key or canary is redacted. If an `allow` record cannot be written, nothing is forwarded and no tunnel opens. |
 
 The gateway trusts:
@@ -195,9 +195,9 @@ Cap and policy fields are under `caps` and `policy` in the config ([Configuratio
 | The gateway resolves the name itself. Every answer must be a public address, or the whole name is refused. | Names that point to loopback, the LAN or the cloud metadata address (`169.254.169.254`) | `403 non_public`, `502 resolve_failed` | [#50], [#64] |
 | The dial goes only to the checked addresses, in order, within 10 s | A name whose answer changes between the check and the dial (DNS rebinding) | `502 dial_failed` | — |
 | A `connect` record, with the address dialed, goes to the audit log before the tunnel opens | A tunnel that leaves no record | `503 audit_unavailable` | [#68] |
-| The tunnel's first record, within 10 s and at most 16 KiB, is one TLS ClientHello with one server name (SNI): the CONNECT host, ASCII case aside. Encrypted ClientHello (ECH) is refused. | A TLS session with another site on the same CDN, an LLM vendor included. Plain HTTP, or another protocol, in the tunnel. | `403 sni_mismatch`, inside the tunnel | — |
+| The tunnel's first record, within 10 s and at most 16 KiB, is one TLS ClientHello with one server name (SNI): the CONNECT host, ASCII case aside. So is the second ClientHello that a HelloRetryRequest asks for. Encrypted ClientHello (ECH) is refused. | A TLS session with another site on the same CDN, an LLM vendor included. Plain HTTP, or another protocol, in the tunnel. | `403 sni_mismatch`, inside the tunnel | — |
 
-Once the first record passes, the proxy forwards it, relays the rest, and reads none of it.
+Once the first record passes, the proxy forwards it and peeks the server's answer, to see whether a second ClientHello comes and needs the same check. Then it relays the rest, and reads none of it.
 It never terminates TLS: the agent's own client checks the registry's certificate.
 The idle timeout, `caps.proxy_idle_s` (default 300), closes a quiet tunnel. Today it counts each direction on its own, so it also cuts an HTTP/1.1 download or upload that takes longer than that ([#47]).
 
@@ -236,7 +236,7 @@ These limits come from [DECISIONS.md](../../DECISIONS.md), [STATUS.md](../../STA
 | Limit | What to do |
 |---|---|
 | No process sandboxing. An agent with a network path of its own can skip the proxy. An agent that runs as the gateway's user can read the real keys. | Run the agent apart from the gateway, with no network, as the Docker quickstart does. |
-| The proxy reads only a tunnel's ClientHello, and never terminates TLS. No canary scan runs on a tunnel. Whatever the agent sends inside TLS to an allowlisted host reaches it, and so does an HTTP `Host` header for another site behind the same CDN (domain fronting), if that CDN serves it. | Keep `proxy.allow` short. |
+| The proxy reads only a tunnel's ClientHello and the server's answer to it, and never terminates TLS. No canary scan runs on a tunnel. Whatever the agent sends inside TLS to an allowlisted host reaches it, and so does an HTTP `Host` header for another site behind the same CDN (domain fronting), if that CDN serves it. | Keep `proxy.allow` short. |
 | Every tunnel must carry TLS, with a server name and no ECH. An entry for SSH, or for a plain-HTTP port such as `:80`, cannot work. Plain HTTP would need a `Host` header check. | List only TLS ports in `proxy.allow`. |
 | Only the configured values are canaries. Any other secret the agent can read, such as a real token in a file, goes to the vendor like any other text. | Keep real secrets out of the agent's reach. |
 | The canary scan covers only the forms under [Model requests](#model-requests). A cipher, compression or a reversed string hides a canary. | Treat a canary hit as a sign of an attempt. A miss proves nothing. |

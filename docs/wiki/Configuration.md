@@ -424,7 +424,7 @@ At each CONNECT:
 
 - The proxy resolves the name itself. If any answer is not a public address, it refuses the whole name.
 - It connects only to the addresses it checked. A name that changes its answer after the check is never reached at the new address.
-- After the 200, the tunnel's first record must be a TLS ClientHello whose server name (SNI) is the CONNECT host, within 10 s, or `caps.proxy_idle_s` if that is shorter. Case does not matter. So every entry must be a TLS port: plain HTTP or SSH inside a tunnel is refused.
+- After the 200, the tunnel's first record must be a TLS ClientHello whose server name (SNI) is the CONNECT host, within 10 s, or `caps.proxy_idle_s` if that is shorter. Case does not matter. If the server answers with a HelloRetryRequest, the second ClientHello is checked the same way. So every entry must be a TLS port: plain HTTP or SSH inside a tunnel is refused.
 - It relays the tunnel's bytes as they are, that ClientHello first. It never terminates TLS.
 - It takes only CONNECT. A plain HTTP proxy request is refused with 405 `plain_http`, so point tools at it with `HTTPS_PROXY`.
 
