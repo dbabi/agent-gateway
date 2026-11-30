@@ -140,3 +140,14 @@ Each decision, and why. Newest last.
     namespace's, and Chat's `function.parameters`), and a replay is skipped only where the schemas route one
     (`replayAt`): message content and its citations, input items and their annotations. So a URL under
     `tool_choice.tools[0].parameters` or in a citation outside those places is refused.
+28. **An allowed server tool's config names no vendor-side state** (#46). Only the URL scan ran over it, so with
+    `code_interpreter` allowed, `{"container":"cntr_..."}` reused an existing container and `container.file_ids`
+    attached Files API objects from the whole org, and `file_search`'s `vector_store_ids` searched any vector store.
+    Now, wherever a tools list holds an allowed server tool (namespaces, search results, `tool_choice.tools`), its
+    `container` must be a new one, `{"type":"auto"}` (with `memory_limit`), and a container id, `file_ids`, `files`,
+    `container_id` and `vector_store_ids` are refused with 403 `field`, as `never` refuses `container` at the top. So
+    are `parameters` and `input_schema`: a server tool has no schema of its own, and the URL scan skips one there.
+    The rest of the config stays the vendor's to check. No policy field lists vector stores, so `file_search` can
+    search none: an operator-listed one would need a new field. Limit: a replayed `code_interpreter_call` names its
+    `container_id`, and OpenAI's auto mode may reuse an active container named in the context, so an agent that
+    knows another container's id can still reach it with `code_interpreter` allowed.

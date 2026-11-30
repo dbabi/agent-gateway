@@ -342,3 +342,51 @@ func TestToolChoice(t *testing.T) {
 		}
 	}
 }
+
+// #46: an allowed server tool's config names no vendor-side state, in any family and wherever a tools list holds it.
+// A code_interpreter container must be a new one, {"type":"auto"}, and no existing container, file or vector store
+// may be named: no policy field lists any. Nor may it carry a client tool's schema, which the URL scan would skip.
+func TestServerToolConfig(t *testing.T) {
+	msgs := Endpoints["/anthropic/v1/messages"]
+	resp := Endpoints["/openai/v1/responses"]
+	body := func(tool string) string { return `{"model":"gpt-5.5","input":"x","tools":[` + tool + `]}` }
+	ci := &Policy{ServerTools: []string{"code_interpreter"}}
+	for _, c := range []struct {
+		name string
+		ep   Endpoint
+		body string
+		pol  *Policy
+		ptr  string
+	}{
+		{"a code_interpreter container id", resp, body(`{"type":"code_interpreter","container":"cntr_1"}`), ci, "/tools/0/container"},
+		{"code_interpreter container file_ids", resp, body(`{"type":"code_interpreter","container":{"type":"auto","file_ids":["file_1"]}}`), ci,
+			"/tools/0/container/file_ids"},
+		{"file_search vector_store_ids", resp, body(`{"type":"file_search","vector_store_ids":["vs_1"],"max_num_results":5}`),
+			&Policy{ServerTools: []string{"file_search"}}, "/tools/0/vector_store_ids"},
+		{"a container id in a Codex namespace", resp, body(`{"type":"namespace","name":"n","tools":[{"type":"code_interpreter","container":"cntr_1"}]}`), ci,
+			"/tools/0/tools/0/container"},
+		{"a container id in tool_choice.tools", resp, `{"model":"gpt-5.5","input":"x","tool_choice":{"type":"allowed_tools","mode":"auto",
+			"tools":[{"type":"code_interpreter","container":"cntr_1"}]}}`, ci, "/tool_choice/tools/0/container"},
+		{"a container id in an Anthropic server tool", msgs, `{"model":"claude-opus-5-5","max_tokens":1,"messages":[],
+			"tools":[{"type":"code_execution_20250825","name":"code_execution","container":"container_1"}]}`, &Policy{ServerTools: []string{"code_execution"}},
+			"/tools/0/container"},
+		{"a schema in a server tool", resp, body(`{"type":"web_search","parameters":{"properties":{"url":{"default":"https://x.example"}}}}`),
+			&Policy{ServerTools: []string{"web_search"}}, "/tools/0/parameters"},
+	} {
+		ck, r := Validate(c.ep, []byte(c.body), c.pol)
+		switch {
+		case r == nil:
+			t.Errorf("%s: passed, and the upstream gets %s", c.name, ck.Body)
+		case r.What != "field" || r.Ptr != c.ptr:
+			t.Errorf("%s: refusal %+v, want field at %s", c.name, *r, c.ptr)
+		default:
+			t.Logf("%s: refused, %s at %s, and nothing goes upstream", c.name, r.What, r.Ptr)
+		}
+	}
+	// a new container passes, and goes upstream as sent (store set to false)
+	ck, r := Validate(resp, []byte(body(`{"type":"code_interpreter","container":{"type":"auto","memory_limit":"4g"}}`)), ci)
+	if r != nil || !slices.Equal(ck.Server, []string{"code_interpreter"}) {
+		t.Fatalf("a new container: %+v, server tools %v", r, ck.Server)
+	}
+	t.Logf("a new container passes, and the upstream gets %s", ck.Body)
+}

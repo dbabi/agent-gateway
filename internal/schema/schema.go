@@ -565,6 +565,24 @@ func serverFamily(t string) string {
 	return ""
 }
 
+// refused is a field refused whatever its value, as never refuses one at the top.
+func refused(_ any, p path) *Rejection { return &Rejection{What: "field", Ptr: p.ptr()} }
+
+// serverConfig closes the fields of an allowed server tool's config that name vendor-side state (#46): an existing
+// container, files and vector stores, which hold what another request or anyone in the org put there, and no policy
+// field lists any. A container must be a new one. A server tool has no JSON schema of its own either: the URL scan
+// skips one in a tools list. Every other field is the vendor's to check, and the URL scan ran over it.
+var serverConfig = map[string]spec{
+	"container": func(v any, p path) *Rejection {
+		if _, ok := v.(map[string]any); !ok {
+			return refused(v, p) // a container's id: one that already exists, with its files
+		}
+		return obj{"type": oneOf("auto"), "memory_limit": str, "file_ids": refused}.check(v, p)
+	},
+	"container_id": refused, "file_ids": refused, "files": refused, "vector_store_ids": refused,
+	"input_schema": refused, "parameters": refused,
+}
+
 // tools is a tools list: client tools by client's schema, and server tools the policy allows, collected in used.
 func tools(client map[string]obj, allowed func(string) bool, used *[]string) spec {
 	return list(func(v any, p path) *Rejection {
@@ -582,10 +600,17 @@ func tools(client map[string]obj, allowed func(string) bool, used *[]string) spe
 				r.Wording = ""
 				return r
 			}
+			for _, k := range sortedKeys(m) {
+				if s := serverConfig[k]; s != nil {
+					if r := s(m[k], p.key(k)); r != nil {
+						return r
+					}
+				}
+			}
 			if !slices.Contains(*used, f) {
 				*used = append(*used, f)
 			}
-			return nil // its own config: the URL scan still ran over it
+			return nil
 		}
 		return typeRej("tool_type", p, t)
 	})

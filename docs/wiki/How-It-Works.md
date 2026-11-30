@@ -228,6 +228,7 @@ Once the body is in, `readBody` lifts the read deadline, so a long reply is not 
 | The URL of an image or a document | `url_field` | 403 | `policy.url_images`, `policy.url_documents` |
 | Any other URL key, or a file id | `url_field` | 403 | nothing |
 | A server tool | `server_tool` | 403 | `policy.server_tools`, by family (`schema.Families`). An `mcp` tool: `policy.mcp_servers`, for Anthropic only |
+| In an allowed server tool's config: a container id (a `container` must be a new one, `{"type":"auto"}`), `file_ids` (in a `container` too), `files`, `container_id`, `vector_store_ids`, or a JSON schema (`parameters`, `input_schema`) | `field` | 403 | nothing |
 | An unknown block, source or tool type | `block_type`, `source_type`, `tool_type` | 403 | nothing |
 | A model not on the allowlist | `model` | 403 | `policy.models` |
 | An output token limit above the model's | `max_tokens` | 403 | `policy.models` |
@@ -244,10 +245,6 @@ One policy applies to every session. A policy per session is planned ([#16](http
 
 [internal/schema/testdata/replay/](../../internal/schema/testdata/replay/) holds requests recorded from Claude Code and Codex, with their text scrubbed.
 Every `go test` checks them against the default policy, so a schema change that would refuse those CLIs fails the tests.
-
-| Known limit | Issue |
-|---|---|
-| An allowed server tool's own config is not checked, so container ids and file ids pass inside it. | [#46](https://github.com/dbabi/agent-gateway/issues/46) |
 
 ### 7. Betas
 
