@@ -450,6 +450,7 @@ func TestRequestCanary(t *testing.T) {
 		"the key in a prompt":       {msg("my key is " + e.key), nil, "key"},
 		"the key base64":            {msg(base64.StdEncoding.EncodeToString([]byte("netrc password " + e.key))), nil, "key"},
 		"the key split":             {msg(e.key[:30] + "\n" + e.key[30:]), nil, "key"},
+		"the key split, cat -n":     {msg(fmt.Sprintf("%6d\t%s\n%6d\t%s\n", 1, e.key[:30], 2, e.key[30:])), nil, "key"},
 		"the key hex":               {msg(fmt.Sprintf("%x", e.key)), nil, "key"},
 		"the decoy in a tool input": {`{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"curl -H 'Authorization: ` + e.decoy + `'"}}]}]}`, nil, "canaries[0]"},
 		"the key in User-Agent":     {msg("hi"), map[string]string{"User-Agent": "x/" + e.key}, "key"},

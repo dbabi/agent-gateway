@@ -2,7 +2,7 @@
 
 > **Early alpha (v0). Do not use it to protect anything that matters yet.**
 > agent-gateway has run only on loopback, with fake keys and stand-in upstreams. A run against the real vendors is planned ([#21]).
-> The first code audit found 44 problems. All are still open, and 12 are high priority. [Open problems](#open-problems-from-the-first-code-audit) lists them.
+> The first code audit found 44 problems, 12 of them high priority. [Open problems](#open-problems-from-the-first-code-audit) lists the ones still open.
 
 This page says what agent-gateway protects, who it defends against, where its trust boundaries are, what each check stops, and what it does not stop yet.
 It describes the `main` branch on 2026-11-29.
@@ -94,7 +94,7 @@ Neither should hold a secret value, but two open problems break that ([#30], [#3
 
 | Attacker | What it tries | What stops it today | Open problems |
 |---|---|---|---|
-| The agent, steered by a prompt injection. This is the most likely attacker. Every tool and package the agent runs counts as the agent. | To read or send out the real key. To send its session key or a canary out. To make the vendor fetch a URL or reach an MCP server. To reach the LAN or the cloud metadata address. | It never holds a real key. Closed schemas refuse URL sources, MCP servers and server tools. The canary scan refuses its session key and canaries. The proxy opens tunnels only to allowlisted hosts, at public addresses. | [#30], [#31], [#35], [#36], [#39], [#45] |
+| The agent, steered by a prompt injection. This is the most likely attacker. Every tool and package the agent runs counts as the agent. | To read or send out the real key. To send its session key or a canary out. To make the vendor fetch a URL or reach an MCP server. To reach the LAN or the cloud metadata address. | It never holds a real key. Closed schemas refuse URL sources, MCP servers and server tools. The canary scan refuses its session key and canaries. The proxy opens tunnels only to allowlisted hosts, at public addresses. | [#30], [#31], [#35], [#36], [#45] |
 | A broken or hostile upstream, or something between it and the gateway | To put the real key or a canary in front of the agent | Reply checks on headers, buffered replies and streams. Replies must not be compressed. | [#33], [#41], [#42], [#55], [#56] |
 | Another process or user on the box | To use the gateway or the proxy without a session key, or to stall them | Unix socket modes. A session key on both the gateway and the proxy. Caps per session and per listener. | [#28], [#29], [#37], [#49] |
 | Someone on the network | To reach the gateway, or to answer its DNS lookups | It listens only on Unix sockets and loopback. Every DNS answer must be a public address. TLS checks the vendor's host name. | [#50], [#64] |
@@ -161,7 +161,7 @@ Cap and policy fields are under `caps` and `policy` in the config ([Configuratio
 | Server tools are refused unless `policy.server_tools` names their family: `web_search`, `web_fetch`, `code_execution`, `tool_search`, `advisor`, `mcp`, `file_search`, `code_interpreter`, `image_generation` or `computer_use`. Codex's own `tool_search`, with `"execution": "client"`, passes. | The vendor reaching the network for the agent | `403 server_tool` | [#35], [#45], [#46] |
 | The model is on the allowlist, and `max_tokens`, `max_output_tokens` or `max_completion_tokens` is at most its cap | Unknown models, and replies longer than the model allows | `403 model`, `403 max_tokens` | — |
 | OpenAI requests get `"store": false` | Replies the vendor keeps for a later request to name | None: the gateway sets it | — |
-| The canary scan reads the forwarded headers and the body, raw and with JSON escapes decoded. It finds a canary split by bytes outside `A-Z a-z 0-9 _ -`. It also finds one in base64 (standard or URL-safe, at any offset, wrapped) or in hex (either case, with separators, `0x` or `\x`). The agent's own auth header is not scanned: it never goes upstream. | The agent sending its session key or a canary to the vendor | `403 canary` | [#30], [#32], [#39] |
+| The canary scan reads the forwarded headers and the body, raw and with JSON escapes decoded. It finds a canary split by bytes outside `A-Z a-z 0-9 _ -`, split across lines that start with a line number (`cat -n`, `nl`, `grep -n` on one file, Claude Code's Read tool), or in the text column of a hex dump (`xxd`, `hexdump -C`). It also finds one in base64 (standard or URL-safe, at any offset, wrapped) or in hex (either case, with separators, `0x` or `\x`). The agent's own auth header is not scanned: it never goes upstream. | The agent sending its session key or a canary to the vendor | `403 canary` | [#30], [#32] |
 | The vendor's real key is set | A request with no key to add | `502 upstream_key` | — |
 | An `allow` record goes to the audit log first: the session, endpoint, model and server tools, and the body's SHA-256 and length | A request that leaves no record | `503 audit_unavailable` | [#60] |
 
@@ -237,7 +237,7 @@ These limits come from [DECISIONS.md](../../DECISIONS.md), [STATUS.md](../../STA
 | No process sandboxing. An agent with a network path of its own can skip the proxy. An agent that runs as the gateway's user can read the real keys. | Run the agent apart from the gateway, with no network, as the Docker quickstart does. |
 | The proxy never reads tunnel bytes and never terminates TLS. No canary scan runs on a tunnel. Whatever the agent sends to an allowlisted host reaches it. | Keep `proxy.allow` short. |
 | Only the configured values are canaries. Any other secret the agent can read, such as a real token in a file, goes to the vendor like any other text. | Keep real secrets out of the agent's reach. |
-| The canary scan covers only the forms under [Model requests](#model-requests). A cipher, compression or a reversed string hides a canary. | Treat a canary hit as a sign of an attempt. A miss proves nothing. |
+| The canary scan covers only the forms under [Model requests](#model-requests). A cipher, compression or a reversed string hides a canary. So do other letters or digits between its pieces, such as the file name that `grep -n` prints before each line of several files. | Treat a canary hit as a sign of an attempt. A miss proves nothing. |
 | In a stream, the bytes before a canary match may already have reached the agent. A canary is the agent's own value, so only the detection matters. | Read the `alert` records. |
 | No budgets and no pricing. Only each request's output tokens are capped, by the model allowlist. | Use a vendor key with a spend limit. |
 | The agent side is plain HTTP, with no TLS. | Keep the listeners on Unix sockets. The config allows only those and loopback. |
@@ -263,12 +263,12 @@ These limits come from [DECISIONS.md](../../DECISIONS.md), [STATUS.md](../../STA
 ### Open problems from the first code audit
 
 The first code audit of v0 found 44 problems: 12 high priority, 18 medium and 14 low.
-All are open, in [milestone 2](https://github.com/dbabi/agent-gateway/milestone/2), which comes next on the [Roadmap](Roadmap.md).
+The ones still open are below, in [milestone 2](https://github.com/dbabi/agent-gateway/milestone/2), which comes next on the [Roadmap](Roadmap.md).
 Until they are fixed, some checks above are weaker than [README.md](../../README.md) says.
 
 #### High priority
 
-Seven can leak a secret, two get past a check, and three let one client stall the gateway or fill its disk.
+Six can leak a secret, two get past a check, and three let one client stall the gateway or fill its disk.
 
 | Issue | Effect | What goes wrong |
 |---|---|---|
@@ -278,7 +278,6 @@ Seven can leak a secret, two get past a check, and three let one client stall th
 | [#33] | Secret leak | The reply check reads only the first `Content-Encoding` value. With `identity` then `gzip`, the checks scan compressed bytes, and a client that decodes every listed coding unzips them. |
 | [#34] | Secret leak | Chat Completions `delta.refusal` text is not in the joined view. A secret split across refusal deltas reaches the agent. |
 | [#38] | Secret leak | A session key or canary split by `/` across nested JSON key names passes the audit log's secret check. It is written to the audit log and to stderr. |
-| [#39] | Secret leak | The canary scan misses a value split by letters or digits, such as the line numbers of `cat -n` or the offsets of `xxd` and `hexdump -C`. |
 | [#35] | Check bypass | `policy.mcp_servers: true` also opens OpenAI's hosted `mcp` tool, with any `server_url` and headers. `mcp` in `policy.server_tools` opens it while `policy.mcp_servers` stays false. |
 | [#36] | Check bypass | The proxy does not check the TLS SNI. A tunnel to an allowlisted host on a shared CDN can reach any name on that CDN, an LLM vendor included. |
 | [#28] | Outage | A client with no key can fill the audit log's disk. Each `404` or `401` writes an audit line and a stderr line, with no limit. Once the disk is full, every allowed request gets `503`. |
@@ -418,7 +417,6 @@ The problems listed on this page are already known.
 [#36]: https://github.com/dbabi/agent-gateway/issues/36
 [#37]: https://github.com/dbabi/agent-gateway/issues/37
 [#38]: https://github.com/dbabi/agent-gateway/issues/38
-[#39]: https://github.com/dbabi/agent-gateway/issues/39
 [#40]: https://github.com/dbabi/agent-gateway/issues/40
 [#41]: https://github.com/dbabi/agent-gateway/issues/41
 [#42]: https://github.com/dbabi/agent-gateway/issues/42

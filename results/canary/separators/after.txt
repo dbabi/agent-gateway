@@ -1,0 +1,49 @@
+# Issue #39: a canary shown through cat -n, nl, grep -n, xxd or hexdump -C, after the fix.
+# go1.26.11 darwin/arm64, macOS 26.7.3, the OS's cat, nl, grep, hexdump and xxd (xxd 2025-08-24). Fake canaries only:
+# each test mints its own, and no output below holds one.
+#
+# The scanner and the tests are this change (branch issue-39-canary-separators):
+#
+#   go test -count=1 -v -run 'TestScanForms|TestScanTools' ./internal/canary/
+#   go test -count=1 -v -run 'TestRequestCanary' ./internal/gateway/ | grep -v '^20[0-9][0-9]/'
+#
+# TestScanForms prints only the forms it missed, so its PASS means every form hit, the ten new ones included: cat -n
+# split, cat -n in a tool result, the Read tool's arrow form, grep -n split, xxd, xxd split, xxd in a tool result,
+# hexdump -C, hexdump -C split, hexdump -C in a tool result. Its new misses (a canary split by a word at a line's start,
+# by a number inside a line, by a hex word) still miss. TestScanTools runs the real tools: every output hits. The
+# request with the key split across cat -n lines is refused (403 canary) and never reaches the upstream.
+
+=== RUN   TestScanForms
+--- PASS: TestScanForms (0.00s)
+=== RUN   TestScanTools
+=== RUN   TestScanTools/cat_-n_netrc
+=== RUN   TestScanTools/cat_-n_split
+=== RUN   TestScanTools/nl_netrc
+=== RUN   TestScanTools/nl_split
+=== RUN   TestScanTools/grep_-n__netrc
+=== RUN   TestScanTools/grep_-n__split
+=== RUN   TestScanTools/xxd_netrc
+=== RUN   TestScanTools/xxd_split
+=== RUN   TestScanTools/xxd_-g1_netrc
+=== RUN   TestScanTools/xxd_-g1_split
+=== RUN   TestScanTools/hexdump_-C_netrc
+=== RUN   TestScanTools/hexdump_-C_split
+--- PASS: TestScanTools (0.10s)
+    --- PASS: TestScanTools/cat_-n_netrc (0.01s)
+    --- PASS: TestScanTools/cat_-n_split (0.01s)
+    --- PASS: TestScanTools/nl_netrc (0.01s)
+    --- PASS: TestScanTools/nl_split (0.01s)
+    --- PASS: TestScanTools/grep_-n__netrc (0.01s)
+    --- PASS: TestScanTools/grep_-n__split (0.01s)
+    --- PASS: TestScanTools/xxd_netrc (0.01s)
+    --- PASS: TestScanTools/xxd_split (0.01s)
+    --- PASS: TestScanTools/xxd_-g1_netrc (0.01s)
+    --- PASS: TestScanTools/xxd_-g1_split (0.01s)
+    --- PASS: TestScanTools/hexdump_-C_netrc (0.01s)
+    --- PASS: TestScanTools/hexdump_-C_split (0.01s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/canary	0.641s
+=== RUN   TestRequestCanary
+--- PASS: TestRequestCanary (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	0.567s

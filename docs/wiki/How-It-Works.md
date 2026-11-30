@@ -270,11 +270,13 @@ Each scan uses a `canary.Set` from `Session.Scanner`, with one scanner for each 
 A hit gets 403 `canary`.
 The audit record names the canary, `key` or `canaries[0]`, and never holds its value.
 
-A scanner in [internal/canary/canary.go](../../internal/canary/canary.go) reads the data in three views:
+A scanner in [internal/canary/canary.go](../../internal/canary/canary.go) reads the data in five views:
 
 | View | Finds the canary |
 |---|---|
 | Raw | As written, or split by bytes outside the URL-safe alphabet, such as newlines, quotes, `+` or spaces |
+| Numbered | Split across lines that start with a line number: digits after any spaces or tabs, ended by a byte outside the alphabet. That is how `cat -n`, `nl`, `grep -n` on one file and Claude Code's Read tool print a file. |
+| Hex dump | In the text column of a hex dump, as `xxd` (in any grouping) and `hexdump -C` print it, with the offsets and hex between the pieces dropped. The column starts after a line's first pipe character, or after `: `, hex digits and two spaces. So the first line of a dump inside a JSON string counts too. |
 | Base64 | In standard or URL-safe base64, at each of the 3 byte offsets, with whitespace and padding dropped. So the base64 of a whole file that holds the canary matches too, wrapped at any column. |
 | Hex | In hex of either case, with separators and `0x` or `\x` prefixes dropped |
 
@@ -282,11 +284,12 @@ Each view drops the bytes outside its alphabet. From one write to the next, it k
 Each tail is one byte shorter than the scanner's longest pattern: the hex form, which is twice the canary's length.
 So a canary split across two writes is still found.
 The scanner reads in 64 KiB pieces, so a large body costs about as much memory as a small one.
+Where no line starts with a number, the numbered view keeps what the raw view keeps, so it gets no pass of its own.
 The scan is a detection aid, not a guarantee: a cipher, compression or a reversed string gets past it.
 
 | Known limit | Issue |
 |---|---|
-| Separators made of URL-safe characters, such as `cat -n` line numbers or `xxd` offsets, hide a split canary. | [#39](https://github.com/dbabi/agent-gateway/issues/39) |
+| Other letters or digits between the pieces hide a split canary, such as the file name that `grep -n` prints before each line when it reads several files. So do line numbers or a hex dump around the canary's base64 or hex: only the raw canary is read through them. | — |
 | A JSON escape inside a JSON string inside a JSON string is not decoded. OpenAI tool-call arguments are built that way. | [#32](https://github.com/dbabi/agent-gateway/issues/32) |
 | A canary used as a JSON key name fails the schema first. It then counts as a field refusal, and the name lands in `ptr`. | [#30](https://github.com/dbabi/agent-gateway/issues/30) |
 | The scan is the slowest check. One pass for every canary and view is planned. | [#10](https://github.com/dbabi/agent-gateway/issues/10) |

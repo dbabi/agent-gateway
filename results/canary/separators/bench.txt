@@ -1,0 +1,120 @@
+# Issue #39: what the two new views (numbered lines, hex dump text) cost, measured with the existing benchmarks.
+#
+# Two test binaries of ./internal/gateway/, run in turns so the host's load (another 20 to 60 processes on this M5 Pro)
+# hits both alike: "before" is origin/main 1810474, "after" is this change. Each turn is
+#   <binary> -test.run '^$' -test.bench . -test.benchtime 2s -test.count 1
+# 5 turns each. The binaries were built with `go test -c` from each tree, go1.26.11 darwin/arm64.
+#
+# Part 1 is BenchmarkRequestChecks and BenchmarkRoundTrip as committed. Their body has no line breaks once unescaped,
+# like most of a real request, so the numbered view never runs a pass of its own there.
+# Part 2 is a worst case, run from a scratch copy of each tree (not committed): BenchmarkRequestChecks with its body
+# changed so that every line of the unescaped body starts with a cat -n line number.
+#
+# Medians of the 5 turns, MB/s of body (higher is faster):
+#
+#                                   8 KiB             1 MiB             16 MiB
+#   part 1, as committed            19.41 -> 18.21    20.43 -> 19.58    19.91 -> 19.66    (1 to 6% slower)
+#   part 2, every line numbered     21.15 -> 18.22    22.42 -> 19.11    26.09 -> 22.15    (about 15% slower)
+#
+# BenchmarkRoundTrip (one small request) is noise on this host: from turn to turn via-gateway moves by up to 2x and
+# direct by 1.5x, and the after binary has the lower median (513 vs 661 us via the gateway).
+# The numbered view skips its pass where it would keep just what the raw view keeps, and the dump view jumps from one
+# '|' or ':' to the next, so text without line numbers or dumps costs little more than before.
+
+## Part 1: the committed benchmarks
+
+# for i in 1..5: gateway-before.test then gateway-after.test, each: -test.run '^$' -test.bench . -test.benchtime 2s -test.count 1
+# before = origin/main 1810474; after = issue-39-canary-separators (5 views instead of 3)
+cpu: Apple M5 Pro, 18 cores
+load before:  8:52  up 1 day, 21:13, 2 users, load averages: 21.60 21.77 25.87
+before BenchmarkRoundTrip/via-gateway-18         	    3655	    563464 ns/op
+before BenchmarkRoundTrip/direct-18              	   10000	    204626 ns/op
+before BenchmarkRequestChecks/8KiB-18            	    5374	    491045 ns/op	  17.42 MB/s
+before BenchmarkRequestChecks/1024KiB-18         	      48	  55932411 ns/op	  19.42 MB/s
+before BenchmarkRequestChecks/16384KiB-18        	       3	 914690819 ns/op	  19.00 MB/s
+after BenchmarkRoundTrip/via-gateway-18         	    3769	    596677 ns/op
+after BenchmarkRoundTrip/direct-18              	   10000	    214104 ns/op
+after BenchmarkRequestChecks/8KiB-18            	    4576	    469624 ns/op	  18.21 MB/s
+after BenchmarkRequestChecks/1024KiB-18         	      44	  62576705 ns/op	  17.36 MB/s
+after BenchmarkRequestChecks/16384KiB-18        	       3	 846379583 ns/op	  20.53 MB/s
+before BenchmarkRoundTrip/via-gateway-18         	    3050	    742302 ns/op
+before BenchmarkRoundTrip/direct-18              	   14704	    166098 ns/op
+before BenchmarkRequestChecks/8KiB-18            	    5552	    436140 ns/op	  19.61 MB/s
+before BenchmarkRequestChecks/1024KiB-18         	      46	  49712827 ns/op	  21.85 MB/s
+before BenchmarkRequestChecks/16384KiB-18        	       3	 825952445 ns/op	  21.04 MB/s
+after BenchmarkRoundTrip/via-gateway-18         	    4350	    513040 ns/op
+after BenchmarkRoundTrip/direct-18              	   10000	    205466 ns/op
+after BenchmarkRequestChecks/8KiB-18            	    5128	    515627 ns/op	  16.59 MB/s
+after BenchmarkRequestChecks/1024KiB-18         	      44	  55479815 ns/op	  19.58 MB/s
+after BenchmarkRequestChecks/16384KiB-18        	       3	 890965861 ns/op	  19.50 MB/s
+before BenchmarkRoundTrip/via-gateway-18         	    3954	    594314 ns/op
+before BenchmarkRoundTrip/direct-18              	   12792	    191822 ns/op
+before BenchmarkRequestChecks/8KiB-18            	    5042	    440623 ns/op	  19.41 MB/s
+before BenchmarkRequestChecks/1024KiB-18         	      42	  58389507 ns/op	  18.60 MB/s
+before BenchmarkRequestChecks/16384KiB-18        	       3	 917934931 ns/op	  18.93 MB/s
+after BenchmarkRoundTrip/via-gateway-18         	    4562	    505362 ns/op
+after BenchmarkRoundTrip/direct-18              	   10000	    202885 ns/op
+after BenchmarkRequestChecks/8KiB-18            	    5145	    465745 ns/op	  18.37 MB/s
+after BenchmarkRequestChecks/1024KiB-18         	      49	  53191501 ns/op	  20.42 MB/s
+after BenchmarkRequestChecks/16384KiB-18        	       3	 883926722 ns/op	  19.66 MB/s
+before BenchmarkRoundTrip/via-gateway-18         	    3774	    660742 ns/op
+before BenchmarkRoundTrip/direct-18              	    9621	    246715 ns/op
+before BenchmarkRequestChecks/8KiB-18            	    5440	    440787 ns/op	  19.41 MB/s
+before BenchmarkRequestChecks/1024KiB-18         	      51	  51191464 ns/op	  21.22 MB/s
+before BenchmarkRequestChecks/16384KiB-18        	       3	 861096708 ns/op	  20.18 MB/s
+after BenchmarkRoundTrip/via-gateway-18         	    4506	    616212 ns/op
+after BenchmarkRoundTrip/direct-18              	   12219	    189206 ns/op
+after BenchmarkRequestChecks/8KiB-18            	    4992	    475065 ns/op	  18.01 MB/s
+after BenchmarkRequestChecks/1024KiB-18         	      45	  56930630 ns/op	  19.08 MB/s
+after BenchmarkRequestChecks/16384KiB-18        	       3	 864869695 ns/op	  20.09 MB/s
+before BenchmarkRoundTrip/via-gateway-18         	    3324	    723452 ns/op
+before BenchmarkRoundTrip/direct-18              	   13809	    167121 ns/op
+before BenchmarkRequestChecks/8KiB-18            	    5667	    439709 ns/op	  19.45 MB/s
+before BenchmarkRequestChecks/1024KiB-18         	      48	  53168890 ns/op	  20.43 MB/s
+before BenchmarkRequestChecks/16384KiB-18        	       3	 872741820 ns/op	  19.91 MB/s
+after BenchmarkRoundTrip/via-gateway-18         	    5977	    373860 ns/op
+after BenchmarkRoundTrip/direct-18              	   15808	    164422 ns/op
+after BenchmarkRequestChecks/8KiB-18            	    5408	    443612 ns/op	  19.28 MB/s
+after BenchmarkRequestChecks/1024KiB-18         	      45	  51926103 ns/op	  20.92 MB/s
+after BenchmarkRequestChecks/16384KiB-18        	       3	 897507222 ns/op	  19.36 MB/s
+load after:  8:54  up 1 day, 21:16, 2 users, load averages: 29.78 24.72 26.47
+
+## Part 2: every line numbered (scratch copy)
+
+# BenchmarkRequestChecks, its body changed (scratch copy, not committed) from
+#   strings.Repeat("lorem ipsum dolor sit amet\\\\n", n/28)   to   strings.Repeat("     1\\tlorem ipsum dolor sit amet\\n", n/35)
+# so the unescaped view sees a line number on every line. for i in 1..5: numbered-before.test then numbered-after.test,
+# each: -test.run '^$' -test.bench RequestChecks -test.benchtime 2s -test.count 1
+cpu: Apple M5 Pro, 18 cores
+load before:  8:54  up 1 day, 21:16, 2 users, load averages: 27.68 24.43 26.35
+before BenchmarkRequestChecks/8KiB-18         	    5264	    462287 ns/op	  18.41 MB/s
+before BenchmarkRequestChecks/1024KiB-18      	      48	  54433226 ns/op	  19.82 MB/s
+before BenchmarkRequestChecks/16384KiB-18     	       3	 776290083 ns/op	  22.23 MB/s
+after BenchmarkRequestChecks/8KiB-18         	    4866	    508218 ns/op	  16.74 MB/s
+after BenchmarkRequestChecks/1024KiB-18      	      40	  57061292 ns/op	  18.90 MB/s
+after BenchmarkRequestChecks/16384KiB-18     	       3	 800191889 ns/op	  21.57 MB/s
+before BenchmarkRequestChecks/8KiB-18         	    7603	    336189 ns/op	  25.31 MB/s
+before BenchmarkRequestChecks/1024KiB-18      	      51	  48099739 ns/op	  22.42 MB/s
+before BenchmarkRequestChecks/16384KiB-18     	       3	 748230167 ns/op	  23.06 MB/s
+after BenchmarkRequestChecks/8KiB-18         	    4426	    467185 ns/op	  18.22 MB/s
+after BenchmarkRequestChecks/1024KiB-18      	      44	  56430342 ns/op	  19.11 MB/s
+after BenchmarkRequestChecks/16384KiB-18     	       3	 801783028 ns/op	  21.52 MB/s
+before BenchmarkRequestChecks/8KiB-18         	    5301	    402292 ns/op	  21.15 MB/s
+before BenchmarkRequestChecks/1024KiB-18      	      54	  50013642 ns/op	  21.57 MB/s
+before BenchmarkRequestChecks/16384KiB-18     	       4	 591434834 ns/op	  29.18 MB/s
+after BenchmarkRequestChecks/8KiB-18         	    6636	    458753 ns/op	  18.55 MB/s
+after BenchmarkRequestChecks/1024KiB-18      	      45	  48567464 ns/op	  22.21 MB/s
+after BenchmarkRequestChecks/16384KiB-18     	       3	 778999167 ns/op	  22.15 MB/s
+before BenchmarkRequestChecks/8KiB-18         	    5559	    457989 ns/op	  18.58 MB/s
+before BenchmarkRequestChecks/1024KiB-18      	      54	  42992214 ns/op	  25.09 MB/s
+before BenchmarkRequestChecks/16384KiB-18     	       4	 661366990 ns/op	  26.09 MB/s
+after BenchmarkRequestChecks/8KiB-18         	    4639	    509052 ns/op	  16.72 MB/s
+after BenchmarkRequestChecks/1024KiB-18      	      40	  51055702 ns/op	  21.13 MB/s
+after BenchmarkRequestChecks/16384KiB-18     	       3	 707469653 ns/op	  24.39 MB/s
+before BenchmarkRequestChecks/8KiB-18         	    7795	    320378 ns/op	  26.56 MB/s
+before BenchmarkRequestChecks/1024KiB-18      	      57	  39282128 ns/op	  27.46 MB/s
+before BenchmarkRequestChecks/16384KiB-18     	       4	 609868490 ns/op	  28.30 MB/s
+after BenchmarkRequestChecks/8KiB-18         	    5403	    387918 ns/op	  21.94 MB/s
+after BenchmarkRequestChecks/1024KiB-18      	      43	  58810787 ns/op	  18.34 MB/s
+after BenchmarkRequestChecks/16384KiB-18     	       3	 704313639 ns/op	  24.50 MB/s
+load after:  8:55  up 1 day, 21:17, 2 users, load averages: 20.19 23.02 25.66
