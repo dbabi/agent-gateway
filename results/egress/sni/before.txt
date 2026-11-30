@@ -1,0 +1,34 @@
+# go test -race -count=1 -v -run '^TestSNIMismatchRefused$' ./internal/egress/
+# main 1810474 with internal/egress/proxy.go unfixed and this branch's tests; go version go1.26.11 darwin/arm64
+=== RUN   TestSNIMismatchRefused
+    egress_test.go:430: SNI "api.openai.com": a TLS session through a tunnel to pub.example
+    egress_test.go:430: SNI "": a TLS session through a tunnel to pub.example
+2026/11/30 08:37:57 http: TLS handshake error from 127.0.0.1:63933: client sent an HTTP request to an HTTPS server
+    egress_test.go:448: plain HTTP: &{400 Bad Request 400 HTTP/1.0 1 0 map[] 0xc000284280 -1 [] true false map[] <nil> <nil>} <nil>, want 403 code=sni_mismatch what=not_tls
+    egress_test.go:448: nothing sent: <nil> unexpected EOF, want 403 code=sni_mismatch what=not_tls
+2026/11/30 08:37:57 http: TLS handshake error from 127.0.0.1:63935: EOF
+2026/11/30 08:37:57 http: TLS handshake error from 127.0.0.1:63938: local error: tls: error decoding message
+    egress_test.go:448: a trailing dot: <nil> malformed HTTP response "\x15\x03\x01\x00\x02\x022", want 403 code=sni_mismatch
+2026/11/30 08:37:57 http: TLS handshake error from 127.0.0.1:63940: tls: client sent invalid encrypted_client_hello extension
+    egress_test.go:448: ECH, whose outer name says nothing of the inner one: <nil> malformed HTTP response "\x15\x03\x01\x00\x02\x022", want 403 code=sni_mismatch what=ech
+    egress_test.go:451: names the edge was asked for: ["Pub.Example" "api.openai.com" ""]
+    egress_test.go:452: audit log:
+        {"addr":"127.0.0.1:63923","decision":"allow","entry":"pub.example:443","session":"s1","ts":"2026-11-30T15:37:57.286Z","type":"connect"}
+        {"addr":"127.0.0.1:63923","decision":"allow","entry":"pub.example:443","session":"s1","ts":"2026-11-30T15:37:57.298Z","type":"connect"}
+        {"down":2642,"entry":"pub.example:443","ms":19,"session":"s1","ts":"2026-11-30T15:37:57.305Z","type":"connect_end","up":1626}
+        {"addr":"127.0.0.1:63923","decision":"allow","entry":"pub.example:443","session":"s1","ts":"2026-11-30T15:37:57.307Z","type":"connect"}
+        {"down":2500,"entry":"pub.example:443","ms":8,"session":"s1","ts":"2026-11-30T15:37:57.307Z","type":"connect_end","up":1570}
+        {"addr":"127.0.0.1:63923","decision":"allow","entry":"pub.example:443","session":"s1","ts":"2026-11-30T15:37:57.316Z","type":"connect"}
+        {"down":2496,"entry":"pub.example:443","ms":10,"session":"s1","ts":"2026-11-30T15:37:57.317Z","type":"connect_end","up":1547}
+        {"down":76,"entry":"pub.example:443","ms":3,"session":"s1","ts":"2026-11-30T15:37:57.320Z","type":"connect_end","up":37}
+        {"addr":"127.0.0.1:63923","decision":"allow","entry":"pub.example:443","session":"s1","ts":"2026-11-30T15:37:57.321Z","type":"connect"}
+        {"down":0,"entry":"pub.example:443","ms":501,"session":"s1","ts":"2026-11-30T15:37:57.822Z","type":"connect_end","up":0}
+        {"addr":"127.0.0.1:63923","decision":"allow","entry":"pub.example:443","session":"s1","ts":"2026-11-30T15:37:57.823Z","type":"connect"}
+        {"down":7,"entry":"pub.example:443","ms":0,"session":"s1","ts":"2026-11-30T15:37:57.824Z","type":"connect_end","up":73}
+        {"addr":"127.0.0.1:63923","decision":"allow","entry":"pub.example:443","session":"s1","ts":"2026-11-30T15:37:57.824Z","type":"connect"}
+    egress_test.go:454: the edge was asked for ["Pub.Example" "api.openai.com" ""], want only Pub.Example
+    egress_test.go:457: 0 sni_mismatch records, want 6
+--- FAIL: TestSNIMismatchRefused (0.55s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	1.344s
+FAIL

@@ -1,0 +1,28 @@
+# go test -race -count=1 -v -run '^TestSNIMismatchRefused$' ./internal/egress/
+# branch issue-36-proxy-sni (the fix); go version go1.26.11 darwin/arm64
+=== RUN   TestSNIMismatchRefused
+2026/11/30 08:38:04 http: TLS handshake error from 127.0.0.1:65014: EOF
+2026/11/30 08:38:04 http: TLS handshake error from 127.0.0.1:65016: EOF
+2026/11/30 08:38:04 http: TLS handshake error from 127.0.0.1:65018: EOF
+2026/11/30 08:38:05 http: TLS handshake error from 127.0.0.1:65020: EOF
+2026/11/30 08:38:05 http: TLS handshake error from 127.0.0.1:65023: EOF
+2026/11/30 08:38:05 http: TLS handshake error from 127.0.0.1:65025: EOF
+    egress_test.go:451: names the edge was asked for: ["Pub.Example"]
+    egress_test.go:452: audit log:
+        {"addr":"127.0.0.1:65008","decision":"allow","entry":"pub.example:443","session":"s1","ts":"2026-11-30T15:38:04.790Z","type":"connect"}
+        {"down":2642,"entry":"pub.example:443","ms":9,"session":"s1","ts":"2026-11-30T15:38:04.800Z","type":"connect_end","up":1626}
+        {"addr":"127.0.0.1:65008","decision":"allow","entry":"pub.example:443","session":"s1","ts":"2026-11-30T15:38:04.800Z","type":"connect"}
+        {"code":"sni_mismatch","decision":"deny","entry":"pub.example:443","session":"s1","ts":"2026-11-30T15:38:04.801Z","type":"connect"}
+        {"addr":"127.0.0.1:65008","decision":"allow","entry":"pub.example:443","session":"s1","ts":"2026-11-30T15:38:04.802Z","type":"connect"}
+        {"code":"sni_mismatch","decision":"deny","entry":"pub.example:443","session":"s1","ts":"2026-11-30T15:38:04.804Z","type":"connect","what":"no_sni"}
+        {"addr":"127.0.0.1:65008","decision":"allow","entry":"pub.example:443","session":"s1","ts":"2026-11-30T15:38:04.805Z","type":"connect"}
+        {"code":"sni_mismatch","decision":"deny","entry":"pub.example:443","session":"s1","ts":"2026-11-30T15:38:04.805Z","type":"connect","what":"not_tls"}
+        {"addr":"127.0.0.1:65008","decision":"allow","entry":"pub.example:443","session":"s1","ts":"2026-11-30T15:38:04.806Z","type":"connect"}
+        {"code":"sni_mismatch","decision":"deny","entry":"pub.example:443","session":"s1","ts":"2026-11-30T15:38:05.307Z","type":"connect","what":"not_tls"}
+        {"addr":"127.0.0.1:65008","decision":"allow","entry":"pub.example:443","session":"s1","ts":"2026-11-30T15:38:05.308Z","type":"connect"}
+        {"code":"sni_mismatch","decision":"deny","entry":"pub.example:443","session":"s1","ts":"2026-11-30T15:38:05.308Z","type":"connect"}
+        {"addr":"127.0.0.1:65008","decision":"allow","entry":"pub.example:443","session":"s1","ts":"2026-11-30T15:38:05.309Z","type":"connect"}
+        {"code":"sni_mismatch","decision":"deny","entry":"pub.example:443","session":"s1","ts":"2026-11-30T15:38:05.309Z","type":"connect","what":"ech"}
+--- PASS: TestSNIMismatchRefused (0.52s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/egress	2.318s

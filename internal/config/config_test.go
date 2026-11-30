@@ -80,6 +80,7 @@ func TestParseRefuses(t *testing.T) {
 		"a short session key":      {k2, "short"},
 		"a duplicate session":      {`"name":"two"`, `"name":"one"`},
 		"an unknown server tool":   {`["web_search"]`, `["web_crawl"]`},
+		"mcp in server_tools":      {`["web_search"]`, `["mcp"]`}, // #35: only mcp_servers opens MCP
 		"a vendor on the proxy":    {`"registry.npmjs.org:443"`, `"api.openai.com:443"`},
 		"an IP on the proxy":       {`"registry.npmjs.org:443"`, `"1.2.3.4:443"`},
 		"a negative cap":           {`"max_body_bytes":1024`, `"max_body_bytes":-1`},

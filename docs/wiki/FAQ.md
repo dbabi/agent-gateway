@@ -10,10 +10,10 @@ agent-gateway is early alpha (v0). It has run only with fake keys and stand-in u
 
 No. Do not use it to protect anything that matters yet ([SECURITY.md](../../SECURITY.md)).
 
-At the time of writing (2026-11-29):
+At the time of writing (2026-11-30):
 
 - It has never run against the real Anthropic or OpenAI APIs. That run needs the owner's real keys ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
-- Most of the bugs from the first code audit are still open ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)). Some let a secret out: a canary can reach the gateway's stderr ([#30](https://github.com/dbabi/agent-gateway/issues/30)). Others let one client stall every session ([#29](https://github.com/dbabi/agent-gateway/issues/29)), or let a proxy tunnel reach a host that is not on the allowlist ([#36](https://github.com/dbabi/agent-gateway/issues/36)).
+- Most bugs from the first code audit are still open ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)). Some let a secret out: a canary can reach the gateway's stderr ([#30](https://github.com/dbabi/agent-gateway/issues/30)). Others let one client stall every session ([#29](https://github.com/dbabi/agent-gateway/issues/29)).
 - There is no release. You build it from source. Signed binaries and a container image are planned ([#22](https://github.com/dbabi/agent-gateway/issues/22)).
 - Sessions and the policy live in the config file, and one policy covers every session. Any change needs a restart, which cuts live streams and tunnels. Short-lived session keys ([#15](https://github.com/dbabi/agent-gateway/issues/15)), a policy per session ([#16](https://github.com/dbabi/agent-gateway/issues/16)) and reload on SIGHUP ([#17](https://github.com/dbabi/agent-gateway/issues/17)) are planned.
 - There are no metrics ([#18](https://github.com/dbabi/agent-gateway/issues/18)) and no threat model ([#23](https://github.com/dbabi/agent-gateway/issues/23)) yet.
@@ -88,7 +88,7 @@ The session key is a placeholder: no vendor accepts it. It works only on the gat
 |---|---|
 | A model request's body, or a header the gateway forwards | Refused with 403 `canary`. Nothing reaches the vendor. |
 | A vendor's reply | Refused with 502 `canary_reply`, or the stream is cut. |
-| A proxy tunnel to an allowlisted host | Not seen. The proxy reads no byte inside a tunnel. |
+| A proxy tunnel to an allowlisted host | Not seen. Of a tunnel, the proxy reads only the TLS ClientHello, never what the TLS session carries. |
 | The agent's own network, around the gateway | Not seen. The gateway checks only traffic that passes through it. |
 
 Anyone who holds the key and can reach a listener can use that session. They can send model requests on your real key, within the policy and the caps. They can also open tunnels to allowlisted hosts. agent-gateway has no spend budget, so use a vendor key with a spend limit.
@@ -115,9 +115,8 @@ grep -E '"what":"canary|"type":"alert"' audit.jsonl
 
 You can plant more canaries in the session's `canaries`, such as a fake `GITHUB_TOKEN` or a `.netrc` password. Each must be 24 to 512 URL-safe characters. Each is checked like the session key.
 
-The canary scan is a detection aid, not a guarantee. It misses encodings it does not model, such as a cipher, compression or a reversed string. Open bugs leave more gaps. Two of them:
+The canary scan is a detection aid, not a guarantee. It misses encodings it does not model, such as a cipher, compression or a reversed string. It finds a canary split across lines numbered as `cat -n` numbers them, or shown through `xxd` or `hexdump -C`. Other letters or digits between the pieces hide it, such as the file name that `grep -n` prints before each line of several files. Open bugs leave more gaps. One of them:
 
-- A canary shown through `xxd` or `hexdump -C` is missed. So is one split across lines and shown through `cat -n` ([#39](https://github.com/dbabi/agent-gateway/issues/39)).
 - A canary used as a JSON field name reaches the gateway's stderr ([#30](https://github.com/dbabi/agent-gateway/issues/30)).
 
 [Security Model](Security-Model.md) lists the rest.
@@ -129,11 +128,11 @@ No. agent-gateway never acts as a TLS server for the agent, so there is no CA to
 | Path | Agent to agent-gateway | agent-gateway to the internet |
 |---|---|---|
 | Model APIs (`listen`) | Plain HTTP, over a Unix socket or loopback | The gateway's own HTTPS connection to the vendor. It checks the vendor's certificate. |
-| CONNECT proxy (`proxy_listen`) | The tool's own TLS session, inside the tunnel | The same TLS session, end to end. The proxy relays the bytes and reads none of them. |
+| CONNECT proxy (`proxy_listen`) | The tool's own TLS session, inside the tunnel | The same TLS session, end to end. The proxy reads only its ClientHello, to check the server name, and relays the bytes. |
 
 The model APIs need no TLS on the agent's side, because that traffic never leaves the machine. Plain HTTP is what lets the gateway check each request and add the real key. A vendor's `base_url` must use `https`. The gateway does not use an `HTTPS_PROXY` from its own environment.
 
-The proxy cannot see inside a tunnel. It checks only the host and port in the CONNECT request. A check that the TLS server name (SNI) matches that host is planned ([#36](https://github.com/dbabi/agent-gateway/issues/36)). Until then, a tunnel to an allowlisted host on a shared CDN can reach another name on that CDN.
+The proxy cannot see inside the TLS session. It checks the host and port in the CONNECT request, then the server name (SNI) in the tunnel's first record, the TLS ClientHello, and in a second one if the server asks for a retry: it must be that host, or the tunnel is refused with `sni_mismatch` ([How It Works](How-It-Works.md#first-record-the-tls-server-name)). A CDN that picks the site by SNI then serves only that host. An HTTP `Host` header for another site, inside the TLS session (domain fronting), stays invisible to the proxy. Whether the CDN serves that site is up to the CDN.
 
 ## Messages you may see
 

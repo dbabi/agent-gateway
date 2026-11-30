@@ -1,0 +1,12 @@
+# go test -race -count=1 -v -run '^TestSNIHelloRetry$' ./internal/egress/
+# branch issue-36-proxy-sni with the fix; go version go1.26.11 darwin/arm64
+=== RUN   TestSNIHelloRetry
+    egress_test.go:500: audit log:
+        {"addr":"127.0.0.1:51143","decision":"allow","entry":"pub.example:443","session":"s1","ts":"2026-11-30T16:35:31.781Z","type":"connect"}
+        {"down":1680,"entry":"pub.example:443","ms":7,"session":"s1","ts":"2026-11-30T16:35:31.788Z","type":"connect_end","up":1942}
+        {"addr":"127.0.0.1:51143","decision":"allow","entry":"pub.example:443","session":"s1","ts":"2026-11-30T16:35:31.789Z","type":"connect"}
+        {"code":"sni_mismatch","decision":"deny","entry":"pub.example:443","session":"s1","ts":"2026-11-30T16:35:31.790Z","type":"connect"}
+2026/11/30 09:35:31 http: TLS handshake error from 127.0.0.1:51149: EOF
+--- PASS: TestSNIHelloRetry (0.01s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/egress	1.396s

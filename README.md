@@ -15,11 +15,14 @@ gateway over a Unix socket or loopback. The gateway:
 - **caps sizes and connections.** It caps body bytes (as sent and gunzipped), JSON depth and value count, reply bytes,
   body read time, bodies checked at once, connections per listener, and in-flight requests and tunnels per session.
 - **blocks per-session canaries in both directions.** A session's placeholder key is its first canary. You can add
-  decoys (a fake `GITHUB_TOKEN`, a `.netrc` password). A request that carries one (raw, split, base64, hex or behind
-  JSON escapes) never reaches the vendor. A reply that carries one is refused or cut.
+  decoys (a fake `GITHUB_TOKEN`, a `.netrc` password). A request that carries one never reaches the vendor: raw, split
+  by bytes outside `A-Za-z0-9_-`, split across lines numbered as `cat -n` numbers them, in the text column of an `xxd`
+  or `hexdump -C` dump, in base64 or hex, or behind JSON escapes. A reply that carries one is refused or cut.
 - **runs a CONNECT proxy for package registries.** It has a host:port allowlist and resolves DNS in-process. Every
   answer must be a public address, or the whole name is refused. It dials only the checked addresses (no rebinding),
-  never forwards to LLM vendors, and never terminates TLS.
+  never forwards to LLM vendors, and never terminates TLS. A tunnel must open with a TLS ClientHello whose server
+  name (SNI) is the CONNECT host, and so must the second one a server may ask for, so a CDN that routes by SNI serves
+  that host only.
 
 It ships as one static binary (5.4 MB image) with one JSON config file and one JSON-lines audit log. A record never
 holds a secret: the log refuses to write any line that holds a configured key or canary.
@@ -77,7 +80,7 @@ Every command and its output are under [results/](results/).
 |---|---|---|
 | Claude Code 2.1.332 and Codex 0.172.0, unmodified, each run a turn with a tool call through the gateway against a stand-in that checks the injected key | both exit 0. All 4 upstream requests carried the real key (checked by fingerprint), and none carried the placeholder. Claude Code sent 4 unknown betas, got the vendor-style 400 for each, and retried without them. | [results/e2e-cli/](results/e2e-cli/) |
 | The same CLIs' request shapes, scrubbed of text | replay corpus of 4 requests, checked against the default policy on every `go test` | [internal/schema/testdata/replay/](internal/schema/testdata/replay/) |
-| Docker quickstart in a Lima VM (Ubuntu 24.04, Docker 29.1.3): Claude Code in a `--network none` container | exit 0 in 0.73 s for a tool turn. Proxy: allowlisted host 200, unlisted 403, LLM vendor 403, no session key 407. Direct egress fails (curl exit 6). Canary in a prompt 403, URL image 403. | [results/docker-quickstart/](results/docker-quickstart/) |
+| Docker quickstart in a Lima VM (Ubuntu 24.04, Docker 29.1.3): Claude Code in a `--network none` container | exit 0 in 0.73 s for a tool turn. Proxy: allowlisted host 200, unlisted 403, LLM vendor 403, no session key 407. Direct egress fails (curl exit 6). Canary in a prompt 403, URL image 403. This run predates the SNI check (#36), which changed the proxy probes, so it is due a re-run. | [results/docker-quickstart/](results/docker-quickstart/) |
 | Gateway overhead and scan cost (`go test -bench`, M5 Pro, a host shared with other VMs at load average 36 to 63, so treat these as upper bounds) | a small request: 211 to 302 µs through the gateway vs 104 to 172 µs straight to the stand-in, so about 0.1 ms added. Request checks (schema plus canary scans) run at about 24 MB/s: 0.36 ms for 8 KiB, 45 ms for 1 MiB, 0.7 s for 16 MiB. A body that still holds an escape after one JSON decode, as this one does, now gets a third scan ([#32](https://github.com/dbabi/agent-gateway/issues/32)), at about two thirds of that speed. The canary scanner is the bottleneck (see STATUS.md). | [results/bench/](results/bench/), [results/gateway/double-escape/bench.txt](results/gateway/double-escape/bench.txt) |
 
 The first e2e run found that Codex 0.172 sends `{"type":"tool_search","execution":"client"}`, a search Codex runs
@@ -150,7 +153,7 @@ cmd/fake-upstream   the vendors' stand-in for tests (never shipped in production
 internal/schema     closed request schemas, policy, betas, model allowlist, replay corpus
 internal/gateway    the model-API handler: auth, caps, canaries, key injection, reply checks
 internal/egress     address checks, pinned dialing, the CONNECT proxy
-internal/canary     the canary scanner (raw, split, base64, hex)
+internal/canary     the canary scanner (raw, split, numbered lines, hex dumps, base64, hex)
 internal/session    sessions by placeholder key, per-session caps
 internal/audit      the JSON-lines audit log that refuses secrets
 internal/config     the config file
