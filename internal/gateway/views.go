@@ -118,7 +118,8 @@ type sseText struct {
 }
 
 // feed takes raw stream bytes and returns the delta text of the events they complete, or false once what it holds
-// passes maxLine.
+// passes maxLine. Only the new bytes are searched for a line end, so a line open across many reads is not searched
+// again on each (#31).
 func (s *sseText) feed(b []byte) ([]byte, bool) {
 	var out []byte
 	for len(b) > 0 {
