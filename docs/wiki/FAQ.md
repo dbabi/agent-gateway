@@ -79,7 +79,6 @@ A reply that holds the real key is refused, or its stream is cut. The check cove
 - split across Chat Completions `delta.refusal` events ([#34](https://github.com/dbabi/agent-gateway/issues/34))
 - split across events by a broken or hostile upstream, in one of four SSE framings that the gateway misreads ([#42](https://github.com/dbabi/agent-gateway/issues/42))
 - JSON-escaped, with the escape split across two `partial_json` deltas ([#12](https://github.com/dbabi/agent-gateway/issues/12))
-- gzipped, in a reply that lists two `Content-Encoding` values, `identity` then `gzip` ([#33](https://github.com/dbabi/agent-gateway/issues/33))
 
 ### What if an agent leaks its session key?
 

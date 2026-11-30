@@ -95,7 +95,7 @@ Neither should hold a secret value, but two open problems break that ([#30], [#3
 | Attacker | What it tries | What stops it today | Open problems |
 |---|---|---|---|
 | The agent, steered by a prompt injection. This is the most likely attacker. Every tool and package the agent runs counts as the agent. | To read or send out the real key. To send its session key or a canary out. To make the vendor fetch a URL or reach an MCP server. To reach the LAN or the cloud metadata address. | It never holds a real key. Closed schemas refuse URL sources, MCP servers and server tools. The canary scan refuses its session key and canaries. The proxy opens tunnels only to allowlisted hosts, at public addresses. | [#30], [#35], [#36], [#39], [#45] |
-| A broken or hostile upstream, or something between it and the gateway | To put the real key or a canary in front of the agent | Reply checks on headers, buffered replies and streams. Replies must not be compressed. | [#33], [#41], [#42], [#55], [#56] |
+| A broken or hostile upstream, or something between it and the gateway | To put the real key or a canary in front of the agent | Reply checks on headers, buffered replies and streams. Replies must not be compressed. | [#41], [#42], [#55], [#56] |
 | Another process or user on the box | To use the gateway or the proxy without a session key, or to stall them | Unix socket modes. A session key on both the gateway and the proxy. Caps per session and per listener. | [#28], [#29], [#37], [#49] |
 | Someone on the network | To reach the gateway, or to answer its DNS lookups | It listens only on Unix sockets and loopback. Every DNS answer must be a public address. TLS checks the vendor's host name. | [#50], [#64] |
 
@@ -174,7 +174,7 @@ Cap and policy fields are under `caps` and `policy` in the config ([Configuratio
 | A `401` or `403` from the upstream becomes the gateway's own refusal | Vendor text about the key reaching the agent | `502 upstream`, with no upstream byte | — |
 | `Agent-Gateway-*` headers from the upstream are dropped | A forged refusal | — | — |
 | Reply headers are scanned for the real key and the canaries | A key or canary in a header | `502 upstream` or `502 canary_reply`, and an alert | — |
-| `Content-Encoding` is absent or `identity`. The gateway asks for `identity`. | Compressed bytes that the scans cannot read | `502 upstream` | [#33] |
+| `Content-Encoding` is absent or one `identity` value, and `Content-Type` has at most one value. The gateway asks for `identity`. | Compressed bytes that the scans cannot read, and a body that the agent could read as another type than the checks did | `502 upstream` | — |
 | Hop-by-hop headers and `Set-Cookie` are dropped | Cookies and connection headers from the upstream | — | — |
 | A buffered reply is read whole, up to `caps.max_reply_bytes` (default 64 MiB). It is scanned raw and with JSON escapes decoded once and twice, since OpenAI's tool-call arguments are JSON inside a JSON string. The real key is found raw, in base64 (standard or URL-safe) or percent-encoded. The canaries are found in the same forms as in requests. | A reply that holds the real key or a canary | `502 upstream` or `502 canary_reply`, and an alert. `502 reply_bytes` past the cap, with no alert. | [#55] |
 | A stream is scanned as it passes: raw, and as the joined view (Anthropic `text`, `partial_json` and `thinking`; Responses `delta`; Chat `content` and tool-call `arguments`). Only whole lines go out, and while the joined text ends in the start of the real key, events are held back. | A real key split across two events. A canary anywhere in the stream. A stream past `caps.max_reply_bytes`. | The stream is cut, and an alert is written | [#12], [#34], [#41], [#42], [#43], [#56] |
@@ -268,12 +268,11 @@ Until they are fixed, some checks above are weaker than [README.md](../../README
 
 #### High priority
 
-Five can leak a secret, two get past a check, and three let one client stall the gateway or fill its disk.
+Four can leak a secret, two get past a check, and three let one client stall the gateway or fill its disk.
 
 | Issue | Effect | What goes wrong |
 |---|---|---|
 | [#30] | Secret leak | A refusal logs the request's own JSON key names. A canary used as a key name reaches stderr. In the audit log it turns the record into `audit_redacted`, which hides the refusal's details. |
-| [#33] | Secret leak | The reply check reads only the first `Content-Encoding` value. With `identity` then `gzip`, the checks scan compressed bytes, and a client that decodes every listed coding unzips them. |
 | [#34] | Secret leak | Chat Completions `delta.refusal` text is not in the joined view. A secret split across refusal deltas reaches the agent. |
 | [#38] | Secret leak | A session key or canary split by `/` across nested JSON key names passes the audit log's secret check. It is written to the audit log and to stderr. |
 | [#39] | Secret leak | The canary scan misses a value split by letters or digits, such as the line numbers of `cat -n` or the offsets of `xxd` and `hexdump -C`. |
@@ -408,7 +407,6 @@ The problems listed on this page are already known.
 [#28]: https://github.com/dbabi/agent-gateway/issues/28
 [#29]: https://github.com/dbabi/agent-gateway/issues/29
 [#30]: https://github.com/dbabi/agent-gateway/issues/30
-[#33]: https://github.com/dbabi/agent-gateway/issues/33
 [#34]: https://github.com/dbabi/agent-gateway/issues/34
 [#35]: https://github.com/dbabi/agent-gateway/issues/35
 [#36]: https://github.com/dbabi/agent-gateway/issues/36

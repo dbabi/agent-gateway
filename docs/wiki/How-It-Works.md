@@ -341,12 +341,12 @@ A match found later cuts the stream.
 |---|---|---|
 | 1 | Auth failure: the vendor answered 401 or 403. | 502 `upstream`, with no vendor byte |
 | 2 | Header scan: the vendor's `Agent-Gateway-*` headers are dropped. Every other header value is checked. | 502 `upstream` for the real key, 502 `canary_reply` for a canary, and an alert |
-| 3 | Encoding: `Content-Encoding` must be absent or `identity`. | 502 `upstream` |
+| 3 | Encoding: `Content-Encoding` must be absent or one `identity` value, and `Content-Type` may have at most one value. Every value goes to the agent, so every value is checked. | 502 `upstream` |
 | 4 | Headers out: every header passes, except the connection-level ones (such as `Connection` and `Transfer-Encoding`), `Content-Length` and `Set-Cookie`. | none |
 | 5 | A buffered reply, one that is not SSE or not a 2xx: the gateway reads it whole, then checks it. | 502 `reply_bytes`, `upstream` or `canary_reply`. A key or a canary also raises an alert. |
 | 6 | A stream, a 2xx SSE reply: the status line goes out first. Each read is checked before it passes. | The stream is cut, and an alert is raised. |
 
-The refusal's audit record tells the 502 `upstream` cases apart by its `name`: `auth`, `reflect` (the real key), `encoding`, `timeout` or `unreachable`.
+The refusal's audit record tells the 502 `upstream` cases apart by its `name`: `auth`, `reflect` (the real key), `encoding`, `content_type`, `timeout` or `unreachable`.
 A vendor error such as a 429 reaches the agent as the vendor sent it, after the same checks.
 
 ### The reflect matcher
@@ -435,7 +435,8 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 | `upstream_auth` | The vendor answered 401 or 403. |
 | `reflect` | The reply held the real key. |
 | `canary_reply` | The reply held a canary. |
-| `encoding` | The vendor sent a compressed reply. |
+| `encoding` | The vendor sent a compressed reply, or more than one `Content-Encoding` value. |
+| `content_type` | The vendor sent more than one `Content-Type` value. |
 | `reply_bytes` | The reply passed `caps.max_reply_bytes`. |
 | `upstream_read` | Reading a buffered reply failed. |
 | `upstream_cut` | The vendor's stream broke. |
@@ -443,7 +444,6 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 
 | Known limit | Issue |
 |---|---|
-| Only the first `Content-Encoding` value is checked, and every value is forwarded. | [#33](https://github.com/dbabi/agent-gateway/issues/33) |
 | Chat Completions' `delta.refusal` is not in the SSE-joined view. | [#34](https://github.com/dbabi/agent-gateway/issues/34) |
 | A vendor stream that breaks ends the agent's reply as if it were complete. | [#41](https://github.com/dbabi/agent-gateway/issues/41) |
 | The SSE-joined view trusts the vendor's framing. A bare `\r`, an event with several `data:` lines, a long line, or a stream not labelled `text/event-stream` gets past it. | [#42](https://github.com/dbabi/agent-gateway/issues/42) |

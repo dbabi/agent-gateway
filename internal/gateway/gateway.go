@@ -453,10 +453,17 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 		s.deny(w, q, http.StatusBadGateway, "canary_reply", "", "", slot)
 		return 0, "canary_reply"
 	}
-	if enc := resp.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
+	// every value goes to the agent, so every value is checked: a client may decode each coding listed, or read the
+	// body as any type listed
+	if enc := resp.Header.Values("Content-Encoding"); len(enc) > 1 || len(enc) == 1 && !strings.EqualFold(enc[0], "identity") {
 		log.Printf("%s: upstream sent Content-Encoding %q", q.id, enc)
 		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "encoding") // it was asked for identity, and can't be scanned
 		return 0, "encoding"
+	}
+	if ct := resp.Header.Values("Content-Type"); len(ct) > 1 {
+		log.Printf("%s: upstream sent %d Content-Type values", q.id, len(ct))
+		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "content_type") // the checks read the body as one type only
+		return 0, "content_type"
 	}
 	h := w.Header()
 	for k, vs := range resp.Header {
