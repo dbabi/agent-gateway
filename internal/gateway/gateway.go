@@ -1,0 +1,562 @@
+// Package gateway is the model-API half of agent-gateway: agents send it Anthropic and OpenAI requests with a
+// placeholder key, and it checks each one against a closed schema and the session's canaries, swaps in the real key,
+// sends it upstream over pinned dialing, and checks the reply on its way back for the real key and the canaries.
+//
+// Adapted from agentbox's keys broker (internal/keys/keys.go, github.com/dbabi/agentbox, Apache-2.0, same owner):
+// the request path and the reply relay are the same; the ledger, rootd and auditd hooks are gone, and a canary in a
+// request is blocked here, where agentbox only alerts.
+package gateway
+
+import (
+	"bytes"
+	"cmp"
+	"compress/gzip"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dbabi/agent-gateway/internal/audit"
+	"github.com/dbabi/agent-gateway/internal/schema"
+	"github.com/dbabi/agent-gateway/internal/session"
+)
+
+// Upstream is one vendor: its base URL and the real key the gateway injects.
+type Upstream struct {
+	Base *url.URL // https://api.anthropic.com, or a stand-in
+	Key  string
+}
+
+// Caps bound what one request may cost the gateway.
+type Caps struct {
+	MaxBody     int64         // a request body as sent, and decoded
+	MaxReply    int64         // a reply's bytes, buffered or streamed
+	MaxBodies   int           // request bodies read and checked at once, across every session
+	BodyTimeout time.Duration // a request body must arrive within this
+}
+
+// DefaultCaps are agentbox's: Anthropic's own 32 MiB request limit, 64 MiB of reply, 6 bodies at once.
+var DefaultCaps = Caps{MaxBody: 32 << 20, MaxReply: 64 << 20, MaxBodies: 6, BodyTimeout: 60 * time.Second}
+
+// Server is the model-API handler.
+type Server struct {
+	Policy    *schema.Policy
+	Sessions  *session.Store
+	Upstreams map[string]Upstream // "anthropic", "openai"
+	Transport http.RoundTripper   // pinned dialing (egress.Dialer.Transport); tests use their own
+	Audit     *audit.Log
+	Caps      Caps
+
+	once   sync.Once
+	bodies chan struct{}
+}
+
+// Handler serves every route.
+func (s *Server) Handler() http.Handler {
+	s.once.Do(func() { s.bodies = make(chan struct{}, max(s.Caps.MaxBodies, 1)) })
+	return http.HandlerFunc(s.serve)
+}
+
+// req is one request's state, for its refusal and its audit records.
+type req struct {
+	id      string
+	vendor  string
+	path    string
+	session *session.Session
+	start   time.Time
+}
+
+func newID() string {
+	b := make([]byte, 8)
+	rand.Read(b)
+	return "gw_" + hex.EncodeToString(b)
+}
+
+func vendorOf(p string) string {
+	if strings.HasPrefix(p, "/openai/") {
+		return "openai"
+	}
+	return "anthropic"
+}
+
+func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	q := &req{id: newID(), vendor: vendorOf(r.URL.Path), path: r.URL.Path, start: time.Now()}
+	if r.Method == http.MethodHead && r.URL.Path == schema.Hello && r.URL.RawQuery == "" {
+		w.Header().Set("Content-Length", "0")
+		return
+	}
+	ep, ok := schema.Endpoints[r.URL.Path]
+	if !ok || r.Method != ep.Method || !(r.URL.RawQuery == "" || ep.BetaQuery && r.URL.RawQuery == "beta=true") {
+		q.path = "" // not one of ours: never echo it into the audit log
+		s.deny(w, q, http.StatusNotFound, "endpoint", "", "", "")
+		return
+	}
+	q.path = ep.Path
+	q.session = s.Sessions.Find(clientKey(r.Header))
+	if q.session == nil {
+		s.deny(w, q, http.StatusUnauthorized, "session", "", "", "")
+		return
+	}
+	release, ok := q.session.TryLLM()
+	if !ok {
+		s.deny(w, q, http.StatusTooManyRequests, "session_requests", "", "", "")
+		return
+	}
+	defer release()
+	select {
+	case s.bodies <- struct{}{}:
+	case <-r.Context().Done():
+		return
+	}
+	body, err := s.readBody(w, r)
+	var c schema.Checked
+	var rj *schema.Rejection
+	if err == nil {
+		c, rj = schema.Validate(ep, body, s.Policy)
+	}
+	<-s.bodies
+	var capped *capError
+	switch {
+	case errors.As(err, &capped):
+		s.deny(w, q, capped.status, capped.what, "", "", "")
+		return
+	case errors.Is(err, errEncoding):
+		s.deny(w, q, http.StatusBadRequest, "field", "/", "Content-Encoding: only identity and gzip are accepted", "")
+		return
+	case err != nil:
+		return // the client went away
+	}
+	hdr := "anthropic-beta"
+	if ep.Vendor == "openai" {
+		hdr = "openai-beta"
+	}
+	if b := schema.CheckBetas(ep.Vendor, r.Header.Values(hdr), s.Policy); b != nil {
+		s.reject(w, q, b)
+		return
+	}
+	if rj != nil {
+		s.reject(w, q, rj)
+		return
+	}
+	if slot := s.requestCanary(r, q.session, c.Body); slot != "" {
+		s.deny(w, q, http.StatusForbidden, "canary", "", "", slot)
+		return
+	}
+	up, ok := s.Upstreams[ep.Vendor]
+	if !ok || up.Key == "" {
+		s.deny(w, q, http.StatusBadGateway, "upstream_key", "", "", "")
+		return
+	}
+	sum := sha256.Sum256(c.Body)
+	if err := s.Audit.Write(map[string]any{"type": "llm", "id": q.id, "decision": "allow", "session": q.session.Name,
+		"vendor": ep.Vendor, "endpoint": ep.Path, "model": c.Model, "stream": c.Stream, "server_tools": c.Server,
+		"body": map[string]any{"sha256": hex.EncodeToString(sum[:]), "len": len(c.Body)}}); err != nil {
+		log.Printf("%s: audit: %v", q.id, err)
+		s.deny(w, q, http.StatusServiceUnavailable, "audit_unavailable", "", "", "")
+		return
+	}
+	resp, err := s.send(r, ep, c, up)
+	if err != nil {
+		what := "unreachable"
+		var ne net.Error
+		if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout() {
+			what = "timeout"
+		}
+		log.Printf("%s: %s %s: %v", q.id, ep.Vendor, ep.Path, err)
+		if r.Context().Err() == nil {
+			s.deny(w, q, http.StatusBadGateway, "upstream", "", "", what)
+		}
+		return
+	}
+	defer resp.Body.Close()
+	n, outcome := s.relay(w, q, up.Key, resp)
+	s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "status": resp.StatusCode,
+		"outcome": outcome, "bytes": n, "ms": time.Since(q.start).Milliseconds()})
+}
+
+// clientKey is the placeholder key an agent sent: x-api-key, or a Bearer token (OpenAI's SDKs, and
+// ANTHROPIC_AUTH_TOKEN).
+func clientKey(h http.Header) string {
+	if k := h.Get("X-Api-Key"); k != "" {
+		return k
+	}
+	k, _ := strings.CutPrefix(h.Get("Authorization"), "Bearer ")
+	return k
+}
+
+// requestCanary is the slot of the first of the session's canaries found in what would leave for the vendor: the
+// forwarded headers and the checked body. Never the client's auth headers, which always hold the session key and
+// never leave.
+func (s *Server) requestCanary(r *http.Request, ss *session.Session, body []byte) string {
+	sc := ss.Scanner()
+	for _, k := range forwardHeaders {
+		for _, v := range r.Header.Values(k) {
+			sc.Write([]byte(v + "\n"))
+		}
+	}
+	sc.Write(body)
+	if h := sc.Hit(); h != "" {
+		return h
+	}
+	u := ss.Scanner() // the body as the vendor's JSON parser reads it: escapes such as \n decoded
+	u.Write(unescapeJSON(body))
+	return u.Hit()
+}
+
+// capError is a cap a request body passed.
+type capError struct {
+	status int
+	what   string
+}
+
+func (e *capError) Error() string { return "cap " + e.what }
+
+var errEncoding = errors.New("unsupported Content-Encoding")
+
+// readBody reads r's body within the caps: at most MaxBody bytes as sent and, for a gzip body, at most MaxBody
+// decoded, so a zip bomb stops at the cap; all within BodyTimeout. It then lifts the read deadline, so a long
+// streamed answer is not cut off.
+//
+// From agentbox internal/broker.ReadBody (Apache-2.0, same owner), with a plain deadline for its pacing.
+func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	rc := http.NewResponseController(w)
+	if s.Caps.BodyTimeout > 0 {
+		rc.SetReadDeadline(time.Now().Add(s.Caps.BodyTimeout))
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.Caps.MaxBody))
+	var mb *http.MaxBytesError
+	switch {
+	case errors.As(err, &mb):
+		return nil, &capError{http.StatusRequestEntityTooLarge, "body_bytes"}
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return nil, &capError{http.StatusRequestTimeout, "read_timeout"}
+	case err != nil:
+		return nil, err
+	}
+	rc.SetReadDeadline(time.Time{})
+	switch enc := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding"))); {
+	case len(r.Header.Values("Content-Encoding")) > 1:
+		return nil, errEncoding
+	case enc == "" || enc == "identity":
+		return raw, nil
+	case enc != "gzip":
+		return nil, errEncoding
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return nil, errEncoding
+	}
+	zr.Multistream(false)
+	out, err := io.ReadAll(io.LimitReader(zr, s.Caps.MaxBody+1))
+	if err != nil {
+		return nil, errEncoding
+	}
+	if int64(len(out)) > s.Caps.MaxBody {
+		return nil, &capError{http.StatusRequestEntityTooLarge, "decoded_bytes"}
+	}
+	return out, nil
+}
+
+// reject is a schema refusal: 400, the vendor's status, for a beta value and a field outside the schema, so Claude
+// Code retries without them; 403 for every other what (a URL, a server tool, mcp_servers, a model).
+func (s *Server) reject(w http.ResponseWriter, q *req, r *schema.Rejection) {
+	status := http.StatusForbidden
+	if r.What == "beta_header" || (r.What == "field" && r.Wording != "") {
+		status = http.StatusBadRequest
+	}
+	wording := r.Wording
+	if r.What == "max_tokens" {
+		wording = "max_tokens: at most " + strconv.FormatInt(r.Limit, 10)
+	}
+	s.deny(w, q, status, r.What, r.Ptr, wording, r.Name)
+}
+
+// errorType is the vendor's error type for status: what an SDK reads to pick its exception.
+func errorType(status int) string {
+	switch status {
+	case 400:
+		return "invalid_request_error"
+	case 401:
+		return "authentication_error"
+	case 403:
+		return "permission_error"
+	case 404:
+		return "not_found_error"
+	case 408:
+		return "timeout_error"
+	case 413:
+		return "request_too_large"
+	case 429:
+		return "rate_limit_error"
+	case 503:
+		return "overloaded_error"
+	}
+	return "api_error"
+}
+
+// rePtr is a JSON pointer the audit log and a refusal may carry: segments in the vendors' grammar, or indexes.
+var rePtr = regexp.MustCompile(`^(?:/(?:[A-Za-z_$][A-Za-z0-9_$.-]{0,63}|[0-9]{1,9}))*/?$`)
+
+// deny writes a refusal in the vendor's error envelope, with an Agent-Gateway-Denial header, and audits it. what,
+// ptr, wording and name come from closed vocabularies or grammar-checked request bytes: never a value. name is a
+// closed-vocabulary name (a model, a type, a beta) or a canary's slot.
+func (s *Server) deny(w http.ResponseWriter, q *req, status int, what, ptr, wording, name string) {
+	if !rePtr.MatchString(ptr) {
+		ptr = ""
+	}
+	rec := map[string]any{"type": "llm", "id": q.id, "decision": "deny", "status": status, "what": what, "vendor": q.vendor}
+	if q.path != "" {
+		rec["endpoint"] = q.path
+	}
+	if q.session != nil {
+		rec["session"] = q.session.Name
+	}
+	if ptr != "" {
+		rec["ptr"] = ptr
+	}
+	if name != "" {
+		rec["name"] = name
+	}
+	if err := s.Audit.Write(rec); err != nil {
+		log.Printf("%s: audit: %v", q.id, err)
+	}
+	log.Printf("DENY %s status=%d what=%s ptr=%s", q.id, status, what, ptr)
+	msg := "agent-gateway " + what
+	if wording != "" {
+		msg += ": " + wording
+	} else if ptr != "" {
+		msg += " at " + ptr
+	}
+	var body []byte
+	gw := map[string]any{"what": what, "id": q.id}
+	if ptr != "" {
+		gw["ptr"] = ptr
+	}
+	if q.vendor == "openai" {
+		body, _ = json.Marshal(map[string]any{"error": map[string]any{"message": msg, "type": errorType(status), "param": nilIfEmpty(ptr),
+			"code": what}, "agent_gateway": gw})
+	} else {
+		body, _ = json.Marshal(map[string]any{"type": "error", "error": map[string]any{"type": errorType(status), "message": msg},
+			"agent_gateway": gw})
+	}
+	h := w.Header()
+	h.Set("Agent-Gateway-Denial", "what="+what+" id="+q.id)
+	h.Set("Content-Type", "application/json")
+	h.Set("X-Should-Retry", strconv.FormatBool(status == http.StatusTooManyRequests))
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
+	w.Write(body)
+}
+
+func nilIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+// forwardHeaders are the client headers the gateway passes on, besides the key it injects: the API version, the
+// checked betas, and the content negotiation. Client auth never goes: the placeholder key, an Authorization header,
+// a cookie.
+var (
+	forwardHeaders = []string{"Content-Type", "Accept", "Anthropic-Version", "Anthropic-Beta", "Openai-Beta", "User-Agent",
+		"X-Openai-Internal-Codex-Responses-Lite"} // Codex's request format; only "true" passes
+	reVersion = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
+)
+
+// send is the upstream request: the checked body, the forwarded headers and the injected key.
+func (s *Server) send(r *http.Request, ep schema.Endpoint, c schema.Checked, up Upstream) (*http.Response, error) {
+	u := *up.Base
+	u.Path = strings.TrimSuffix(u.Path, "/") + ep.Path
+	u.RawQuery = r.URL.RawQuery // only beta=true reaches here
+	var body io.Reader
+	if ep.Method == http.MethodPost {
+		body = bytes.NewReader(c.Body)
+	}
+	out, err := http.NewRequestWithContext(r.Context(), ep.Method, u.String(), body)
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range forwardHeaders {
+		for _, v := range r.Header.Values(k) {
+			if k == "Anthropic-Version" && !reVersion.MatchString(v) || k == "X-Openai-Internal-Codex-Responses-Lite" && v != "true" {
+				continue
+			}
+			out.Header.Add(k, v)
+		}
+	}
+	if ep.Vendor == "anthropic" {
+		out.Header.Set("X-Api-Key", up.Key)
+	} else {
+		out.Header.Set("Authorization", "Bearer "+up.Key)
+	}
+	out.Header.Set("Accept-Encoding", "identity") // the reply is scanned as sent: no compressed bytes
+	if ep.Method != http.MethodPost {
+		out.ContentLength = 0
+	}
+	return s.Transport.RoundTrip(out)
+}
+
+// hopHeaders never pass from the vendor to the agent.
+var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding",
+	"Upgrade", "Content-Length", "Set-Cookie"}
+
+// relay sends the vendor's reply on to the agent and returns the bytes it passed and how it ended. A 401 or 403 is
+// upstream{auth} with no upstream byte; Agent-Gateway-* headers go. A reply that carries the real key in any form
+// never reaches the agent: refused if it is found before the head goes out, else the stream is cut. A reply that
+// carries one of the session's canaries is refused or cut the same way.
+func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Response) (int64, string) {
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		log.Printf("%s: upstream %d: the key was refused", q.id, resp.StatusCode)
+		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "auth")
+		return 0, "upstream_auth"
+	}
+	m := newMatcher(key)
+	sc := q.session.Scanner()
+	for k, vs := range resp.Header {
+		if strings.HasPrefix(http.CanonicalHeaderKey(k), "Agent-Gateway-") {
+			delete(resp.Header, k)
+			continue
+		}
+		for _, v := range vs {
+			sc.Write([]byte(v + "\n"))
+			if m.contains(v) {
+				s.alert(q, "reflect", "header")
+				s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "reflect")
+				return 0, "reflect"
+			}
+		}
+	}
+	if slot := sc.Hit(); slot != "" {
+		s.alert(q, "canary_reply", "header")
+		s.deny(w, q, http.StatusBadGateway, "canary_reply", "", "", slot)
+		return 0, "canary_reply"
+	}
+	if enc := resp.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
+		log.Printf("%s: upstream sent Content-Encoding %q", q.id, enc)
+		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "encoding") // it was asked for identity, and can't be scanned
+		return 0, "encoding"
+	}
+	h := w.Header()
+	for k, vs := range resp.Header {
+		if !slices.Contains(hopHeaders, http.CanonicalHeaderKey(k)) {
+			h[k] = vs
+		}
+	}
+	clear := func() {
+		for k := range h {
+			delete(h, k)
+		}
+	}
+	sse := strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+	if !sse || resp.StatusCode/100 != 2 {
+		b, err := io.ReadAll(io.LimitReader(resp.Body, s.Caps.MaxReply+1))
+		switch {
+		case err != nil:
+			clear()
+			s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "unreachable")
+			return 0, "upstream_read"
+		case int64(len(b)) > s.Caps.MaxReply:
+			clear()
+			s.deny(w, q, http.StatusBadGateway, "reply_bytes", "", "", "")
+			return 0, "reply_bytes"
+		}
+		if out, found := m.feed(b); found || m.contains(string(out)) || m.contains(string(unescapeJSON(b))) {
+			clear()
+			s.alert(q, "reflect", "body")
+			s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "reflect")
+			return 0, "reflect"
+		}
+		sc.Write(b)
+		u := q.session.Scanner()
+		u.Write(unescapeJSON(b))
+		if slot := cmp.Or(sc.Hit(), u.Hit()); slot != "" {
+			clear()
+			s.alert(q, "canary_reply", "body")
+			s.deny(w, q, http.StatusBadGateway, "canary_reply", "", "", slot)
+			return 0, "canary_reply"
+		}
+		h.Set("Content-Length", strconv.Itoa(len(b)))
+		w.WriteHeader(resp.StatusCode)
+		w.Write(b)
+		return int64(len(b)), "ok"
+	}
+	w.WriteHeader(resp.StatusCode)
+	rc := http.NewResponseController(w)
+	rc.Flush()
+	var n, seen int64
+	// the joined text of the delta events, escapes decoded: what the client reads once it joins them
+	var joined sseText
+	jm, js := newMatcher(key), q.session.Scanner()
+	var pending []byte
+	buf := make([]byte, 32<<10)
+	for {
+		k, err := resp.Body.Read(buf)
+		if k > 0 {
+			seen += int64(k)
+			sc.Write(buf[:k])
+			out, found := m.feed(buf[:k])
+			txt := unescapeJSON(joined.feed(buf[:k]))
+			_, jfound := jm.feed(txt)
+			js.Write(txt)
+			cut := ""
+			switch {
+			case found, jfound:
+				cut = "reflect"
+			case sc.Hit() != "", js.Hit() != "":
+				cut = "canary_reply"
+			case seen > s.Caps.MaxReply:
+				cut = "reply_bytes"
+			}
+			if cut != "" {
+				s.alert(q, cut, "stream")
+				s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "status": resp.StatusCode,
+					"outcome": cut, "bytes": n, "ms": time.Since(q.start).Milliseconds()})
+				panic(http.ErrAbortHandler) // the agent sees a cut stream, never the bytes that held the match
+			}
+			// while the joined text ends in what could start the key, its events wait: the event that would
+			// complete it is cut, and the ones before it never reached the agent either
+			pending = append(pending, out...)
+			if len(jm.tail) == 0 && len(pending) > 0 {
+				wn, werr := w.Write(pending)
+				n += int64(wn)
+				pending = pending[:0]
+				if werr != nil {
+					return n, "client_gone"
+				}
+				rc.Flush()
+			}
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				log.Printf("%s: stream: %v", q.id, err)
+				return n, "upstream_cut" // what was held back stays held: the stream is broken anyway
+			}
+			break
+		}
+	}
+	rest := append(pending, m.rest()...)
+	w.Write(rest)
+	rc.Flush()
+	return n + int64(len(rest)), "ok"
+}
+
+// alert logs and audits a reply the gateway refused or cut: the real key reflected, a canary, or too many bytes.
+func (s *Server) alert(q *req, reason, where string) {
+	log.Printf("ALERT %s: %s in the %s reply (%s); none of it reached the agent", q.id, reason, q.vendor, where)
+	s.Audit.Write(map[string]any{"type": "alert", "id": q.id, "session": q.session.Name, "reason": reason, "where": where})
+}

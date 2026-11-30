@@ -1,4 +1,4 @@
-package keys
+package gateway
 
 import (
 	"bytes"
@@ -7,7 +7,9 @@ import (
 	"strings"
 )
 
-// matcher finds the injected key in an upstream reply as it streams (#18): the key itself, its standard and URL-safe
+// From agentbox internal/keys/reflect.go (github.com/dbabi/agentbox, Apache-2.0, same owner).
+
+// matcher finds the injected key in an upstream reply as it streams: the key itself, its standard and URL-safe
 // base64 at each of the three byte alignments it can sit at inside a longer encoded string, and its percent-encoding
 // with upper- or lowercase hex. It holds back only a tail that could still start a match, so a key split across two
 // chunks is caught, and bytes that can't be part of one pass at once.
