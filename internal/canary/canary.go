@@ -416,6 +416,7 @@ func (s *Scanner) Reset() {
 	for i := range s.tails {
 		s.tails[i] = s.tails[i][:0]
 	}
+	clear(s.lines) // the line views' places: a line number's digits held back are no longer in the tails
 	s.prev, s.hit = 0, false
 }
 
