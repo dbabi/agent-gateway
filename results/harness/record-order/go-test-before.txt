@@ -1,0 +1,24 @@
+# TMPDIR=/tmp/agent-gateway-fix-57/tmp go test -count=1 -run 'TestRecordKeepsCorpus' -v ./internal/schema/
+# before the fix: internal/schema/replay_test.go as at e8f8b69, with this branch's test. Each case runs the test
+# binary's TestReplay -record in a copy of the corpus. writeReplay removes the corpus before it reads a request, so a
+# record with no Codex request leaves Claude Code's two, and an empty one, as stub CLIs leave, leaves none.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 81.15 56.43 35.10
+=== RUN   TestRecordKeepsCorpus
+=== RUN   TestRecordKeepsCorpus/no_Codex_request
+    replay_test.go:219: the corpus holds 2 files after the run, 4 before
+    replay_test.go:223: 03-codex_exec.json changed in the run: open /tmp/agent-gateway-fix-57/tmp/TestRecordKeepsCorpusno_Codex_request1220343071/001/testdata/replay/03-codex_exec.json: no such file or directory
+    replay_test.go:223: 04-codex_exec.json changed in the run: open /tmp/agent-gateway-fix-57/tmp/TestRecordKeepsCorpusno_Codex_request1220343071/001/testdata/replay/04-codex_exec.json: no such file or directory
+=== RUN   TestRecordKeepsCorpus/no_request
+    replay_test.go:219: the corpus holds 0 files after the run, 4 before
+    replay_test.go:223: 03-codex_exec.json changed in the run: open /tmp/agent-gateway-fix-57/tmp/TestRecordKeepsCorpusno_request1641167541/001/testdata/replay/03-codex_exec.json: no such file or directory
+    replay_test.go:223: 04-codex_exec.json changed in the run: open /tmp/agent-gateway-fix-57/tmp/TestRecordKeepsCorpusno_request1641167541/001/testdata/replay/04-codex_exec.json: no such file or directory
+    replay_test.go:223: 01-claude-cli.json changed in the run: open /tmp/agent-gateway-fix-57/tmp/TestRecordKeepsCorpusno_request1641167541/001/testdata/replay/01-claude-cli.json: no such file or directory
+    replay_test.go:223: 02-claude-cli.json changed in the run: open /tmp/agent-gateway-fix-57/tmp/TestRecordKeepsCorpusno_request1641167541/001/testdata/replay/02-claude-cli.json: no such file or directory
+=== RUN   TestRecordKeepsCorpus/both_CLIs
+--- FAIL: TestRecordKeepsCorpus (0.08s)
+    --- FAIL: TestRecordKeepsCorpus/no_Codex_request (0.03s)
+    --- FAIL: TestRecordKeepsCorpus/no_request (0.02s)
+    --- PASS: TestRecordKeepsCorpus/both_CLIs (0.03s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.285s
+FAIL

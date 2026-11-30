@@ -4,7 +4,7 @@
 # request log and the gateway's audit log under results/e2e-cli/, and the CLIs' request bodies for the replay corpus.
 #
 #   scripts/e2e-cli.sh            run and check
-#   scripts/e2e-cli.sh -record    also rewrite internal/schema/testdata/replay from this run
+#   scripts/e2e-cli.sh -record    also rewrite internal/schema/testdata/replay from this run, if it passes
 #
 # The CLI versions below are the ones the replay corpus was recorded with (internal/schema TestReplayPins reads them).
 CLAUDE_VERSION=2.1.332
@@ -144,8 +144,10 @@ done
 grep -q "fake upstream reply" "$OUT/$stamp/claude.out" || { echo "claude did not print the stand-in's reply"; ok=0; }
 grep -q "fake upstream reply" "$OUT/$stamp/codex.out" || { echo "codex did not print the stand-in's reply"; ok=0; }
 
-if [ "${1:-}" = "-record" ]; then
-  (cd internal/schema && go test -run 'TestReplay$' -record "$TMP/bodies.jsonl" -v . ) | tail -3
-fi
 [ $ok -eq 1 ] || die "see $OUT/$stamp"
+# only a passing run is recorded, and TestReplay swaps the new corpus in only when it holds both CLIs' requests
+if [ "${1:-}" = "-record" ]; then
+  (cd internal/schema && go test -run 'TestReplay$' -record "$TMP/bodies.jsonl" -v . ) ||
+    die "the run passed, but its replay corpus was not recorded (see above)"
+fi
 echo "PASS: both CLIs ran through the gateway; every upstream request carried the injected key ($OUT/$stamp)"

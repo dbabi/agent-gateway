@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -119,17 +120,19 @@ func TestReplay(t *testing.T) {
 	}
 }
 
-// writeReplay keeps the CLIs' requests from the stand-in's record, scrubbed, one file each.
+// writeReplay keeps the CLIs' requests from the stand-in's record, scrubbed, one file each. It writes them beside dir,
+// and swaps them in for dir only when they hold a request of each CLI, so a record that lacks one leaves dir as it was.
 func writeReplay(t *testing.T, dir string) {
 	b, err := os.ReadFile(*record)
 	if err != nil {
 		t.Fatal(err)
 	}
-	os.RemoveAll(dir)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	tmp, err := os.MkdirTemp(filepath.Dir(dir), filepath.Base(dir)+"-")
+	if err != nil {
 		t.Fatal(err)
 	}
-	n := 0
+	defer os.RemoveAll(tmp)
+	n, clis := 0, map[string]int{}
 	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
 		var rec struct {
 			Path, Query string
@@ -153,11 +156,90 @@ func writeReplay(t *testing.T, dir string) {
 		}
 		out, _ := json.MarshalIndent(replayed{CLI: m[1] + " " + m[2], Path: rec.Path, Query: rec.Query, Beta: beta, Body: sb}, "", " ")
 		n++
-		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%02d-%s.json", n, m[1])), append(out, '\n'), 0o644); err != nil {
+		clis[m[1]]++
+		if err := os.WriteFile(filepath.Join(tmp, fmt.Sprintf("%02d-%s.json", n, m[1])), append(out, '\n'), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if clis["claude-cli"] == 0 || clis["codex_cli_rs"]+clis["codex_exec"] == 0 {
+		t.Fatalf("%s holds requests of %v, not of both CLIs: %s is left as it was", *record, clis, dir)
+	}
+	if err := os.Chmod(tmp, 0o755); err != nil { // MkdirTemp makes it 0700; the corpus was 0755
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, dir); err != nil {
+		t.Fatal(err)
+	}
 	t.Logf("recorded %d requests into %s", n, dir)
+}
+
+// A -record run whose record lacks a CLI fails and leaves the corpus as it was (#57): writeReplay removed the corpus
+// before it read a request, so a failed scripts/e2e-cli.sh -record run left it empty, or with one CLI only. Each case
+// runs this test binary's TestReplay -record in a copy of the corpus. The corpus's own requests, recorded again, give
+// it back byte for byte.
+func TestRecordKeepsCorpus(t *testing.T) {
+	src, _ := filepath.Glob(filepath.Join("testdata", "replay", "*.json"))
+	if len(src) == 0 || *record != "" {
+		t.Skip("no corpus, or recording one")
+	}
+	for _, tc := range []struct {
+		name string
+		keep func(cli string) bool
+		pass bool
+	}{
+		{"no Codex request", func(cli string) bool { return strings.HasPrefix(cli, "claude-cli") }, false},
+		{"no request", func(string) bool { return false }, false},
+		{"both CLIs", func(string) bool { return true }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			corpus := filepath.Join(dir, "testdata", "replay")
+			if err := os.MkdirAll(corpus, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			old := map[string][]byte{}
+			var lines []string
+			for _, f := range src {
+				b, err := os.ReadFile(f)
+				if err != nil {
+					t.Fatal(err)
+				}
+				old[filepath.Base(f)] = b
+				os.WriteFile(filepath.Join(corpus, filepath.Base(f)), b, 0o644)
+				var r replayed
+				json.Unmarshal(b, &r)
+				if !tc.keep(r.CLI) {
+					continue
+				}
+				h := map[string]string{"user-agent": strings.Replace(r.CLI, " ", "/", 1)}
+				if len(r.Beta) > 0 {
+					h["anthropic-beta"] = r.Beta[0]
+				}
+				l, _ := json.Marshal(map[string]any{"path": r.Path, "query": r.Query, "headers": h, "body": r.Body})
+				lines = append(lines, string(l))
+			}
+			rec := filepath.Join(dir, "bodies.jsonl")
+			os.WriteFile(rec, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+			cmd := exec.Command(os.Args[0], "-test.run=^TestReplay$", "-record="+rec)
+			cmd.Dir = dir
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != tc.pass {
+				t.Errorf("TestReplay -record: %v, want it to pass: %v\n%s", err, tc.pass, out)
+			}
+			got, _ := filepath.Glob(filepath.Join(corpus, "*"))
+			if len(got) != len(old) {
+				t.Errorf("the corpus holds %d files after the run, %d before", len(got), len(old))
+			}
+			for name, b := range old {
+				if nb, err := os.ReadFile(filepath.Join(corpus, name)); err != nil || !bytes.Equal(nb, b) {
+					t.Errorf("%s changed in the run: %v", name, err)
+				}
+			}
+		})
+	}
 }
 
 // TestReplayPins: the corpus was recorded with the CLI versions scripts/e2e-cli.sh pins.

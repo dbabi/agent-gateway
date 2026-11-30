@@ -1,0 +1,104 @@
+# TMPDIR=/tmp/agent-gateway-fix-57/tmp bash results/harness/record-order/run.sh TREE
+# TREE is a copy of the repo: git archive of e8f8b69 for "before"; the same with this branch's scripts/e2e-cli.sh and
+# internal/schema/replay_test.go for "after". scripts/e2e-cli.sh binds fixed ports, so the copy gets free loopback ones.
+# The corpus state is its files' SHA-256, before and after each step: an empty right side means no files.
+# Apple M5 Pro, go1.26.11 darwin/arm64
+
+# before the fix: scripts/e2e-cli.sh and internal/schema/replay_test.go as at e8f8b69
+## 1. stub CLIs that exit 1
+the copy's scripts/e2e-cli.sh, as changed for this run:
+17c17
+< GW_PORT=18120 PROXY_PORT=18121 UP_PORT=18129
+---
+> GW_PORT=59700 PROXY_PORT=59701 UP_PORT=59702
+19c19
+< TMP=$(mktemp -d /tmp/agent-gateway-e2e.XXXXXX)
+---
+> TMP=$(mktemp -d $SCRATCH/e2e.XXXXXX)
+
+$ CLAUDE=<stub> CODEX=<stub> scripts/e2e-cli.sh -record
+# e2e-cli run STAMP
+claude 2.1.332 exit 1; codex 0.172.0 exit 1
+real anthropic key fingerprint ok:83645d4f, real openai key ok:a6e0b658
+upstream requests by vendor and key verdict:
+gateway audit records by type, decision and what:
+   1 start			
+   1 stop			
+no request reached the stand-in
+no anthropic request carried the injected key
+no openai request carried the injected key
+claude exited 1
+codex exited 1
+claude did not print the stand-in's reply
+codex did not print the stand-in's reply
+FAIL
+exit status 1
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.422s
+exit 1
+internal/schema/testdata/replay: changed (sha256 before, after):
+1,4c1
+< b4dd105d7f3d45450d1f1c77e1c5e6254d1efa34e5894433b877a43efe868f31  01-claude-cli.json
+< bab599f4eb015fb10ef082164c37810b45a5d39d0c6fd5e308f8598797a23a2e  02-claude-cli.json
+< 4aea73e7a542e7e1f61b3ffcb6468b2e4a1b7595ec804f5512234628d88ecc20  03-codex_exec.json
+< 14b1f67560f22333c3b1b08a7870a3280af69ec16d94c14016623ab6f2e9c4e9  04-codex_exec.json
+---
+> 
+
+## 2. a record of Claude Code's requests only (2 of them)
+$ (cd internal/schema && go test -count=1 -run 'TestReplay$' -record claude-only.jsonl -v .)
+=== RUN   TestReplay
+    replay_test.go:160: recorded 2 requests into testdata/replay
+    replay_test.go:112: the corpus needs both CLIs: map[claude-cli:2 thinking:1 tool_result:1 tool_use:1]
+    replay_test.go:117: the corpus has no request with a function_call block or item: record it again from an e2e run whose CLIs took a tool turn
+    replay_test.go:117: the corpus has no request with a function_call_output block or item: record it again from an e2e run whose CLIs took a tool turn
+--- FAIL: TestReplay (0.00s)
+FAIL
+exit status 1
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.425s
+exit 1
+internal/schema/testdata/replay: changed (sha256 before, after):
+3,4d2
+< 4aea73e7a542e7e1f61b3ffcb6468b2e4a1b7595ec804f5512234628d88ecc20  03-codex_exec.json
+< 14b1f67560f22333c3b1b08a7870a3280af69ec16d94c14016623ab6f2e9c4e9  04-codex_exec.json
+
+# after the fix (#57)
+## 1. stub CLIs that exit 1
+the copy's scripts/e2e-cli.sh, as changed for this run:
+17c17
+< GW_PORT=18120 PROXY_PORT=18121 UP_PORT=18129
+---
+> GW_PORT=54032 PROXY_PORT=54033 UP_PORT=54034
+19c19
+< TMP=$(mktemp -d /tmp/agent-gateway-e2e.XXXXXX)
+---
+> TMP=$(mktemp -d $SCRATCH/e2e.XXXXXX)
+
+$ CLAUDE=<stub> CODEX=<stub> scripts/e2e-cli.sh -record
+# e2e-cli run STAMP
+claude 2.1.332 exit 1; codex 0.172.0 exit 1
+real anthropic key fingerprint ok:a5a85f84, real openai key ok:b961a02e
+upstream requests by vendor and key verdict:
+gateway audit records by type, decision and what:
+   1 start			
+   1 stop			
+no request reached the stand-in
+no anthropic request carried the injected key
+no openai request carried the injected key
+claude exited 1
+codex exited 1
+claude did not print the stand-in's reply
+codex did not print the stand-in's reply
+FAIL: see $TREE/results/e2e-cli/STAMP
+exit 1
+internal/schema/testdata/replay: unchanged, 4 files
+
+## 2. a record of Claude Code's requests only (2 of them)
+$ (cd internal/schema && go test -count=1 -run 'TestReplay$' -record claude-only.jsonl -v .)
+=== RUN   TestReplay
+    replay_test.go:165: $SCRATCH/claude-only.jsonl holds requests of map[claude-cli:2], not of both CLIs: testdata/replay is left as it was
+--- FAIL: TestReplay (0.00s)
+FAIL
+exit status 1
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.181s
+exit 1
+internal/schema/testdata/replay: unchanged, 4 files

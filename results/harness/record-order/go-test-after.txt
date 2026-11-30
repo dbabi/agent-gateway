@@ -1,0 +1,15 @@
+# TMPDIR=/tmp/agent-gateway-fix-57/tmp go test -count=1 -run 'TestRecordKeepsCorpus' -v ./internal/schema/
+# after the fix (#57): writeReplay writes the new corpus beside the old one and swaps it in only when it holds both
+# CLIs' requests. Both lacking records fail and leave the corpus as it was; the corpus's own four requests, recorded
+# again, give it back byte for byte.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 15.26 33.23 30.00
+=== RUN   TestRecordKeepsCorpus
+=== RUN   TestRecordKeepsCorpus/no_Codex_request
+=== RUN   TestRecordKeepsCorpus/no_request
+=== RUN   TestRecordKeepsCorpus/both_CLIs
+--- PASS: TestRecordKeepsCorpus (0.28s)
+    --- PASS: TestRecordKeepsCorpus/no_Codex_request (0.06s)
+    --- PASS: TestRecordKeepsCorpus/no_request (0.08s)
+    --- PASS: TestRecordKeepsCorpus/both_CLIs (0.14s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/schema	2.198s
