@@ -660,6 +660,38 @@ func TestReplyChecks(t *testing.T) {
 	}
 }
 
+// A line that stays open across many reads costs about what the same bytes cost as short lines: each read's bytes
+// are searched once for a line end, not the whole open line again (#31).
+func TestStreamLongLine(t *testing.T) {
+	replies := make(chan io.Reader, 1)
+	f := newEnv(t, func(s *Server) {
+		s.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(<-replies)}, nil
+		})
+	})
+	relay := func(stream string) time.Duration {
+		var reads []io.Reader // 1 KiB a read
+		for s := stream; s != ""; s = s[min(len(s), 1<<10):] {
+			reads = append(reads, strings.NewReader(s[:min(len(s), 1<<10)]))
+		}
+		replies <- io.MultiReader(reads...)
+		start := time.Now()
+		resp := f.post(t, "/anthropic/v1/messages", msg("hi"), nil)
+		n, err := io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if err != nil || n != int64(len(stream)) {
+			t.Fatalf("%d of %d bytes relayed, %v", n, len(stream), err)
+		}
+		return time.Since(start)
+	}
+	long := "data: " + strings.Repeat("a", 2<<20) + "\n\n"
+	tl, ts := relay(long), relay(strings.Repeat(strings.Repeat("b", 1<<10-1)+"\n", len(long)>>10))
+	t.Logf("one 2 MiB line read 1 KiB at a time: %v; the same bytes in 1 KiB lines: %v", tl, ts)
+	if tl > 4*ts {
+		t.Errorf("the long line took %.1f times as long, want at most 4", float64(tl)/float64(ts))
+	}
+}
+
 // The upstream refusing the key is the gateway's own error: the vendor's wording never reaches the agent.
 func TestUpstreamAuth(t *testing.T) {
 	e := newEnv(t, func(s *Server) {

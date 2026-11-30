@@ -525,6 +525,7 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 	var joined sseText
 	jm, js := newMatcher(key), q.session.Scanner()
 	var pending []byte
+	nl := -1 // where pending's last line ends, or -1
 	buf := make([]byte, 32<<10)
 	for {
 		k, err := resp.Body.Read(buf)
@@ -557,12 +558,17 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 			}
 			// while the joined text ends in what could start the key, its events wait: the event that would
 			// complete it is cut, and the ones before it never reached the agent either. Only whole lines go out,
-			// since the joined view reads a line only at its end: the rest of a line waits for its newline.
+			// since the joined view reads a line only at its end: the rest of a line waits for its newline. Only the
+			// new bytes are searched for one, so a line open across many reads is not searched again on each.
+			if i := bytes.LastIndexByte(out, '\n'); i >= 0 {
+				nl = len(pending) + i
+			}
 			pending = append(pending, out...)
-			if i := bytes.LastIndexByte(pending, '\n'); i >= 0 && len(jm.tail) == 0 {
-				wn, werr := w.Write(pending[:i+1])
+			if nl >= 0 && len(jm.tail) == 0 {
+				wn, werr := w.Write(pending[:nl+1])
 				n += int64(wn)
-				pending = append(pending[:0], pending[i+1:]...)
+				pending = append(pending[:0], pending[nl+1:]...)
+				nl = -1
 				if werr != nil {
 					return n, "client_gone"
 				}
