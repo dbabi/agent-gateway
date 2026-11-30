@@ -85,6 +85,7 @@ var names = resolver{
 	"meta.example":   {"169.254.169.254"},
 	"empty.example":  {},
 	"two.example":    {"93.184.216.1", "93.184.216.2"},
+	"kelvin.example": {"93.184.216.34"},
 }
 
 func TestAddrs(t *testing.T) {
@@ -217,8 +218,8 @@ func basic(key string) string {
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte("agent:"+key))
 }
 
-// connect sends one request head and returns the reply and the open conn.
-func (h *harness) connect(t *testing.T, target, auth string) (*http.Response, net.Conn, *bufio.Reader) {
+// connect sends one request head, and first in the same write, and returns the reply and the open conn.
+func (h *harness) connect(t *testing.T, target, auth string, first ...byte) (*http.Response, net.Conn, *bufio.Reader) {
 	t.Helper()
 	c, err := net.Dial("tcp", h.addr)
 	if err != nil {
@@ -228,7 +229,7 @@ func (h *harness) connect(t *testing.T, target, auth string) (*http.Response, ne
 	if auth != "" {
 		head += "Proxy-Authorization: " + auth + "\r\n"
 	}
-	c.Write([]byte(head + "\r\n"))
+	c.Write(append([]byte(head+"\r\n"), first...))
 	c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	br := bufio.NewReader(c)
 	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
@@ -323,6 +324,27 @@ func TestProxyTunnel(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("fallback to the second answer: %d", resp.StatusCode)
 	}
+	// a first record as long as TLS allows passes, whether it came with the CONNECT or after the 200
+	big := record(sni("pub.example"), ext(21, make([]byte, maxRecord-len(record(sni("pub.example"), ext(21)))))) // padding
+	if len(big) != maxRecord {
+		t.Fatalf("built a %d-byte record", len(big))
+	}
+	for _, early := range []bool{true, false} {
+		var first []byte
+		if early {
+			first = big
+		}
+		resp, c, br := h.connect(t, "pub.example:443", basic(h.key), first...)
+		if !early {
+			c.Write(big)
+		}
+		got := make([]byte, len(big))
+		_, err := io.ReadFull(br, got)
+		c.Close()
+		if err != nil || resp.StatusCode != 200 || !bytes.Equal(got, big) {
+			t.Errorf("a %d-byte record, with the CONNECT %v: %d %v, echo %.40q", len(big), early, resp.StatusCode, err, got)
+		}
+	}
 }
 
 func TestProxyCaps(t *testing.T) {
@@ -402,6 +424,7 @@ func TestSNIMismatchRefused(t *testing.T) {
 	edge, seen := newEdge(t)
 	h := newHarness(t, func(p *Proxy) {
 		p.Idle = 500 * time.Millisecond
+		p.Allow = append(p.Allow, Entry{"kelvin.example", 443})
 		p.Dialer.dial = func(ctx context.Context, n, _ string) (net.Conn, error) {
 			return new(net.Dialer).DialContext(ctx, n, edge)
 		}
@@ -448,13 +471,20 @@ func TestSNIMismatchRefused(t *testing.T) {
 			t.Errorf("%s: %v %v, want 403 %s", k.name, resp, err, k.denial)
 		}
 	}
+	// Unicode folds the Kelvin sign (U+212A) to k, so only an ASCII fold of an equally long name may match the host
+	resp, c, br := h.connect(t, "kelvin.example:443", basic(h.key), record(sni("\u212aelvin.example"))...)
+	r, err := http.ReadResponse(br, nil)
+	c.Close()
+	if resp.StatusCode != 200 || err != nil || r.StatusCode != 403 || r.Header.Get("Agent-Gateway-Denial") != "code=sni_mismatch" {
+		t.Errorf("a Kelvin sign for k: %s, then %v %v, want 200, then 403 code=sni_mismatch", resp.Status, r, err)
+	}
 	t.Logf("names the edge was asked for: %q", seen())
 	t.Logf("audit log:\n%s", h.log)
 	if got := seen(); !slices.Equal(got, []string{"Pub.Example"}) {
 		t.Errorf("the edge was asked for %q, want only Pub.Example", got)
 	}
-	if n := strings.Count(h.log.String(), `"code":"sni_mismatch"`); n != 6 {
-		t.Errorf("%d sni_mismatch records, want 6", n)
+	if n := strings.Count(h.log.String(), `"code":"sni_mismatch"`); n != 7 {
+		t.Errorf("%d sni_mismatch records, want 7", n)
 	}
 	if strings.Contains(h.log.String(), h.key) {
 		t.Fatal("the audit log holds the session key")
