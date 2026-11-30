@@ -122,8 +122,9 @@ For an OpenAI request with the `web_search` server tool, the body is:
 `serve` in [cmd/agent-gateway/main.go](../../cmd/agent-gateway/main.go) puts each gateway listener behind `limit`.
 A listener serves at most `caps.max_conns` connections at once (default 64).
 Past that, the next connection waits until one closes.
-The HTTP server allows 30 s and 64 KiB for the request headers, and `caps.body_timeout_s` for the whole request (its read timeout). It closes a keep-alive connection after 2 minutes idle.
-It has no write timeout, which would cut a long stream. `readBody` sets its own read deadline, then lifts it, so a reply that outlasts the read timeout is not cut either.
+The HTTP server allows 30 s and 64 KiB for the request headers. It closes a keep-alive connection after 2 minutes idle.
+Its read timeout, `caps.body_timeout_s` from the start of a request, is a last bound for a body that no handler reads. For a body it reads, `readBody` sets its own deadline instead: `caps.body_timeout_s` from the end of the headers ([5. Body caps](#5-body-caps)). So such a request can take up to 30 s plus `caps.body_timeout_s` to arrive.
+The server has no write timeout, which would cut a long stream. `readBody` lifts its read deadline once the body is in, so a reply that outlasts the read timeout is not cut either.
 
 A listener is a Unix socket, or a loopback IP literal with a port.
 `config.Parse` refuses any other address, even `localhost`, and `bind` checks again.
