@@ -1,0 +1,8 @@
+# go test -count=1 -run 'TestDenyFloodBounded' -v ./internal/gateway/
+# after the fix (#28): a refusal before a session closes its connection, and past 10 a second such refusals are counted
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 19.78 31.61 33.29
+=== RUN   TestDenyFloodBounded
+    gateway_test.go:605: 1 s of pipelined GET /x: 1888 refusals read on 1889 connections; 1980 audit bytes, 1059 stderr bytes
+--- PASS: TestDenyFloodBounded (1.05s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	1.720s

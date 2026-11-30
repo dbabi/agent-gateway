@@ -63,6 +63,20 @@ type Server struct {
 
 	once   sync.Once
 	bodies chan struct{}
+	pre    preAuth
+}
+
+// preAuthPerSec bounds the audit records and log lines of refusals made before a session is known (404 endpoint, 401
+// session): any local process can make those as fast as it can connect. Past it, such a refusal is only counted, and
+// one record a second says how many there were.
+const preAuthPerSec = 10
+
+// preAuth counts the refusals made before a session is known, in the current second.
+type preAuth struct {
+	mu      sync.Mutex
+	since   time.Time // the start of the current second
+	n       int       // refusals given their own record in it
+	dropped int       // refusals given none, not yet in a suppressed record
 }
 
 // Handler serves every route.
@@ -316,7 +330,8 @@ var rePtr = regexp.MustCompile(`^(?:/(?:[A-Za-z_$][A-Za-z0-9_$.-]{0,63}|[0-9]{1,
 
 // deny writes a refusal in the vendor's error envelope, with an Agent-Gateway-Denial header, and audits it. what,
 // ptr, wording and name come from closed vocabularies or grammar-checked request bytes: never a value. name is a
-// closed-vocabulary name (a model, a type, a beta) or a canary's slot.
+// closed-vocabulary name (a model, a type, a beta) or a canary's slot. A refusal made before a session is known
+// closes the connection, and past preAuthPerSec a second it is only counted (quota).
 func (s *Server) deny(w http.ResponseWriter, q *req, status int, what, ptr, wording, name string) {
 	if !rePtr.MatchString(ptr) {
 		ptr = ""
@@ -334,10 +349,12 @@ func (s *Server) deny(w http.ResponseWriter, q *req, status int, what, ptr, word
 	if name != "" {
 		rec["name"] = name
 	}
-	if err := s.Audit.Write(rec); err != nil {
-		log.Printf("%s: audit: %v", q.id, err)
+	if q.session != nil || s.quota() {
+		if err := s.Audit.Write(rec); err != nil {
+			log.Printf("%s: audit: %v", q.id, err)
+		}
+		log.Printf("DENY %s status=%d what=%s ptr=%s", q.id, status, what, ptr)
 	}
-	log.Printf("DENY %s status=%d what=%s ptr=%s", q.id, status, what, ptr)
 	msg := "agent-gateway " + what
 	if wording != "" {
 		msg += ": " + wording
@@ -361,8 +378,45 @@ func (s *Server) deny(w http.ResponseWriter, q *req, status int, what, ptr, word
 	h.Set("Content-Type", "application/json")
 	h.Set("X-Should-Retry", strconv.FormatBool(status == http.StatusTooManyRequests))
 	h.Set("Content-Length", strconv.Itoa(len(body)))
+	if q.session == nil {
+		h.Set("Connection", "close") // one connection can't pipeline refusals
+	}
 	w.WriteHeader(status)
 	w.Write(body)
+}
+
+// quota reports whether a refusal made before a session is known may have its own record and log line. One that
+// may not is counted, and a timer writes the count once its second is up.
+func (s *Server) quota() bool {
+	p := &s.pre
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	if now.Sub(p.since) >= time.Second {
+		p.since, p.n = now, 0
+	}
+	if p.n < preAuthPerSec {
+		p.n++
+		return true
+	}
+	if p.dropped == 0 {
+		time.AfterFunc(time.Second-now.Sub(p.since), s.suppressed)
+	}
+	p.dropped++
+	return false
+}
+
+// suppressed writes how many refusals made before a session was known had no record of their own.
+func (s *Server) suppressed() {
+	p := &s.pre
+	p.mu.Lock()
+	n := p.dropped
+	p.dropped = 0
+	p.mu.Unlock()
+	if err := s.Audit.Write(map[string]any{"type": "llm", "decision": "deny", "suppressed": n}); err != nil {
+		log.Printf("audit: %v", err)
+	}
+	log.Printf("DENY suppressed=%d refusals before a session, past %d a second", n, preAuthPerSec)
 }
 
 func nilIfEmpty(s string) any {

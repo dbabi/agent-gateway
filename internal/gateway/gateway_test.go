@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
@@ -8,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -60,17 +63,21 @@ func (l *lockedBuf) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l
 type env struct {
 	gw     *httptest.Server
 	up     *seen
-	log    *lockedBuf
-	key    string // session s1's placeholder key
+	log    *lockedBuf // the audit log
+	stderr *lockedBuf // the process log
+	key    string     // session s1's placeholder key
 	decoy  string
 	server *Server
 }
 
 // newEnv is a gateway in front of a stand-in vendor that checks the injected key and answers by a MODE: marker in
-// the request body.
+// the request body. The process log goes to e.stderr while it runs.
 func newEnv(t *testing.T, mod func(*Server)) *env {
 	t.Helper()
-	e := &env{up: &seen{}, log: &lockedBuf{}, key: canary.Mint(), decoy: "ghp_" + strings.Repeat("Dc0y", 9)}
+	e := &env{up: &seen{}, log: &lockedBuf{}, stderr: &lockedBuf{}, key: canary.Mint(), decoy: "ghp_" + strings.Repeat("Dc0y", 9)}
+	prev := log.Writer()
+	log.SetOutput(e.stderr)
+	t.Cleanup(func() { log.SetOutput(prev) })
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		e.up.mu.Lock()
@@ -538,5 +545,83 @@ func TestAuditDown(t *testing.T) {
 	status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("hi"), nil))
 	if status != 503 || what != "audit_unavailable" || e.up.n() != 0 {
 		t.Fatalf("%d %s, upstream calls %d", status, what, e.up.n())
+	}
+}
+
+// A client with no key can't fill the disk (#28). A refusal made before a session is known closes its connection, so
+// one connection can't pipeline refusals. Past preAuthPerSec a second, such refusals get no record or log line of
+// their own, only a count in one record a second.
+func TestDenyFloodBounded(t *testing.T) {
+	e := newEnv(t, nil)
+	addr := e.gw.Listener.Addr().String()
+	for _, c := range []struct{ method, path string }{{"GET", "/x"}, {"POST", "/anthropic/v1/messages"}} {
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(conn, "%s %s HTTP/1.1\r\nHost: gw\r\nContent-Length: 0\r\n\r\n", c.method, c.path)
+		br := bufio.NewReader(conn)
+		resp, err := http.ReadResponse(br, nil)
+		if err != nil {
+			t.Fatalf("%s %s: %v", c.method, c.path, err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if _, err := br.ReadByte(); !resp.Close || err != io.EOF { // resp.Close: the reply said Connection: close
+			t.Errorf("%s %s: %d, Connection: close %v, then %v: the connection stayed open", c.method, c.path, resp.StatusCode, resp.Close, err)
+		}
+		conn.Close()
+	}
+	// 1 s of GET /x, pipelined, on as many connections as it takes
+	pipe := bytes.Repeat([]byte("GET /x HTTP/1.1\r\nHost: gw\r\n\r\n"), 64)
+	end := time.Now().Add(time.Second)
+	conns, replies := 0, 0
+	for ; time.Now().Before(end) && conns < 5000; conns++ {
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.SetDeadline(end)
+		go func() {
+			for {
+				if _, err := conn.Write(pipe); err != nil {
+					return
+				}
+			}
+		}()
+		br := bufio.NewReader(conn)
+		for {
+			resp, err := http.ReadResponse(br, nil)
+			if err != nil {
+				break
+			}
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			replies++
+		}
+		conn.Close()
+	}
+	audit, stderr := len(e.log.String()), len(e.stderr.String())
+	t.Logf("1 s of pipelined GET /x: %d refusals read on %d connections; %d audit bytes, %d stderr bytes", replies, conns, audit, stderr)
+	if audit > 16<<10 || stderr > 16<<10 {
+		t.Fatalf("%d audit bytes and %d stderr bytes in 1 s", audit, stderr)
+	}
+	// every refusal is counted, alone or in a suppressed record: 2 above, and one a connection (the last may be cut)
+	total := 0
+	for wait := time.Now().Add(3 * time.Second); total < 2+conns-1 && time.Now().Before(wait); time.Sleep(50 * time.Millisecond) {
+		total = 0
+		for _, ln := range strings.Split(strings.TrimSpace(e.log.String()), "\n") {
+			var r struct {
+				Decision, Session string
+				Suppressed        int
+			}
+			json.Unmarshal([]byte(ln), &r)
+			if r.Decision == "deny" && r.Session == "" {
+				total += max(r.Suppressed, 1)
+			}
+		}
+	}
+	if total < 2+conns-1 || total > 2+conns {
+		t.Errorf("the audit log counts %d refusals before a session, want %d or %d", total, 2+conns-1, 2+conns)
 	}
 }

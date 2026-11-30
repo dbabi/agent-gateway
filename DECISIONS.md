@@ -64,3 +64,11 @@ Each decision, and why. Newest last.
     packages: that is installation, not probing.
 19. **Name**: `agent-gateway` is close to agentgateway.dev (an MCP/A2A/LLM gateway). The README names it under prior
     art. A rename is the owner's call before publishing.
+
+## 2026-11-30: fixes from the first audit
+
+20. **A refusal made before a session is known has a bounded record** (#28). Any local process can make a 404 or a 401
+    as fast as it can connect: one connection that pipelined `GET /x` wrote 4.1 MB of audit log and 2.2 MB of stderr a
+    second. Such a refusal now closes its connection (`Connection: close`). Past 10 a second, it gets no record or `DENY`
+    line of its own, and one `llm` record a second counts the rest (`"suppressed": n`). A refusal of a known session is
+    never suppressed, so a flood can't hide a session's canary refusal.

@@ -84,6 +84,7 @@ It uses the vendor's own error envelope, so the agent's SDK raises its usual err
 - `ptr` is a JSON pointer to the refused field, such as `/messages/0/content/0/source/url`.
 - `X-Should-Retry` is `false`, except on a 429.
 - A refusal quotes the request only in the vendors' grammar: a beta name, a type name or `ptr`. `ptr` is built from the request's own key names.
+- A refusal made before the session check, 404 `endpoint` or 401 `session`, carries `Connection: close`, so one connection can't pipeline refusals. Past 10 a second, such a refusal gets no record or `DENY` line of its own: one `llm` record a second counts them in `suppressed`, with one `DENY suppressed=` line.
 
 For an Anthropic request with an image URL, the agent gets:
 
@@ -574,7 +575,7 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 |---|---|---|
 | `start` | `serve` starts | `version`, `listeners`, `proxy_listeners` |
 | `stop` | `serve` stops | none |
-| `llm` | The gateway allows or refuses a request. | `id`, `decision`. Allow: `session`, `vendor`, `endpoint`, `model`, `stream`, `server_tools`, `body.sha256`, `body.len`. Refusal: `status`, `what`, `vendor`, and when known `endpoint`, `session`, `ptr`, `name`. |
+| `llm` | The gateway allows or refuses a request. | `id`, `decision`. Allow: `session`, `vendor`, `endpoint`, `model`, `stream`, `server_tools`, `body.sha256`, `body.len`. Refusal: `status`, `what`, `vendor`, and when known `endpoint`, `session`, `ptr`, `name`. Refusals before the session check past 10 a second: only `decision` and `suppressed`, their count, with no `id`. |
 | `llm_end` | The vendor's reply ends. | `id`, `session`, `status` (the vendor's), `outcome`, `bytes` (what reached the agent), `ms` |
 | `alert` | A reply is refused or cut for the real key or a canary, or a stream for its size. | `id`, `session`, `reason` (`reflect`, `canary_reply` or `reply_bytes`), `where` (`header`, `body` or `stream`) |
 | `connect` | The proxy allows or refuses a CONNECT. | `decision`, `session` (empty with no session key). Allow: `entry`, `addr`. Refusal: `code`, and when known `entry`, `what`. |
@@ -594,13 +595,12 @@ These lines come from the [Docker quickstart run](../../results/docker-quickstar
 ```
 
 The process log on stderr is a separate stream.
-It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway, and an `ALERT` line for each `alert` record.
+It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway (past 10 a second, refusals before the session check share one `DENY suppressed=` line a second), and an `ALERT` line for each `alert` record.
 
 | Known limit | Issue |
 |---|---|
 | The file grows with no end. Reopening it on SIGHUP, for log rotation, is planned. | [#19](https://github.com/dbabi/agent-gateway/issues/19) |
 | Nothing shows an edited or truncated log. A hash chain over the records is planned. | [#20](https://github.com/dbabi/agent-gateway/issues/20) |
-| A refusal before the session check, such as a 404, writes one record each time, with no limit. So any process that reaches a listener can fill the disk. | [#28](https://github.com/dbabi/agent-gateway/issues/28) |
 | `ptr` comes from the request's key names. A decoy used as a key name reaches the stderr log, and a session key split across two segments gets past `Forbid`. | [#30](https://github.com/dbabi/agent-gateway/issues/30), [#38](https://github.com/dbabi/agent-gateway/issues/38) |
 | A body read error that is not a cap gets an empty 200 and no record. A vendor call that fails after the agent left leaves an allow record with no outcome. | [#60](https://github.com/dbabi/agent-gateway/issues/60) |
 

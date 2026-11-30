@@ -100,7 +100,7 @@ The shell fills in `$PWD` and the session key. The file then holds the session k
 - An unknown field is refused. [Configuration](Configuration.md) has every field.
 - The gateway reads the config only when it starts. To add a session, edit the file and restart `serve`. Reload on `SIGHUP` ([#17](https://github.com/dbabi/agent-gateway/issues/17)) and short-lived session keys over an admin socket ([#15](https://github.com/dbabi/agent-gateway/issues/15)) are planned.
 
-Any process on this machine can connect to a loopback port, including another user's. Without the session key it gets only refusals, but it can still fill the audit log or hold connections ([#28](https://github.com/dbabi/agent-gateway/issues/28), [#37](https://github.com/dbabi/agent-gateway/issues/37), [#49](https://github.com/dbabi/agent-gateway/issues/49)). On a shared machine, use [Part 2](#part-2-the-docker-quickstart).
+Any process on this machine can connect to a loopback port, including another user's. Without the session key it gets only refusals, but it can still hold connections ([#37](https://github.com/dbabi/agent-gateway/issues/37), [#49](https://github.com/dbabi/agent-gateway/issues/49)). On a shared machine, use [Part 2](#part-2-the-docker-quickstart).
 
 ### Step 4: check the config
 
@@ -139,7 +139,7 @@ It runs in the foreground and logs to stderr, with times in UTC:
 2026/11/30 06:06:35 proxy on tcp:127.0.0.1:18121, 3 entries
 ```
 
-- Each refused model request adds a `DENY` line.
+- Each refused model request adds a `DENY` line. Past 10 a second, refusals with no known session key share one `DENY suppressed=` line a second.
 - Ctrl-C stops the gateway. It writes a `stop` record to the audit log.
 - Run one `serve` per socket path. A second `serve` on the same Unix socket path removes the first one's socket ([#52](https://github.com/dbabi/agent-gateway/issues/52)).
 
