@@ -265,6 +265,7 @@ Any other refused value, such as one with upper case or a space, gets only the m
 
 1. The values of the forwarded headers ([step 11](#11-key-injection)), then the checked body, as one stream.
 2. If the body holds a backslash, the body again with its JSON escapes decoded (`unescapeJSON`). That is the body as the vendor's JSON parser reads it.
+3. If that still holds a backslash, the body decoded a second time. That is how a tool reads OpenAI's tool-call arguments: a JSON document inside a JSON string.
 
 Each scan uses a `canary.Set` from `Session.Scanner`, with one scanner for each of the session's canaries.
 A hit gets 403 `canary`.
@@ -287,7 +288,6 @@ The scan is a detection aid, not a guarantee: a cipher, compression or a reverse
 | Known limit | Issue |
 |---|---|
 | Separators made of URL-safe characters, such as `cat -n` line numbers or `xxd` offsets, hide a split canary. | [#39](https://github.com/dbabi/agent-gateway/issues/39) |
-| A JSON escape inside a JSON string inside a JSON string is not decoded. OpenAI tool-call arguments are built that way. | [#32](https://github.com/dbabi/agent-gateway/issues/32) |
 | A canary used as a JSON key name fails the schema first. It then counts as a field refusal, and the name lands in `ptr`. | [#30](https://github.com/dbabi/agent-gateway/issues/30) |
 | The scan is the slowest check. One pass for every canary and view is planned. | [#10](https://github.com/dbabi/agent-gateway/issues/10) |
 
@@ -377,7 +377,7 @@ Two encodings sit between those bytes and what the agent reads.
 
 | View | Function | What it undoes |
 |---|---|---|
-| JSON-unescaped | `unescapeJSON` | JSON string escapes: `\n`, `\t`, `\r`, `\b`, `\f`, `\"`, `\\`, `\/` and `\uXXXX`, with surrogate pairs joined. An escape such as `\n` or `\u002d` inside a value breaks the raw form of a key. |
+| JSON-unescaped | `unescapeJSON` | JSON string escapes: `\n`, `\t`, `\r`, `\b`, `\f`, `\"`, `\\`, `\/` and `\uXXXX`, with surrogate pairs joined. An escape such as `\n` or `\u002d` inside a value breaks the raw form of a key. A buffered reply and a request body are decoded once and, while escapes are left, a second time (`unescapedViews`): OpenAI's tool-call arguments are a JSON document inside a JSON string. |
 | SSE-joined | `sseText.feed`, `deltaText` | The split into events. It joins the text of the delta events, as the agent's SDK does: Anthropic's `delta.text`, `delta.partial_json` and `delta.thinking`, OpenAI Responses' string `delta`, and Chat Completions' `choices[].delta.content` and `tool_calls[].function.arguments`. |
 
 A line longer than 4 MiB is left out of the SSE-joined view. The raw view still scans it.
@@ -387,10 +387,10 @@ Where each check runs:
 | Check | Reply headers | Buffered reply | Stream |
 |---|---|---|---|
 | Reflect matcher, raw | yes | yes | yes |
-| Reflect matcher, JSON-unescaped | no | yes | no |
+| Reflect matcher, JSON-unescaped once and twice | no | yes | no |
 | Reflect matcher, SSE-joined and then JSON-unescaped | no | no | yes |
 | Canary scan, raw | yes | yes | yes |
-| Canary scan, JSON-unescaped | no | yes | no |
+| Canary scan, JSON-unescaped once and twice | no | yes | no |
 | Canary scan, SSE-joined and then JSON-unescaped | no | no | yes |
 
 ### Hold-back
@@ -443,7 +443,6 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 
 | Known limit | Issue |
 |---|---|
-| Buffered replies are decoded one JSON level deep, but OpenAI tool-call arguments need two. | [#32](https://github.com/dbabi/agent-gateway/issues/32) |
 | Only the first `Content-Encoding` value is checked, and every value is forwarded. | [#33](https://github.com/dbabi/agent-gateway/issues/33) |
 | Chat Completions' `delta.refusal` is not in the SSE-joined view. | [#34](https://github.com/dbabi/agent-gateway/issues/34) |
 | A vendor stream that breaks ends the agent's reply as if it were complete. | [#41](https://github.com/dbabi/agent-gateway/issues/41) |
@@ -622,7 +621,7 @@ It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway, 
 | [internal/schema/json.go](../../internal/schema/json.go) | The JSON depth and value caps | `decodeLimited`, `walkJSON`, `MaxDepth`, `MaxValues` |
 | [internal/gateway/gateway.go](../../internal/gateway/gateway.go) | The request path and the reply relay | `Server.serve`, `readBody`, `requestCanary`, `deny`, `send`, `relay`, `alert`, `DefaultCaps` |
 | [internal/gateway/reflect.go](../../internal/gateway/reflect.go) | The reflect matcher for the real key | `newMatcher`, `feed`, `rest`, `contains` |
-| [internal/gateway/views.go](../../internal/gateway/views.go) | The JSON-unescaped and SSE-joined views | `unescapeJSON`, `sseText.feed`, `deltaText` |
+| [internal/gateway/views.go](../../internal/gateway/views.go) | The JSON-unescaped and SSE-joined views | `unescapeJSON`, `unescapedViews`, `sseText.feed`, `deltaText` |
 | [internal/canary/canary.go](../../internal/canary/canary.go) | Minting canaries, and scanning for them | `Mint`, `Valid`, `New`, `NewSet`, `Set.Hit` |
 | [internal/egress/check.go](../../internal/egress/check.go) | Address checks and allowlist entries | `CheckAddr`, `Private4`, `Private6`, `ParseEntry` |
 | [internal/egress/dial.go](../../internal/egress/dial.go) | DNS in the process, and pinned dialing | `Dialer.Addrs`, `Dialer.Dial`, `Dialer.Transport` |

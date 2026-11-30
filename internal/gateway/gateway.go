@@ -212,12 +212,16 @@ func (s *Server) requestCanary(r *http.Request, ss *session.Session, body []byte
 	if h := sc.Hit(); h != "" {
 		return h
 	}
-	if bytes.IndexByte(body, '\\') < 0 {
-		return "" // no escape: the decoded view is the same bytes
+	// the body as the vendor's JSON parser reads it (escapes such as \n decoded), and as a tool reads the tool-call
+	// arguments in it (decoded again)
+	for _, v := range unescapedViews(body) {
+		u := ss.Scanner()
+		u.Write(v)
+		if h := u.Hit(); h != "" {
+			return h
+		}
 	}
-	u := ss.Scanner() // the body as the vendor's JSON parser reads it: escapes such as \n decoded
-	u.Write(unescapeJSON(body))
-	return u.Hit()
+	return ""
 }
 
 // capError is a cap a request body passed.
@@ -478,16 +482,22 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 			s.deny(w, q, http.StatusBadGateway, "reply_bytes", "", "", "")
 			return 0, "reply_bytes"
 		}
-		if out, found := m.feed(b); found || m.contains(string(out)) || m.contains(string(unescapeJSON(b))) {
+		// b as sent, as the client's JSON parser reads it, and as a tool reads OpenAI's tool-call arguments in it
+		views := append([][]byte{b}, unescapedViews(b)...)
+		if slices.ContainsFunc(views, func(v []byte) bool { return m.contains(string(v)) }) {
 			clear()
 			s.alert(q, "reflect", "body")
 			s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "reflect")
 			return 0, "reflect"
 		}
 		sc.Write(b)
-		u := q.session.Scanner()
-		u.Write(unescapeJSON(b))
-		if slot := cmp.Or(sc.Hit(), u.Hit()); slot != "" {
+		slot := sc.Hit()
+		for _, v := range views[1:] {
+			u := q.session.Scanner()
+			u.Write(v)
+			slot = cmp.Or(slot, u.Hit())
+		}
+		if slot != "" {
 			clear()
 			s.alert(q, "canary_reply", "body")
 			s.deny(w, q, http.StatusBadGateway, "canary_reply", "", "", slot)

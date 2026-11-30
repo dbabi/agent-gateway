@@ -75,7 +75,6 @@ Keep the agent away from the gateway's environment and key files. The Docker qui
 A reply that holds the real key is refused, or its stream is cut. The check covers the key raw, base64, percent-encoded, JSON-escaped, and split across stream events. These forms still get through. Each has an open issue:
 
 - hex ([#55](https://github.com/dbabi/agent-gateway/issues/55))
-- escaped twice, in OpenAI tool-call arguments of a reply that is not streamed ([#32](https://github.com/dbabi/agent-gateway/issues/32))
 - JSON-escaped, in a stream event that carries no text delta ([#56](https://github.com/dbabi/agent-gateway/issues/56))
 - split across Chat Completions `delta.refusal` events ([#34](https://github.com/dbabi/agent-gateway/issues/34))
 - split across events by a broken or hostile upstream, in one of four SSE framings that the gateway misreads ([#42](https://github.com/dbabi/agent-gateway/issues/42))

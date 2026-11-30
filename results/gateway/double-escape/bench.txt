@@ -1,0 +1,46 @@
+# #32's cost: BenchmarkRequestChecks before (7d6d42d) and after (the commit that adds this file), interleaved
+# command: go test -run '^$' -bench BenchmarkRequestChecks -benchtime 2s -count 3 ./internal/gateway/, on each tree in turn, twice
+# cpu: Apple M5 Pro, go1.26.11 darwin/arm64; a host shared with other VMs, so treat the numbers as upper bounds
+# The bench body holds an escaped backslash every 28 bytes, so after the fix its decoded view still holds escapes,
+# and it gets a third canary scan, decoded twice. A body with no escaped backslash gets no third scan.
+
+## before (round 1), load: 29.51 36.58 35.04
+BenchmarkRequestChecks/8KiB-18         	    4974	    546753 ns/op	  15.65 MB/s
+BenchmarkRequestChecks/8KiB-18         	    4525	    490505 ns/op	  17.44 MB/s
+BenchmarkRequestChecks/8KiB-18         	    5347	    513074 ns/op	  16.67 MB/s
+BenchmarkRequestChecks/1024KiB-18      	      40	  60029305 ns/op	  18.09 MB/s
+BenchmarkRequestChecks/1024KiB-18      	      40	  61181626 ns/op	  17.75 MB/s
+BenchmarkRequestChecks/1024KiB-18      	      38	  57380549 ns/op	  18.93 MB/s
+BenchmarkRequestChecks/16384KiB-18     	       3	 816941236 ns/op	  21.27 MB/s
+BenchmarkRequestChecks/16384KiB-18     	       3	 749826250 ns/op	  23.17 MB/s
+BenchmarkRequestChecks/16384KiB-18     	       3	 738522292 ns/op	  23.53 MB/s
+## after (round 1), load: 26.91 35.58 34.72
+BenchmarkRequestChecks/8KiB-18         	    3604	    631524 ns/op	  13.55 MB/s
+BenchmarkRequestChecks/8KiB-18         	    3560	    652736 ns/op	  13.10 MB/s
+BenchmarkRequestChecks/8KiB-18         	    3460	    655830 ns/op	  13.04 MB/s
+BenchmarkRequestChecks/1024KiB-18      	      30	  75009897 ns/op	  14.48 MB/s
+BenchmarkRequestChecks/1024KiB-18      	      33	  75504380 ns/op	  14.38 MB/s
+BenchmarkRequestChecks/1024KiB-18      	      32	  75733569 ns/op	  14.34 MB/s
+BenchmarkRequestChecks/16384KiB-18     	       2	1140337042 ns/op	  15.24 MB/s
+BenchmarkRequestChecks/16384KiB-18     	       2	1088401000 ns/op	  15.97 MB/s
+BenchmarkRequestChecks/16384KiB-18     	       2	1164927062 ns/op	  14.92 MB/s
+## before (round 2), load: 23.23 34.19 34.24
+BenchmarkRequestChecks/8KiB-18         	    5145	    481801 ns/op	  17.75 MB/s
+BenchmarkRequestChecks/8KiB-18         	    4941	    475883 ns/op	  17.98 MB/s
+BenchmarkRequestChecks/8KiB-18         	    5312	    463849 ns/op	  18.44 MB/s
+BenchmarkRequestChecks/1024KiB-18      	      43	  56348916 ns/op	  19.27 MB/s
+BenchmarkRequestChecks/1024KiB-18      	      54	  43704346 ns/op	  24.85 MB/s
+BenchmarkRequestChecks/1024KiB-18      	      56	  51745699 ns/op	  20.99 MB/s
+BenchmarkRequestChecks/16384KiB-18     	       3	 820083681 ns/op	  21.19 MB/s
+BenchmarkRequestChecks/16384KiB-18     	       3	 761697014 ns/op	  22.81 MB/s
+BenchmarkRequestChecks/16384KiB-18     	       3	 768202917 ns/op	  22.62 MB/s
+## after (round 2), load: 20.74 32.81 33.75
+BenchmarkRequestChecks/8KiB-18         	    3399	    621604 ns/op	  13.76 MB/s
+BenchmarkRequestChecks/8KiB-18         	    4377	    560270 ns/op	  15.27 MB/s
+BenchmarkRequestChecks/8KiB-18         	    3655	    764647 ns/op	  11.19 MB/s
+BenchmarkRequestChecks/1024KiB-18      	      25	  95060778 ns/op	  11.43 MB/s
+BenchmarkRequestChecks/1024KiB-18      	      26	  90783482 ns/op	  11.96 MB/s
+BenchmarkRequestChecks/1024KiB-18      	      26	 101022293 ns/op	  10.75 MB/s
+BenchmarkRequestChecks/16384KiB-18     	       2	1269803916 ns/op	  13.68 MB/s
+BenchmarkRequestChecks/16384KiB-18     	       2	1253973771 ns/op	  13.86 MB/s
+BenchmarkRequestChecks/16384KiB-18     	       2	1156213834 ns/op	  15.03 MB/s

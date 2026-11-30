@@ -64,6 +64,21 @@ func unescapeJSON(b []byte) []byte {
 	return out
 }
 
+// unescapedViews are b with its JSON escapes decoded once, as a JSON parser reads b, and twice, as a client reads
+// OpenAI's tool-call arguments: a JSON document inside a JSON string. A level with no escape left to decode is left
+// out, so b with no escape has no view.
+func unescapedViews(b []byte) [][]byte {
+	var vs [][]byte
+	for range 2 {
+		if bytes.IndexByte(b, '\\') < 0 {
+			break
+		}
+		b = unescapeJSON(b)
+		vs = append(vs, b)
+	}
+	return vs
+}
+
 func hex4(b []byte) (rune, int) {
 	if len(b) < 4 {
 		return 0, 0

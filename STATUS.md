@@ -23,7 +23,9 @@ docker build) runs on every push, and the `main` ruleset requires `test` and `li
   Evidence: `scripts/docker-quickstart.sh` and `results/docker-quickstart/`. The VM was deleted afterwards. To run it
   again: `limactl start --name agent-gateway scripts/vm/lima.yaml`, then the command at the top of the script.
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks run at
-  about 24 MB/s on a loaded shared host.
+  about 24 MB/s on a loaded shared host, and at about two thirds of that on a body that still holds an escape after one
+  JSON decode, which gets a third scan ([#32](https://github.com/dbabi/agent-gateway/issues/32),
+  `results/gateway/double-escape/bench.txt`).
 
 ## Next (in priority order)
 

@@ -126,6 +126,23 @@ func textEvent(s string) string {
 	return "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":" + string(b) + "}}\n\n"
 }
 
+// toolArgs is OpenAI tool-call arguments that hold secret: a JSON document inside a JSON string, with the secret's
+// first byte \u-escaped in the inner document, so it is whole only once the string is decoded twice.
+func toolArgs(secret string) string {
+	b, _ := json.Marshal(fmt.Sprintf(`{"cmd":"echo \u%04x%s"}`, secret[0], secret[1:]))
+	return string(b)
+}
+
+// openai is a request body for an OpenAI path with text as its prompt. It sets store false, so the gateway forwards
+// its bytes as they are.
+func openai(path, text string) string {
+	b, _ := json.Marshal(text)
+	if path == "/openai/v1/responses" {
+		return `{"model":"gpt-5.5","store":false,"input":` + string(b) + `}`
+	}
+	return `{"model":"gpt-5.5","store":false,"messages":[{"role":"user","content":` + string(b) + `}]}`
+}
+
 // roundTrip is an upstream with no network: a Transport that answers every request with f.
 type roundTrip func(*http.Request) (*http.Response, error)
 
@@ -175,6 +192,17 @@ func upstreamReply(w http.ResponseWriter, mode string, e *env) {
 		sse(text("ends with sk-ant"), "event: message_stop\ndata: {}\n\n")
 	case "canary-decoy-stream":
 		sse(text("ok"), text("token "+e.decoy))
+	case "chat-args-key", "chat-args-decoy", "responses-args-key", "responses-args-decoy":
+		args := toolArgs(realOpenAI)
+		if strings.HasSuffix(mode, "-decoy") {
+			args = toolArgs(e.decoy)
+		}
+		if strings.HasPrefix(mode, "chat") {
+			io.WriteString(w, `{"object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":null,`+
+				`"tool_calls":[{"id":"call_1","type":"function","function":{"name":"exec","arguments":`+args+`}}]},"finish_reason":"tool_calls"}]}`)
+		} else {
+			io.WriteString(w, `{"object":"response","output":[{"type":"function_call","call_id":"call_1","name":"exec","arguments":`+args+`}]}`)
+		}
 	case "big":
 		io.WriteString(w, strings.Repeat("x", 2<<20))
 	case "big-stream":
@@ -486,6 +514,13 @@ func TestRequestCanary(t *testing.T) {
 			t.Errorf("%s: no slot %s in the audit log", name, c.slot)
 		}
 	}
+	// a replayed OpenAI tool call's arguments are JSON inside a JSON string: a \u escape inside them hides no canary (#32)
+	n := e.up.n()
+	body := `{"model":"gpt-5.5","messages":[{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"exec","arguments":` +
+		toolArgs(e.decoy) + `}}]}]}`
+	if status, what, _ := denial(t, e.post(t, "/openai/v1/chat/completions", body, nil)); status != 403 || what != "canary" || e.up.n() != n {
+		t.Errorf("the decoy in replayed tool-call arguments: %d %s, upstream reached: %v", status, what, e.up.n() != n)
+	}
 	// another session's canary is not this one's
 	if resp := e.post(t, "/anthropic/v1/messages", msg("a key "+canary.Mint()), nil); resp.StatusCode != 200 {
 		t.Errorf("an unrelated key-shaped value: %d", resp.StatusCode)
@@ -499,6 +534,19 @@ func TestReplyChecks(t *testing.T) {
 	for mode, what := range map[string]string{"echo-key-body": "upstream", "echo-key-b64": "upstream", "echo-key-header": "upstream",
 		"canary-body": "canary_reply", "gzip": "upstream", "status-403": "upstream"} {
 		status, w, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("MODE:"+mode), nil))
+		if status != 502 || w != what {
+			t.Errorf("%s: %d %s, want 502 %s", mode, status, w, what)
+		}
+	}
+	// OpenAI tool-call arguments are JSON inside a JSON string, which the client decodes twice: a \u escape inside them
+	// hides neither the real key nor a canary from a buffered reply's checks (#32)
+	for mode, what := range map[string]string{"chat-args-key": "upstream", "chat-args-decoy": "canary_reply",
+		"responses-args-key": "upstream", "responses-args-decoy": "canary_reply"} {
+		path := "/openai/v1/chat/completions"
+		if strings.HasPrefix(mode, "responses") {
+			path = "/openai/v1/responses"
+		}
+		status, w, _ := denial(t, e.post(t, path, openai(path, "MODE:"+mode), nil))
 		if status != 502 || w != what {
 			t.Errorf("%s: %d %s, want 502 %s", mode, status, w, what)
 		}
@@ -554,8 +602,8 @@ func TestReplyChecks(t *testing.T) {
 	if resp.StatusCode != 200 || resp.Header.Get("Agent-Gateway-Denial") != "" {
 		t.Errorf("a forged denial header passed: %d %q", resp.StatusCode, resp.Header.Get("Agent-Gateway-Denial"))
 	}
-	if n := strings.Count(e.log.String(), `"type":"alert"`); n != 6 {
-		t.Errorf("%d alerts, want 6:\n%s", n, e.log)
+	if n := strings.Count(e.log.String(), `"type":"alert"`); n != 10 {
+		t.Errorf("%d alerts, want 10:\n%s", n, e.log)
 	}
 }
 

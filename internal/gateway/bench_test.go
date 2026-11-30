@@ -43,7 +43,8 @@ func BenchmarkRoundTrip(b *testing.B) {
 }
 
 // BenchmarkRequestChecks is the request-side work on bodies of growing size: the schema check and the canary scans,
-// raw and JSON-unescaped. Bytes per second is the body's.
+// raw and JSON-unescaped once and twice (the body holds escaped backslashes, so it gets all three). Bytes per second
+// is the body's.
 func BenchmarkRequestChecks(b *testing.B) {
 	e := newEnv(&testing.T{}, nil)
 	ss := e.server.Sessions.Find(e.key)

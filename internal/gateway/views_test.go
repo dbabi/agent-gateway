@@ -23,6 +23,23 @@ func TestUnescapeJSON(t *testing.T) {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
 	}
+	// decoded once, and again while escapes are left: a JSON document inside a JSON string, as OpenAI's tool-call
+	// arguments are, is whole only in the second view
+	for in, want := range map[string][]string{
+		`plain`:                     nil,
+		`a\nb`:                      {"a\nb"},
+		`"{\"a\":\"\\u0073k\\n\"}"`: {`"{"a":"\u0073k\n"}"`, "\"{\"a\":\"sk\n\"}\""},
+	} {
+		got := unescapedViews([]byte(in))
+		if len(got) != len(want) {
+			t.Fatalf("%q: %d views, want %d", in, len(got), len(want))
+		}
+		for i := range got {
+			if string(got[i]) != want[i] {
+				t.Errorf("%q: view %d is %q, want %q", in, i, got[i], want[i])
+			}
+		}
+	}
 }
 
 // The joined delta text of each vendor's stream, whatever the chunking.
