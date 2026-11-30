@@ -1,0 +1,32 @@
+# bash results/egress/sni/hrr-openssl.sh /tmp/agent-gateway-fix-hrr36-before 51385
+# OpenSSL 3.6.4 25 Aug 2026 (Library: OpenSSL 3.6.4 25 Aug 2026); go version go1.26.11 darwin/arm64; proxy.go sha256 2fba4ea2992ca1a8
+=== RUN   TestOpenSSLHelloRetry
+    hrr_openssl_test.go:22: CONNECT pub.example:443: 200 Connection established
+    hrr_openssl_test.go:31: after a ClientHello for pub.example: a record of type 22, 56 bytes; a HelloRetryRequest: true
+    hrr_openssl_test.go:35: after a second ClientHello for evil.example: 719 bytes, then <nil>: "\x14\x03\x03\x00\x01\x01\x16\x03\x03\x00Z\x02\x00\x00V\x03\x03~gk\xa9\x18j\v\x01\x7f\x85\x002\x9c/+\xf7\xe8\xb5r\x8a-\xefD\x0fD\x82(\x1f\xadT\x92"
+    hrr_openssl_test.go:38: audit log:
+        {"addr":"127.0.0.1:51385","decision":"allow","entry":"pub.example:443","session":"s1","ts":"2026-11-30T16:36:12.083Z","type":"connect"}
+        {"down":780,"entry":"pub.example:443","ms":2002,"session":"s1","ts":"2026-11-30T16:36:14.086Z","type":"connect_end","up":243}
+--- PASS: TestOpenSSLHelloRetry (2.11s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/egress	5.551s
+== s_server: the names it read, and the certificate it sent
+Hostname in TLS extension: "pub.example"
+Hostname in TLS extension: "evil.example"
+Switching server context.
+        Subject: CN = evil.example
+
+# bash results/egress/sni/hrr-openssl.sh . 51387
+# OpenSSL 3.6.4 25 Aug 2026 (Library: OpenSSL 3.6.4 25 Aug 2026); go version go1.26.11 darwin/arm64; proxy.go sha256 1350aece037e1cc6
+=== RUN   TestOpenSSLHelloRetry
+    hrr_openssl_test.go:22: CONNECT pub.example:443: 200 Connection established
+    hrr_openssl_test.go:31: after a ClientHello for pub.example: a record of type 22, 56 bytes; a HelloRetryRequest: true
+    hrr_openssl_test.go:35: after a second ClientHello for evil.example: 258 bytes, then <nil>: "HTTP/1.1 403 Forbidden\r\nAgent-Gateway-Denial: co"
+    hrr_openssl_test.go:38: audit log:
+        {"addr":"127.0.0.1:51387","decision":"allow","entry":"pub.example:443","session":"s1","ts":"2026-11-30T16:36:19.804Z","type":"connect"}
+        {"code":"sni_mismatch","decision":"deny","entry":"pub.example:443","session":"s1","ts":"2026-11-30T16:36:19.808Z","type":"connect"}
+--- PASS: TestOpenSSLHelloRetry (0.11s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/egress	0.877s
+== s_server: the names it read, and the certificate it sent
+Hostname in TLS extension: "pub.example"

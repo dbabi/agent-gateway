@@ -424,7 +424,8 @@ At each CONNECT:
 
 - The proxy resolves the name itself. If any answer is not a public address, it refuses the whole name.
 - It connects only to the addresses it checked. A name that changes its answer after the check is never reached at the new address.
-- It relays the tunnel's bytes as they are. It never terminates TLS.
+- After the 200, the tunnel's first record must be a TLS ClientHello whose server name (SNI) is the CONNECT host, within 10 s, or `caps.proxy_idle_s` if that is shorter. Case does not matter. If the server answers with a HelloRetryRequest, the second ClientHello is checked the same way. So every entry must be a TLS port: plain HTTP or SSH inside a tunnel is refused.
+- It relays the tunnel's bytes as they are, that ClientHello first. It never terminates TLS.
 - It takes only CONNECT. A plain HTTP proxy request is refused with 405 `plain_http`, so point tools at it with `HTTPS_PROXY`.
 
 Each refusal carries an `Agent-Gateway-Denial: code=<code>` header:
@@ -435,11 +436,13 @@ Each refusal carries an `Agent-Gateway-Denial: code=<code>` header:
 | 403 `not_allowlisted` | The target is not in `allow` |
 | 403 `llm_vendor` | The target is a vendor API host |
 | 403 `non_public` | An answer for the name is not a public address |
+| 403 `sni_mismatch` | The tunnel's first record is not a TLS ClientHello for the host. This one comes inside the tunnel, after the 200, so a TLS client sees only a failed handshake. [How It Works](How-It-Works.md#first-record-the-tls-server-name) lists its `what` values. |
 | 429 `session_conns`, 503 `too_many_conns` | A cap. See [caps](#caps). |
+
+The proxy cannot see the HTTP `Host` header inside the TLS session. A CDN that routes by that header (domain fronting) can still serve another site through a tunnel. The npm and PyPI hosts in the examples are on shared CDNs.
 
 Open bugs:
 
-- The proxy does not check the TLS server name (SNI) inside the tunnel. So a tunnel to a host on a shared CDN can carry TLS to another name on that CDN. The npm and PyPI hosts in the examples are on shared CDNs. Fix planned: [#36](https://github.com/dbabi/agent-gateway/issues/36).
 - The proxy looks up the name as written, so the system's DNS search domains can answer for it. Fix planned: [#64](https://github.com/dbabi/agent-gateway/issues/64).
 
 ### `require_session`

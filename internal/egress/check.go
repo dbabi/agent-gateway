@@ -1,5 +1,6 @@
 // Package egress is the gateway's outbound path: name checks, in-process DNS resolution whose every answer must be a
-// public address, pinned dialing to exactly those answers, and the CONNECT proxy for package registries.
+// public address, pinned dialing to exactly those answers, and the CONNECT proxy for package registries, which reads a
+// tunnel's TLS ClientHello (hello.go, not from agentbox) and refuses one whose SNI is not the CONNECT host.
 //
 // Adapted from agentbox (github.com/dbabi/agentbox, Apache-2.0, same owner): the address checks and host grammar from
 // internal/rootd/resolve/check.go and internal/fw, pinned dialing from internal/dial, the proxy from internal/proxy.
