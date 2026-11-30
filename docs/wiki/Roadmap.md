@@ -93,7 +93,7 @@ The first code audit found 44 problems in v0: 12 high priority, 18 medium and 14
 | [#49](https://github.com/dbabi/agent-gateway/issues/49) | Proxy | Connections that never send a session key can fill the proxy's connection cap for 30 s at a time and starve every session. |
 | [#50](https://github.com/dbabi/agent-gateway/issues/50) | Proxy | The address check passes some IPv6 forms of private IPv4 addresses: `::/96`, `::ffff:0:0:0/96`, and NAT64 prefixes other than `64:ff9b::/96`. |
 | [#51](https://github.com/dbabi/agent-gateway/issues/51) | Config | **Fixed.** A very large cap value overflowed and turned off the reply cap and the body timeout, and `check` still said the config was ok. Now each cap has a most (1 GiB for bytes, a day for seconds), and `check` refuses a value past it. |
-| [#52](https://github.com/dbabi/agent-gateway/issues/52) | Binary | A second `serve` with the same config, or a failed bind, removes the running instance's Unix socket. |
+| [#52](https://github.com/dbabi/agent-gateway/issues/52) | Binary | **Fixed.** A second `serve` with the same config, or a failed bind, removed the running instance's Unix socket. Now `bind` dials a socket file first and replaces it only if the dial is refused, and `serve` binds every listener before it serves any. |
 | [#53](https://github.com/dbabi/agent-gateway/issues/53) | Binary | Shutdown takes longer than its 10 s budget when the connection cap is full. |
 | [#54](https://github.com/dbabi/agent-gateway/issues/54) | Tests | `TestSessionRequests` races and fails at random (429 instead of 200), most often on one CPU. |
 | [#55](https://github.com/dbabi/agent-gateway/issues/55) | Gateway | The real-key check on replies has no hex view, so a hex-encoded real key in a reply body is not caught. |
@@ -111,7 +111,7 @@ The first code audit found 44 problems in v0: 12 high priority, 18 medium and 14
 | [#62](https://github.com/dbabi/agent-gateway/issues/62) | Tests | `FuzzValidate` checks a rule that its own policy breaks, and it never fuzzes the default policy. |
 | [#63](https://github.com/dbabi/agent-gateway/issues/63) | Schemas | `tool_search_call` and `tool_search_output` items pass without `execution`. No recorded Codex search turn pins their shape. |
 | [#64](https://github.com/dbabi/agent-gateway/issues/64) | Proxy | DNS lookups use the unrooted name, so a search domain from `resolv.conf` can answer for an allowlisted host. |
-| [#65](https://github.com/dbabi/agent-gateway/issues/65) | Config | The same listener path or address can appear twice. One listener then hides the other, or `serve` fails. |
+| [#65](https://github.com/dbabi/agent-gateway/issues/65) | Config | The same listener path or address can appear twice. `check` passes it, and `serve` then fails. |
 | [#66](https://github.com/dbabi/agent-gateway/issues/66) | Config | `check` accepts configs that cannot serve: a socket mode with no owner write, an IP literal in `base_url`, a socket path that is too long, or an empty model list. |
 | [#67](https://github.com/dbabi/agent-gateway/issues/67) | Tests | `TestCaps` skips its read-timeout check whenever the client gets a transport error. |
 | [#68](https://github.com/dbabi/agent-gateway/issues/68) | Docs | STATUS.md says every cap is tested. No test runs the value-count cap, fills the body slots, or runs the proxy's refusal when the audit log is down. |

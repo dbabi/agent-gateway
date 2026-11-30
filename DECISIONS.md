@@ -122,3 +122,11 @@ Each decision, and why. Newest last.
     cut. `body_timeout_s` 9300000000 overflowed `time.Duration` to a negative timeout, which is none. Now a cap below 0
     or past its most is refused before it is converted: 1 GiB for the byte caps, a day for the seconds, and 1<<20 for
     the counts, more files than Linux lets a process hold open by default. 0 still takes the default.
+27. **A socket file is replaced only if a dial to it is refused** (#52). `bind` removed any socket at its path, so a
+    second `serve` with the same config took the running gateway's path, and when its TCP port was taken, its close
+    unlinked the path: the first gateway ran on with no way in and no error. Now `bind` dials the file first. A
+    listener that answers is `is in use`, and so is a repeated path in one config (#65). Only a refused dial, or a file
+    gone meanwhile, lets it replace the file; any other dial error, such as `EACCES`, stops `serve`, since it can't
+    tell. `serve` binds every listener before it serves any. A lock file would also stop two `serve`s started at once
+    on one stale socket from both replacing it, and see through macOS refusing a dial when a live socket's backlog is
+    full, but a dial covers the second `serve` this was about.

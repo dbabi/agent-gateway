@@ -118,14 +118,15 @@ At `serve`:
 
 - `serve` checks each TCP listener again as it binds it, and binds only a loopback address.
 - A Unix socket's directory must exist. If it does not, `serve` stops with `bind: no such file or directory`.
-- If a socket file is already at the path, `serve` removes it and makes a new socket.
+- If a socket file is already at the path, `serve` dials it first. If a listener answers, such as a gateway that is still running, `serve` stops and leaves it alone: `agent-gateway: /run/agent-gateway/gw.sock is in use: another listener serves it`. If the dial is refused, the socket is stale, left by a gateway that stopped without removing it, and `serve` replaces it. Any other dial error also stops `serve`.
 - If any other kind of file is at the path, `serve` stops: `agent-gateway: /run/agent-gateway/gw.sock exists and is not a socket`.
+- `serve` binds every listener before it serves any. If one fails to bind, `serve` stops, and it removes only the sockets it made.
 
 Open bugs:
 
-- `check` accepts an entry used twice, in one list or across both. At `serve`, the later Unix listener takes the path from the earlier one, and a repeated TCP address stops `serve`. Fix planned: [#65](https://github.com/dbabi/agent-gateway/issues/65).
+- `check` accepts an entry used twice, in one list or across both. At `serve`, a repeated Unix path stops `serve` with `is in use`, and so does a repeated TCP address. Fix planned: [#65](https://github.com/dbabi/agent-gateway/issues/65).
 - `check` accepts a socket path too long to bind: more than 103 bytes on macOS, or more than 107 on Linux. `serve` then stops with `bind: invalid argument`. Fix planned: [#66](https://github.com/dbabi/agent-gateway/issues/66).
-- A second `serve` with the same config removes the running gateway's socket files. Agents can then no longer reach the running gateway through them. Fix planned: [#52](https://github.com/dbabi/agent-gateway/issues/52).
+- Two `serve`s started at the same moment on one stale socket can both find it stale. The second then replaces the first one's new socket. On macOS, a running gateway whose connection backlog is full refuses the dial, so its socket looks stale.
 
 ## `socket_mode`
 

@@ -276,6 +276,65 @@ func TestBind(t *testing.T) {
 	}
 }
 
+// A path whose socket a listener still serves is never taken over (#52). bind removed any socket file at its path, so
+// a second bind of it took the running listener's path, and a second serve with the same config, whose later listener
+// failed, then unlinked it outright: the first gateway ran on, cut off from its agents, with no error of its own.
+func TestBindLiveSocket(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "agent-gateway-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	taken, err := listenLoopback("127.0.0.1:0") // a TCP port another listener holds
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	for _, tc := range []struct {
+		name   string
+		second func(path string) error
+	}{
+		{"bind", func(path string) error {
+			ln, err := bind(config.Listener{Network: "unix", Addr: path}, 0o600)
+			if err == nil {
+				ln.Close()
+			}
+			return err
+		}},
+		{"serve", func(path string) error { // the same socket, then the taken port
+			c, err := config.Parse([]byte(fmt.Sprintf(`{"listen":["unix:%s","%s"],"audit_log":"%s/audit.jsonl",
+				"upstreams":{"anthropic":{"key_env":"AGW_TEST_KEY"}},"sessions":[{"name":"s1","key":"%s"}]}`,
+				path, taken.Addr(), dir, canary.Mint())), func(string) string { return realKey })
+			if err != nil {
+				t.Fatal(err)
+			}
+			return serve(context.Background(), c, nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(dir, tc.name+".sock")
+			first, err := bind(config.Listener{Network: "unix", Addr: path}, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer first.Close()
+			if err := tc.second(path); err == nil || !strings.Contains(err.Error(), path+" is in use") {
+				t.Errorf("a second %s on a live socket's path: %v, want an in-use error", tc.name, err)
+			}
+			c, err := net.Dial("unix", path)
+			if err != nil {
+				t.Fatalf("after a second %s, the first listener's socket: %v", tc.name, err)
+			}
+			c.Close()
+			first.(*net.UnixListener).SetDeadline(time.Now().Add(5 * time.Second))
+			if c, err = first.Accept(); err != nil { // the dial reached the first listener, not a new one at its path
+				t.Fatalf("after a second %s, the first listener: %v", tc.name, err)
+			}
+			c.Close()
+		})
+	}
+}
+
 // limit holds the n+1th connection until one closes.
 func TestLimit(t *testing.T) {
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
