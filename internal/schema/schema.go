@@ -354,28 +354,34 @@ func cites(in map[string]replay, allowed func(string) bool) spec {
 	})
 }
 
-// The server tools' own output, as a later turn sends it back (#44): from the vendors' references, and the block and
-// item types Claude Code 2.1.332 and Codex 0.172.0 read. Each is closed, and nothing in it is open but a tool call's
-// input: the URL scan skips them where the schemas route them (replayAt), since their URLs and file ids are the
-// vendor's own. opt marks a field the vendor may send as null.
+// The server tools' own output, as a later turn sends it back (#44): the shapes of the SDKs generated from the
+// vendors' OpenAPI specs (anthropic-sdk-typescript BetaContentBlockParam, openai-python ResponseInputItemParam, both
+// read on github.com on 2026-11-30), and the block and item types Claude Code 2.1.332 and Codex 0.172.0 read. Each is
+// closed, and nothing in it is open but a tool call's input: the URL scan skips them where the schemas route them
+// (replayAt), since their URLs and file ids are the vendor's own. opt marks a field the vendor may send as null.
 var (
 	inlineSource = tagged("source_type", map[string]obj{"base64": {"type": nil, "media_type": str, "data": str},
 		"text": {"type": nil, "media_type": str, "data": str}})
 	errorCode = obj{"type": nil, "error_code": str}
+	errorText = obj{"type": nil, "error_code": str, "error_message": opt(str)}
 	result    = func(content map[string]obj) obj { // a server tool's result block, with its tool's own content
 		return obj{"type": nil, "tool_use_id": str, "content": tagged("block_type", content), "cache_control": cacheControl}
 	}
 	outFiles = func(t string) spec { return list(obj{"type": oneOf(t), "file_id": str}.spec()) }
+	// who called a server tool: the model, or the code that code execution ran (programmatic tool calling)
+	caller = tagged("block_type", map[string]obj{"direct": {"type": nil}, "code_execution_20250825": {"type": nil, "tool_id": str},
+		"code_execution_20260120": {"type": nil, "tool_id": str}})
 	// Anthropic's message content
 	anthropicReplays = map[string]replay{
-		"server_tool_use": {"", obj{"type": nil, "id": str, "name": str, "input": nil, "cache_control": cacheControl}},
-		"web_search_tool_result": {"web_search", obj{"type": nil, "tool_use_id": str, "cache_control": cacheControl, "content": listOr(
+		"server_tool_use": {"", obj{"type": nil, "id": str, "name": str, "input": nil, "cache_control": cacheControl, "caller": caller}},
+		"web_search_tool_result": {"web_search", obj{"type": nil, "tool_use_id": str, "cache_control": cacheControl, "caller": caller, "content": listOr(
 			obj{"type": oneOf("web_search_result"), "url": str, "title": str, "encrypted_content": str, "page_age": opt(str)}.spec(),
 			tagged("block_type", map[string]obj{"web_search_tool_result_error": errorCode}))}},
-		"web_fetch_tool_result": {"web_fetch", result(map[string]obj{
-			"web_fetch_result": {"type": nil, "url": str, "retrieved_at": opt(str), "content": obj{"type": oneOf("document"),
-				"source": inlineSource, "title": opt(str), "context": opt(str), "citations": opt(obj{"enabled": boolean}.spec())}.spec()},
-			"web_fetch_tool_result_error": errorCode})},
+		"web_fetch_tool_result": {"web_fetch", obj{"type": nil, "tool_use_id": str, "cache_control": cacheControl, "caller": caller,
+			"content": tagged("block_type", map[string]obj{
+				"web_fetch_result": {"type": nil, "url": str, "retrieved_at": opt(str), "content": obj{"type": oneOf("document"),
+					"source": inlineSource, "title": opt(str), "context": opt(str), "citations": opt(obj{"enabled": boolean}.spec())}.spec()},
+				"web_fetch_tool_result_error": errorCode})}},
 		"code_execution_tool_result": {"code_execution", result(map[string]obj{
 			"code_execution_result": {"type": nil, "stdout": str, "stderr": str, "return_code": num, "content": outFiles("code_execution_output")},
 			"encrypted_code_execution_result": {"type": nil, "encrypted_stdout": str, "stderr": str, "return_code": num,
@@ -391,38 +397,46 @@ var (
 			"text_editor_code_execution_create_result": {"type": nil, "is_file_update": boolean},
 			"text_editor_code_execution_str_replace_result": {"type": nil, "lines": opt(list(str)), "new_lines": opt(num), "new_start": opt(num),
 				"old_lines": opt(num), "old_start": opt(num)},
-			"text_editor_code_execution_tool_result_error": {"type": nil, "error_code": str, "error_message": opt(str)}})},
+			"text_editor_code_execution_tool_result_error": errorText})},
 		"tool_search_tool_result": {"tool_search", result(map[string]obj{
 			"tool_search_tool_search_result": {"type": nil, "tool_references": list(obj{"type": oneOf("tool_reference"), "tool_name": str}.spec())},
-			"tool_search_tool_result_error":  errorCode})},
+			"tool_search_tool_result_error":  errorText})},
 		"advisor_tool_result": {"advisor", result(map[string]obj{
 			"advisor_result":            {"type": nil, "text": str, "stop_reason": opt(str)},
 			"advisor_redacted_result":   {"type": nil, "encrypted_content": str, "stop_reason": opt(str)},
 			"advisor_tool_result_error": errorCode})},
 		"mcp_tool_use": {"mcp", obj{"type": nil, "id": str, "name": str, "server_name": str, "input": nil, "cache_control": cacheControl}},
+		// an MCP result's text may come back with citations null, as the vendor sent it; the URL scan skips a replay, so a
+		// citation in it is refused
 		"mcp_tool_result": {"mcp", obj{"type": nil, "tool_use_id": str, "is_error": boolean, "cache_control": cacheControl,
-			"content": strOr(list(tagged("block_type", map[string]obj{"text": {"type": nil, "text": str}})))}},
+			"content": strOr(list(tagged("block_type", map[string]obj{"text": {"type": nil, "text": str, "citations": opt(list(refused))}})))}},
 	}
 	// the citations of an Anthropic message's text block
 	anthropicCites = map[string]replay{"web_search_result_location": {"web_search", obj{"type": nil, "url": str, "title": opt(str),
 		"encrypted_index": str, "cited_text": str}}}
 	// OpenAI's input items, as the vendor sent them in turn 1's output
-	safetyChecks     = list(obj{"id": str, "code": opt(str), "message": opt(str)}.spec())
+	safetyChecks = list(obj{"id": str, "code": opt(str), "message": opt(str)}.spec())
+	// one computer action, with every action type's fields: click, double_click, drag, keypress, move, screenshot, scroll, type, wait
+	computerAction = obj{"type": oneOf("click", "double_click", "drag", "keypress", "move", "screenshot", "scroll", "type", "wait"),
+		"button": str, "x": num, "y": num, "path": list(obj{"x": num, "y": num}.spec()), "keys": opt(list(str)), "scroll_x": num,
+		"scroll_y": num, "text": str}.spec()
 	responsesReplays = map[string]replay{
 		"web_search_call": {"web_search", obj{"type": nil, "id": str, "status": str, "action": tagged("block_type", map[string]obj{
 			"search":    {"type": nil, "query": str, "queries": list(str), "sources": list(obj{"type": oneOf("url"), "url": str}.spec())},
-			"open_page": {"type": nil, "url": str}, "find": {"type": nil, "url": str, "pattern": str},
+			"open_page": {"type": nil, "url": opt(str)}, "find": {"type": nil, "url": str, "pattern": str},
 			"find_in_page": {"type": nil, "url": str, "pattern": str}})}},
 		"file_search_call": {"file_search", obj{"type": nil, "id": str, "status": str, "queries": list(str), "results": opt(list(obj{
 			"file_id": opt(str), "filename": opt(str), "score": opt(num), "text": opt(str), "attributes": opt(mapOf(scalar))}.spec()))}},
 		"code_interpreter_call": {"code_interpreter", obj{"type": nil, "id": str, "status": str, "code": opt(str), "container_id": str,
 			"outputs": opt(list(tagged("block_type", map[string]obj{"logs": {"type": nil, "logs": str}, "image": {"type": nil, "url": str}})))}},
-		"image_generation_call": {"image_generation", obj{"type": nil, "id": str, "status": str, "result": opt(str), "revised_prompt": opt(str)}},
-		// one action, with every action type's fields: click, double_click, drag, keypress, move, screenshot, scroll, type, wait
+		"image_generation_call": {"image_generation", obj{"type": nil, "id": str, "status": str, "result": opt(str), "revised_prompt": opt(str),
+			"action": opt(str), "background": opt(str), "output_format": opt(str), "quality": opt(str), "size": opt(str),
+			"error": opt(obj{"code": opt(str), "message": str, "param": opt(str), "type": str,
+				"moderation_details": opt(obj{"categories": list(str), "moderation_stage": str}.spec())}.spec()),
+			"svg_usage": opt(obj{"input_tokens": num, "model": str, "output_tokens": num, "reasoning_tokens": num, "total_tokens": num}.spec())}},
+		// one action, or a batch of them
 		"computer_call": {"computer_use", obj{"type": nil, "id": str, "call_id": str, "status": str, "pending_safety_checks": safetyChecks,
-			"action": obj{"type": oneOf("click", "double_click", "drag", "keypress", "move", "screenshot", "scroll", "type", "wait"),
-				"button": str, "x": num, "y": num, "path": list(obj{"x": num, "y": num}.spec()), "keys": list(str), "scroll_x": num,
-				"scroll_y": num, "text": str}.spec()}},
+			"action": opt(computerAction), "actions": opt(list(computerAction))}},
 	}
 	// the annotations of an output_text part in a Responses message item
 	responsesAnnotations = map[string]replay{
@@ -724,6 +738,12 @@ func responsesBody(allowed func(string) bool, used *[]string) obj {
 	items["message"]["content"] = strOr(list(tagged("block_type", ps)))
 	if allowed("computer_use") {
 		items["computer_call_output"] = computerCallOutput
+	}
+	if allowed("tool_search") { // OpenAI's own search, replayed: execution "server", and a call_id that may be null
+		for _, t := range []string{"tool_search_call", "tool_search_output"} {
+			items[t] = maps.Clone(items[t])
+			items[t]["execution"], items[t]["call_id"] = oneOf("client", "server"), opt(str)
+		}
 	}
 	inputItem := func(v any, p path) *Rejection {
 		m, ok := v.(map[string]any)

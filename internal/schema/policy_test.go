@@ -134,7 +134,10 @@ func TestPolicyBetas(t *testing.T) {
 
 // #44: each opening works past its first turn. A later turn sends back the server tool's own blocks and items as the
 // vendor sent them, sub-tools and nulls included: they pass when the policy names their family, and only then. Codex's
-// client search passes whatever the policy. A replay is closed: a key the vendor never sends in one is refused.
+// client search passes whatever the policy. A replay is closed: a key the vendor never sends in one is refused. The
+// shapes are the vendors' own, as the SDKs generated from their OpenAPI specs define them (openai-python
+// ResponseInputItemParam, anthropic-sdk-typescript BetaContentBlockParam): optional and null fields, a programmatic
+// caller, a batch of computer actions, and OpenAI's server-run tool_search.
 func TestReplayTurn2(t *testing.T) {
 	msgs := Endpoints["/anthropic/v1/messages"]
 	resp := Endpoints["/openai/v1/responses"]
@@ -151,19 +154,23 @@ func TestReplayTurn2(t *testing.T) {
 		body   string
 		client bool // the client's own turn: it passes whatever the policy
 	}{
-		{"web_search", msgs, a(`{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"q"}},
-			{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result","url":"https://example.com/a","title":"A",
+		{"web_search", msgs, a(`{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"q"},"caller":{"type":"direct"}},
+			{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","caller":{"type":"direct"},"content":[{"type":"web_search_result","url":"https://example.com/a","title":"A",
 				"encrypted_content":"e","page_age":null}]},
-			{"type":"server_tool_use","id":"srvtoolu_2","name":"web_search","input":{"query":"r"}},
-			{"type":"web_search_tool_result","tool_use_id":"srvtoolu_2","content":{"type":"web_search_tool_result_error","error_code":"max_uses_exceeded"}},
+			{"type":"server_tool_use","id":"srvtoolu_2","name":"web_search","input":{"query":"r"},"caller":{"type":"code_execution_20250825","tool_id":"srvtoolu_0"}},
+			{"type":"web_search_tool_result","tool_use_id":"srvtoolu_2","caller":{"type":"code_execution_20250825","tool_id":"srvtoolu_0"},
+				"content":{"type":"web_search_tool_result_error","error_code":"max_uses_exceeded"}},
 			{"type":"text","text":"A.","citations":[{"type":"web_search_result_location","url":"https://example.com/a","title":"A","encrypted_index":"i","cited_text":"A"}]}`), false},
 		{"web_search", resp, o(`{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"q","sources":[{"type":"url","url":"https://example.com/a"}]}},
 			{"type":"web_search_call","id":"ws_2","status":"completed","action":{"type":"open_page","url":"https://example.com/a"}},
 			{"type":"web_search_call","id":"ws_3","status":"completed","action":{"type":"find_in_page","url":"https://example.com/a","pattern":"A"}},
+			{"type":"web_search_call","id":"ws_4","status":"completed","action":{"type":"open_page","url":null}},
 			{"type":"message","role":"assistant","content":[{"type":"output_text","text":"A.","annotations":[{"type":"url_citation","url":"https://example.com/a",
 				"title":"A","start_index":0,"end_index":2}]}]}`), false},
-		{"web_fetch", msgs, a(`{"type":"server_tool_use","id":"srvtoolu_1","name":"web_fetch","input":{"url":"https://example.com/a"}},
-			{"type":"web_fetch_tool_result","tool_use_id":"srvtoolu_1","content":{"type":"web_fetch_result","url":"https://example.com/a","retrieved_at":"2026-11-30T00:00:00Z",
+		{"web_fetch", msgs, a(`{"type":"server_tool_use","id":"srvtoolu_1","name":"web_fetch","input":{"url":"https://example.com/a"},
+				"caller":{"type":"code_execution_20260120","tool_id":"srvtoolu_0"}},
+			{"type":"web_fetch_tool_result","tool_use_id":"srvtoolu_1","caller":{"type":"code_execution_20260120","tool_id":"srvtoolu_0"},
+				"content":{"type":"web_fetch_result","url":"https://example.com/a","retrieved_at":"2026-11-30T00:00:00Z",
 				"content":{"type":"document","source":{"type":"text","media_type":"text/plain","data":"A"},"title":"A","citations":{"enabled":true}}}},
 			{"type":"text","text":"A.","citations":[{"type":"char_location","cited_text":"A","document_index":0,"document_title":"A","start_char_index":0,"end_char_index":1}]}`), false},
 		{"code_execution", msgs, a(`{"type":"server_tool_use","id":"srvtoolu_1","name":"bash_code_execution","input":{"command":"ls"}},
@@ -178,9 +185,13 @@ func TestReplayTurn2(t *testing.T) {
 			{"type":"server_tool_use","id":"srvtoolu_4","name":"code_execution","input":{"code":"print(1)"}},
 			{"type":"code_execution_tool_result","tool_use_id":"srvtoolu_4","content":{"type":"code_execution_result","stdout":"1","stderr":"","return_code":0,"content":[]}}`), false},
 		{"tool_search", msgs, a(`{"type":"server_tool_use","id":"srvtoolu_1","name":"tool_search_tool_regex","input":{"query":"weather"}},
-			{"type":"tool_search_tool_result","tool_use_id":"srvtoolu_1","content":{"type":"tool_search_tool_search_result","tool_references":[{"type":"tool_reference","tool_name":"get_weather"}]}}`), false},
+			{"type":"tool_search_tool_result","tool_use_id":"srvtoolu_1","content":{"type":"tool_search_tool_search_result","tool_references":[{"type":"tool_reference","tool_name":"get_weather"}]}},
+			{"type":"server_tool_use","id":"srvtoolu_2","name":"tool_search_tool_bm25","input":{"query":"rain"}},
+			{"type":"tool_search_tool_result","tool_use_id":"srvtoolu_2","content":{"type":"tool_search_tool_result_error","error_code":"unavailable","error_message":null}}`), false},
 		{"tool_search", resp, o(`{"type":"tool_search_call","call_id":"c1","execution":"client","arguments":{"query":"q"},"status":"completed"},
 			{"type":"tool_search_output","call_id":"c1","execution":"client","status":"completed","tools":[{"type":"function","name":"f","parameters":{"type":"object"}}]}`), true},
+		{"tool_search", resp, o(`{"type":"tool_search_call","id":"tsc_1","call_id":null,"execution":"server","arguments":{"query":"q"},"status":"completed"},
+			{"type":"tool_search_output","id":"tso_1","call_id":null,"execution":"server","status":"completed","tools":[{"type":"function","name":"f","parameters":{"type":"object"}}]}`), false},
 		{"advisor", msgs, a(`{"type":"server_tool_use","id":"srvtoolu_1","name":"advisor","input":{}},
 			{"type":"advisor_tool_result","tool_use_id":"srvtoolu_1","content":{"type":"advisor_result","text":"try x"}}`), false},
 		{"file_search", resp, o(`{"type":"file_search_call","id":"fs_1","status":"completed","queries":["q"],"results":[{"file_id":"file_1","filename":"a.pdf","score":0.9,"text":"A",
@@ -191,11 +202,21 @@ func TestReplayTurn2(t *testing.T) {
 				"outputs":[{"type":"logs","logs":"1"},{"type":"image","url":"https://example.com/a.png"}]},
 			{"type":"message","role":"assistant","content":[{"type":"output_text","text":"A.","annotations":[{"type":"container_file_citation","container_id":"cntr_1",
 				"file_id":"cfile_1","filename":"a.png","start_index":0,"end_index":2}]}]}`), false},
-		{"image_generation", resp, o(`{"type":"image_generation_call","id":"ig_1","status":"completed","revised_prompt":"a cat","result":"iVBO"}`), false},
+		{"image_generation", resp, o(`{"type":"image_generation_call","id":"ig_1","status":"completed","action":"generate","background":"opaque","output_format":"png",
+				"quality":"high","size":"1024x1024","revised_prompt":"a cat","result":"iVBO","error":null,"svg_usage":null},
+			{"type":"image_generation_call","id":"ig_2","status":"completed","action":"auto","output_format":"svg","size":null,"result":"PHN2",
+				"svg_usage":{"input_tokens":1,"model":"gpt-5.5","output_tokens":2,"reasoning_tokens":0,"total_tokens":3}},
+			{"type":"image_generation_call","id":"ig_3","status":"failed","result":null,"error":{"code":"moderation_blocked","message":"m","param":null,
+				"type":"image_generation_user_error","moderation_details":{"categories":["c"],"moderation_stage":"input"}}},
+			{"type":"image_generation_call","id":"ig_4","status":"failed","result":null,"error":{"code":null,"message":"m","param":null,"type":"server_error",
+				"moderation_details":null}}`), false},
 		{"computer_use", resp, o(`{"type":"computer_call","id":"cu_1","call_id":"c1","status":"completed","action":{"type":"click","button":"left","x":1,"y":2},"pending_safety_checks":[]},
-			{"type":"computer_call_output","call_id":"c1","output":{"type":"computer_screenshot","image_url":"data:image/png;base64,iVBO"}}`), false},
+			{"type":"computer_call_output","call_id":"c1","output":{"type":"computer_screenshot","image_url":"data:image/png;base64,iVBO"}},
+			{"type":"computer_call","id":"cu_2","call_id":"c2","status":"completed","pending_safety_checks":[],"action":null,"actions":[
+				{"type":"double_click","x":1,"y":2,"keys":null},{"type":"type","text":"hi"},{"type":"keypress","keys":["ENTER"]}]},
+			{"type":"computer_call_output","call_id":"c2","output":{"type":"computer_screenshot","image_url":"data:image/png;base64,iVBO"}}`), false},
 		{"mcp", msgs, a(`{"type":"mcp_tool_use","id":"mcptoolu_1","name":"f","server_name":"m","input":{}},
-			{"type":"mcp_tool_result","tool_use_id":"mcptoolu_1","is_error":true,"content":[{"type":"text","text":"r"}]}`), false},
+			{"type":"mcp_tool_result","tool_use_id":"mcptoolu_1","is_error":true,"content":[{"type":"text","text":"r","citations":null}]}`), false},
 	}
 	covered := map[string]bool{}
 	for _, c := range cases {
@@ -236,6 +257,14 @@ func TestReplayTurn2(t *testing.T) {
 		"a container in an item":                      o(`{"type":"image_generation_call","id":"ig_1","status":"completed","result":"iVBO","container":"cntr_1"}`),
 		"a citation of a family's own with a file_id": a(`{"type":"text","text":"A.","citations":[{"type":"web_search_result_location","url":"https://example.com/a","encrypted_index":"i","cited_text":"A","file_id":"file_1"}]}`),
 		"a computer screenshot by url":                o(`{"type":"computer_call_output","call_id":"c1","output":{"type":"computer_screenshot","image_url":"https://x.example/a.png"}}`),
+		"a url in a caller":                           a(`{"type":"server_tool_use","id":"s","name":"web_search","input":{},"caller":{"type":"direct","url":"https://x.example"}}`),
+		"a file_id in an image generation error":      o(`{"type":"image_generation_call","id":"ig_1","status":"failed","result":null,"error":{"message":"m","type":"t","file_id":"file_1"}}`),
+		"a url in a batch of computer actions": o(`{"type":"computer_call","id":"cu_1","call_id":"c1","status":"completed","pending_safety_checks":[],
+			"actions":[{"type":"click","button":"left","x":1,"y":2,"url":"https://x.example"}]}`),
+		"a container id in a server search's tools": o(`{"type":"tool_search_output","call_id":null,"execution":"server","status":"completed",
+			"tools":[{"type":"code_interpreter","container":"cntr_1"}]}`),
+		"a url in a server search's tools": o(`{"type":"tool_search_output","call_id":null,"execution":"server","status":"completed",
+			"tools":[{"type":"web_search","user_location":{"url":"https://x.example"}}]}`),
 	} {
 		ep := msgs
 		if strings.HasPrefix(b, `{"model":"gpt`) {
@@ -244,6 +273,14 @@ func TestReplayTurn2(t *testing.T) {
 		if _, r := Validate(ep, []byte(b), all); r == nil {
 			t.Errorf("%s: passed", name)
 		}
+	}
+	// the client's own screenshot after a computer_call is an input item only when computer_use is allowed
+	shot := o(`{"type":"computer_call_output","call_id":"c1","output":{"type":"computer_screenshot","image_url":"data:image/png;base64,iVBO"}}`)
+	if _, r := Validate(resp, []byte(shot), &Policy{ServerTools: []string{"computer_use"}}); r != nil {
+		t.Errorf("a screenshot, computer_use allowed: %+v", *r)
+	}
+	if _, r := Validate(resp, []byte(shot), &Policy{}); r == nil || r.What != "block_type" || r.Ptr != "/input/1/type" {
+		t.Errorf("a screenshot, default policy: refusal %+v, want block_type at /input/1/type", r)
 	}
 }
 

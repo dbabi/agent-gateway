@@ -239,6 +239,7 @@ Only a `tool_search` entry with `"execution":"client"` passes as a client tool. 
 A later turn sends back the blocks and items that an allowed server tool made, as the vendor sent them: search results, code output, citations.
 Each has a closed schema of its own, by family: `anthropicReplays`, `anthropicCites`, `responsesReplays` and `responsesAnnotations` in [internal/schema/schema.go](../../internal/schema/schema.go).
 A type the client itself sends, such as Codex's `tool_search_call`, is checked as the client's first.
+OpenAI's server-run search shares those types: with `tool_search` allowed, a `tool_search_call` or `tool_search_output` may say `"execution":"server"` and have no `call_id`.
 A block or item of a family that the policy does not allow is refused like any unknown type.
 
 One policy applies to every session. A policy per session is planned ([#16](https://github.com/dbabi/agent-gateway/issues/16)).

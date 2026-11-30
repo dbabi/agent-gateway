@@ -124,12 +124,18 @@ Each decision, and why. Newest last.
     sub-tools, MCP's `mcp_tool_use` and OpenAI's `computer_call` matched no family, and fields the vendors send
     (`is_error`, `revised_prompt`) were refused while the rest stayed open. Now a client type is checked as the
     client's first. Each family's blocks, citations and items are listed by type, with the family that made them (a
-    `server_tool_use` by its name, sub-tools included), and each is closed: from the vendors' references, and the
-    types Claude Code 2.1.332 and Codex 0.172.0 read. A field the vendor may send as null may come back null. A
-    fetched document must be inline, never a `url` source. `computer_call_output`, the client's screenshot, passes
-    only with `computer_use` allowed. Limit: the vendors' live references could not be opened from this machine, so a
-    field a vendor sends that is not listed gets a 400 on the next turn. The least sure are the advisor's redacted
-    result and the encrypted code execution result.
+    `server_tool_use` by its name, sub-tools included), and each is closed: in the shapes of the SDKs generated from
+    the vendors' OpenAPI specs (openai-python `ResponseInputItemParam` at d46cf5b and anthropic-sdk-typescript
+    `BetaContentBlockParam` at 3ece9e3, read on github.com), and the types Claude Code 2.1.332 and Codex 0.172.0 read.
+    That includes a server tool's `caller` (programmatic tool calling), image generation's settings, a batch of
+    computer `actions`, and OpenAI's server-run `tool_search_call` and `tool_search_output`: with `tool_search`
+    allowed they may say `"execution":"server"` with a null `call_id`, and are checked as the client's are, so the URL
+    scan reads them and the output's tools are a tools list. A field the vendor may send as null may come back null.
+    A fetched document must be inline, never a `url` source. An MCP result's text may come back with `citations:
+    null`, and a citation in it is refused. `computer_call_output`, the client's screenshot, passes only with
+    `computer_use` allowed. Limit: a field a vendor adds later gets a 400 on the next turn. Not listed: MCP tool-list
+    pinning (an `mcp_tool_listing` block, which the SDK added with the `mcp-client-2026-09-15` beta, one the gateway
+    does not forward), and OpenAI's `file_path` annotation, whose tool the SDK does not name.
 27. **`tool_choice.tools` is a tools list, and the URL scan skips by position** (#45). OpenAI's `allowed_tools`
     listed any value, so a server tool or an MCP server (`server_url`) passed there under the default policy, and
     no audit record named it. Its entries now get the same check as the body's own tools list, so a server tool
