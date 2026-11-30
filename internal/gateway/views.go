@@ -100,14 +100,15 @@ func hex4(b []byte) (rune, int) {
 }
 
 // maxLine bounds what sseText holds while it waits for an event's end: the line it reads and the event's data so
-// far. Past it, feed fails, and the stream is cut: the view could not read the event.
+// far. Past it, feed fails (event_bytes), and the stream is cut: the view could not read the event.
 const maxLine = 4 << 20
 
 // sseText is the text a client assembles from an SSE stream's delta events: Anthropic's delta.text, partial_json and
 // thinking, OpenAI Responses' delta strings, and Chat Completions' choices[].delta content, refusal, and the name
 // and arguments of each tool call and of the deprecated function_call. It reads the stream as the SSE spec and the
 // SDKs do, whatever the upstream's framing: a line ends at CR, LF or CRLF, and an event's data lines are joined with
-// LF and parsed at the empty line that ends it.
+// LF and parsed at the empty line that ends it. A client that parses each data line alone reads them too, so an
+// event whose data lines the two read as different text fails (event_lines): no one text is what both read.
 type sseText struct {
 	line  []byte // the line being read
 	data  []byte // the event's data lines so far, each ended by LF
@@ -117,10 +118,10 @@ type sseText struct {
 	end   int64  // where the last event ended: the offset just past its empty line
 }
 
-// feed takes raw stream bytes and returns the delta text of the events they complete, or false once what it holds
-// passes maxLine. Only the new bytes are searched for a line end, so a line open across many reads is not searched
-// again on each (#31).
-func (s *sseText) feed(b []byte) ([]byte, bool) {
+// feed takes raw stream bytes and returns the delta text of the events they complete, or why it can't read on: what
+// it holds passed maxLine (event_bytes), or an event's data lines read as two texts (event_lines). Only the new bytes
+// are searched for a line end, so a line open across many reads is not searched again on each (#31).
+func (s *sseText) feed(b []byte) ([]byte, string) {
 	var out []byte
 	for len(b) > 0 {
 		if s.cr {
@@ -139,7 +140,7 @@ func (s *sseText) feed(b []byte) ([]byte, bool) {
 		}
 		s.line = append(s.line, b[:i]...)
 		if len(s.line)+len(s.data) > maxLine {
-			return out, false
+			return out, "event_bytes"
 		}
 		s.n += int64(i)
 		if i == len(b) {
@@ -148,14 +149,17 @@ func (s *sseText) feed(b []byte) ([]byte, bool) {
 		s.cr = b[i] == '\r'
 		s.n++
 		b = b[i+1:]
-		out = append(out, s.endLine()...)
+		t, why := s.endLine()
+		if out = append(out, t...); why != "" {
+			return out, why
+		}
 	}
-	return out, true
+	return out, ""
 }
 
 // endLine reads the line that just ended: a data line adds its value to the event's data, and an empty line ends the
 // event, with the event's delta text.
-func (s *sseText) endLine() []byte {
+func (s *sseText) endLine() ([]byte, string) {
 	line := s.line
 	s.line = s.line[:0]
 	if len(line) == 0 {
@@ -166,29 +170,33 @@ func (s *sseText) endLine() []byte {
 		s.data = append(append(s.data, value...), '\n')
 		s.lines++
 	}
-	return nil
+	return nil, ""
 }
 
-// dispatch is the delta text of the event that just ended. Data that is not one JSON document is read line by line
-// too, as a client that parses each data line alone reads it.
-func (s *sseText) dispatch() []byte {
+// dispatch is the delta text of the event that just ended, as an SDK reads it, joined, and as a client that parses
+// each data line alone reads it: or event_lines, if the two differ. Data that is not one JSON document fails an
+// SDK's parse, and its stream with it, so only the client that reads line by line reads on.
+func (s *sseText) dispatch() ([]byte, string) {
+	defer func() { s.data, s.lines = s.data[:0], 0 }()
 	if s.lines == 0 {
-		return nil
+		return nil, ""
 	}
 	data := s.data[:len(s.data)-1] // the last LF goes, as the spec says
-	out, ok := deltaText(data)
-	if !ok && s.lines > 1 {
-		for _, d := range bytes.Split(data, []byte("\n")) {
-			t, _ := deltaText(d)
-			out = append(out, t...)
-		}
+	if s.lines == 1 {
+		return deltaText(data), ""
 	}
-	s.data, s.lines = s.data[:0], 0
-	return out
+	var each []byte
+	for _, d := range bytes.Split(data, []byte("\n")) {
+		each = append(each, deltaText(d)...)
+	}
+	if json.Valid(data) && !bytes.Equal(deltaText(data), each) {
+		return nil, "event_lines"
+	}
+	return each, ""
 }
 
-// deltaText is the delta text of one event's data, and whether the data is one JSON document.
-func deltaText(data []byte) ([]byte, bool) {
+// deltaText is the delta text of one event's data.
+func deltaText(data []byte) []byte {
 	var ev struct {
 		Delta   json.RawMessage `json:"delta"`
 		Choices []struct {
@@ -203,7 +211,7 @@ func deltaText(data []byte) ([]byte, bool) {
 		} `json:"choices"`
 	}
 	if json.Unmarshal(bytes.TrimSpace(data), &ev) != nil {
-		return nil, false
+		return nil
 	}
 	var out []byte
 	var s string
@@ -232,7 +240,7 @@ func deltaText(data []byte) ([]byte, bool) {
 			out = append(append(out, t.Function.Name...), t.Function.Arguments...)
 		}
 	}
-	return out, true
+	return out
 }
 
 // call is a Chat Completions function call in a delta: a tool call's, or the deprecated function_call. The SDKs join

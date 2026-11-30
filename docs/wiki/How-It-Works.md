@@ -392,7 +392,11 @@ Two encodings sit between those bytes and what the agent reads.
 The SSE-joined view reads the stream as the SSE spec and the SDKs do, whatever the upstream's framing.
 A line ends at CR, LF or CRLF.
 An event's `data:` lines are joined with LF, and the event is parsed when the empty line that ends it arrives.
-Data that is not one JSON document is also read line by line, as a client that parses each `data:` line alone reads it.
+A client that parses each `data:` line alone reads them line by line, so the view reads them so too.
+An event that the two read as different text cuts the stream (`event_lines`): no one text is what both clients read.
+That is a delta line inside a document that has none, or a delta split over lines that are no JSON alone.
+Data that is not one JSON document fails an SDK's parse, so only the line-by-line reading counts there.
+Vendors send one `data:` line per event.
 A line, or an event's data, longer than 4 MiB cuts the stream (`event_bytes`): the view could not read it.
 
 Where each check runs:
@@ -465,6 +469,7 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 | `content_type` | The vendor sent more than one `Content-Type` value: two lines, or one line that lists two types. |
 | `reply_bytes` | The reply passed `caps.max_reply_bytes`. |
 | `event_bytes` | A stream's line, or an event's data, passed 4 MiB, more than the SSE-joined view holds. |
+| `event_lines` | A stream's event has `data:` lines that read as one text joined and as another one by one. |
 | `upstream_read` | Reading a buffered reply failed. |
 | `upstream_cut` | The vendor's stream broke, so the agent's broke too. |
 | `client_gone` | The agent stopped reading, or went away mid-stream. |
@@ -630,7 +635,7 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 | `stop` | `serve` stops | none |
 | `llm` | The gateway allows or refuses a request. | `id`, `decision`. Allow: `session`, `vendor`, `endpoint`, `model`, `stream`, `server_tools`, `body.sha256`, `body.len`. Refusal: `status`, `what`, `vendor`, and when known `endpoint`, `session`, `ptr`, `name`. Refusals before the session check past 10 a second: only `decision` and `suppressed`, their count, with no `id`. |
 | `llm_end` | The vendor's reply ends. | `id`, `session`, `status` (the vendor's), `outcome`, `bytes` (what reached the agent), `ms` |
-| `alert` | A reply is refused or cut for the real key or a canary, or a stream for its size or an event's. | `id`, `session`, `reason` (`reflect`, `canary_reply`, `reply_bytes` or `event_bytes`), `where` (`header`, `body` or `stream`) |
+| `alert` | A reply is refused or cut for the real key or a canary, or a stream for its size or an event's, or for an event that reads as two texts. | `id`, `session`, `reason` (`reflect`, `canary_reply`, `reply_bytes`, `event_bytes` or `event_lines`), `where` (`header`, `body` or `stream`) |
 | `connect` | The proxy allows or refuses a CONNECT. A tunnel refused at a ClientHello gets a second one, a refusal with `code` `sni_mismatch`, after its allow record. | `decision`, `session` (empty with no session key). Allow: `entry`, `addr`. Refusal: `code`, and when known `entry`, `what`. |
 | `connect_end` | A tunnel closes. A tunnel refused at a ClientHello has none. | `session`, `entry`, `up` and `down` (bytes), `ms` |
 | `audit_redacted` | A record held a forbidden value. | `of`: the `type` of the record it replaced |

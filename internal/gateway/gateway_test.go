@@ -923,6 +923,38 @@ func TestReplyChecks(t *testing.T) {
 			}
 		}
 	}
+	// An event's data lines are read joined, as the SDKs read them, and one by one, as a client that parses each line
+	// alone reads them. An event that the two read as different text cuts the stream: the other client's text holds
+	// the whole secret. One is a delta line inside a document with no delta, which only the line-by-line client reads;
+	// the other is a delta split over two data lines, which it skips, so it joins the halves on either side.
+	for _, secret := range []string{realAnthropic, g.decoy} {
+		half := len(secret) / 2
+		second, _ := json.Marshal(secret[half:])
+		inner := `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":` + string(second) + `}}`
+		for name, rest := range map[string]string{
+			"a delta line inside a document with no delta": "event: content_block_delta\ndata: {\"a\":\ndata: " + inner + "\ndata: }\n\n",
+			"a delta split over two data lines, between the halves": "event: content_block_delta\n" +
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\ndata: \"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}\n\n" +
+				textEvent(secret[half:]),
+		} {
+			framed <- &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(
+				strings.NewReader(textEvent("then "+secret[:half]) + rest + "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"))}
+			resp := g.post(t, "/anthropic/v1/messages", stream(msg("hi")), nil)
+			b, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			kind := "the real key"
+			if secret != realAnthropic {
+				kind = "a canary"
+			}
+			// a canary's first part may go out before the cut (DECISIONS 5); the real key's never does
+			if first, rest := strings.Contains(string(b), secret[:half]), strings.Contains(string(b), secret[half:]); err == nil || rest ||
+				secret == realAnthropic && first {
+				t.Errorf("%s, %s on either side: cut %v, its first half passed %v, its second %v", name, kind, err != nil, first, rest)
+			} else {
+				t.Logf("%s, %s on either side: cut, its first half passed %v, its second false", name, kind, first)
+			}
+		}
+	}
 	// the reply to a request that asked for no stream gets the buffered checks, whatever its type: the agent's SDK
 	// reads it as JSON
 	framed <- &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}},

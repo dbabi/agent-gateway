@@ -58,26 +58,31 @@ func TestSSEText(t *testing.T) {
 		`data: [DONE]`, ": comment", "id: 7", "data: not json", "",
 	}, "\r\n")
 	want := `one {"a":two three four five six seven eight nine ten`
-	// the same events with every line ended by a bare CR or LF, with an event's data on three lines (one with no
-	// value), and with an event whose data lines are each JSON, as a client that parses each line alone reads them
+	// the same events with every line ended by a bare CR or LF. An event's data on several lines is read joined, as
+	// the SDKs read it, and line by line, as a client that parses each line alone reads it. Where the two read the
+	// same text, it is read once; where they don't, feed fails (event_lines). Data that is not one JSON document fails
+	// an SDK's parse, so only the line-by-line reading counts.
 	cr := strings.ReplaceAll(stream, "\r\n", "\r")
 	lf := strings.ReplaceAll(stream, "\r\n", "\n")
 	multi := strings.Replace(lf, `data: {"type":"content_block_delta","index":0,`, "data: {\"type\":\"content_block_delta\",\ndata\ndata: \"index\":0,", 1)
-	lines := "data: {\"delta\":\"x\"}\ndata: {\"delta\":\"y\"}\n\n"
-	for name, c := range map[string]struct{ stream, want string }{"CRLF": {stream, want}, "CR": {cr, want}, "LF": {lf, want},
-		"three data lines": {multi, want}, "two JSON data lines": {lines, "xy"}} {
+	for name, c := range map[string]struct{ stream, want, why string }{"CRLF": {stream, want, ""}, "CR": {cr, want, ""}, "LF": {lf, want, ""},
+		"two JSON data lines":                               {"data: {\"delta\":\"x\"}\ndata: {\"delta\":\"y\"}\n\n", "xy", ""},
+		"a JSON data line, then one with no value":          {"data: {\"delta\":\"x\"}\ndata\n\n", "x", ""},
+		"a delta on three data lines, none JSON alone":      {multi, "", "event_lines"},
+		"a delta line inside a document that has no delta":  {"data: {\"a\":\ndata: {\"delta\":\"x\"}\ndata: }\n\n", "", "event_lines"},
+		"a delta line inside a document with another delta": {"data: {\"delta\":\"x\",\"a\":\ndata: {\"delta\":\"y\"}\ndata: }\n\n", "", "event_lines"},
+	} {
 		for _, n := range []int{1, 3, 17, len(c.stream)} {
 			var s sseText
 			var got []byte
-			for i := 0; i < len(c.stream); i += n {
-				txt, ok := s.feed([]byte(c.stream[i:min(i+n, len(c.stream))]))
-				if !ok {
-					t.Fatalf("%s, chunks of %d: feed failed", name, n)
-				}
+			why := ""
+			for i := 0; i < len(c.stream) && why == ""; i += n {
+				var txt []byte
+				txt, why = s.feed([]byte(c.stream[i:min(i+n, len(c.stream))]))
 				got = append(got, txt...)
 			}
-			if string(got) != c.want {
-				t.Fatalf("%s, chunks of %d: %q, want %q", name, n, got, c.want)
+			if why != c.why || why == "" && string(got) != c.want {
+				t.Fatalf("%s, chunks of %d: %q, %q; want %q, %q", name, n, got, why, c.want, c.why)
 			}
 		}
 	}
@@ -91,12 +96,12 @@ func TestSSEText(t *testing.T) {
 		t.Fatalf("then its LF: end %d, want 12", s.end)
 	}
 	// a line past maxLine fails, though it ends in the same read, and so does an event's data past it
-	if _, ok := new(sseText).feed([]byte("data: " + strings.Repeat("x", maxLine) + "\n\n")); ok {
-		t.Fatal("a line past maxLine passed")
+	if _, why := new(sseText).feed([]byte("data: " + strings.Repeat("x", maxLine) + "\n\n")); why != "event_bytes" {
+		t.Fatalf("a line past maxLine: %q, want event_bytes", why)
 	}
 	data := "data: " + strings.Repeat("x", 1<<20) + "\n"
-	if _, ok := new(sseText).feed([]byte(strings.Repeat(data, 5))); ok {
-		t.Fatal("an event's data past maxLine passed")
+	if _, why := new(sseText).feed([]byte(strings.Repeat(data, 5))); why != "event_bytes" {
+		t.Fatalf("an event's data past maxLine: %q, want event_bytes", why)
 	}
 }
 

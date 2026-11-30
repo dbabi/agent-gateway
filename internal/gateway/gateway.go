@@ -658,10 +658,10 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 			seen += int64(k)
 			sc.Write(buf[:k])
 			out, found := m.feed(buf[:k])
-			text, ok := joined.feed(buf[:k])
+			text, why := joined.feed(buf[:k])
 			if end { // a last line or event with no end is read too, before it goes out
-				t, tok := joined.feed([]byte("\n\n"))
-				text, ok = append(text, t...), ok && tok
+				t, w := joined.feed([]byte("\n\n"))
+				text, why = append(text, t...), cmp.Or(why, w)
 			}
 			_, jfound := jm.feed(text)
 			js.Write(text)
@@ -693,8 +693,8 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 				cut = "reflect"
 			case sc.Hit() != "", js.Hit() != "", js2.Hit() != "", us.Hit() != "":
 				cut = "canary_reply"
-			case !ok:
-				cut = "event_bytes"
+			case why != "": // an event the joined view can't read
+				cut = why
 			case seen > s.Caps.MaxReply:
 				cut = "reply_bytes"
 			}
@@ -727,7 +727,8 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 	return n, "ok"
 }
 
-// alert logs and audits a reply the gateway refused or cut: the real key reflected, a canary, or too many bytes.
+// alert logs and audits a reply the gateway refused or cut: the real key reflected, a canary, too many bytes, or an
+// event the joined view can't read.
 func (s *Server) alert(q *req, reason, where string) {
 	fate := "none of it reached the agent"
 	if where == "stream" {
