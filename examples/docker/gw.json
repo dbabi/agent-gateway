@@ -1,0 +1,12 @@
+{
+  "listen": ["unix:/run/agent-gateway/gw.sock"],
+  "proxy_listen": ["unix:/run/agent-gateway/proxy.sock"],
+  "socket_mode": "0660",
+  "audit_log": "/var/lib/agent-gateway/audit.jsonl",
+  "upstreams": {
+    "anthropic": {"key_env": "ANTHROPIC_API_KEY"},
+    "openai": {"key_env": "OPENAI_API_KEY"}
+  },
+  "sessions": [{"name": "agent-1", "key": "REPLACE_WITH_agent-gateway_mint"}],
+  "proxy": {"allow": ["registry.npmjs.org:443", "pypi.org:443", "files.pythonhosted.org:443"]}
+}
