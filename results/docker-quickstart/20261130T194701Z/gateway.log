@@ -1,0 +1,10 @@
+2026/11/30 19:46:52 WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production
+2026/11/30 19:46:52 WARNING unsafe_test_hosts: registry.test resolves to loopback with no check; never use this in production
+2026/11/30 19:46:52 gateway on unix:/run/agent-gateway/gw.sock
+2026/11/30 19:46:52 proxy on unix:/run/agent-gateway/proxy.sock, 4 entries
+2026/11/30 19:46:54 DENY gw_36f6c55acc670b6d status=400 what=beta_header ptr=
+2026/11/30 19:46:54 DENY gw_5d934a5b23aafba0 status=400 what=beta_header ptr=
+2026/11/30 19:46:54 DENY gw_d2d53dda9c1296f9 status=400 what=beta_header ptr=
+2026/11/30 19:46:54 DENY gw_7c9e83a67c0444b4 status=400 what=beta_header ptr=
+2026/11/30 19:46:54 DENY gw_52f8aa3abb8c2228 status=403 what=canary ptr=
+2026/11/30 19:46:54 DENY gw_1f7c85523fced71d status=403 what=url_field ptr=/messages/0/content/0/source/url

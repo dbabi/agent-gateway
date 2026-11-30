@@ -1,13 +1,17 @@
 # Status
 
-Updated 2026-11-29. v0 is done and public at https://github.com/dbabi/agent-gateway. CI (unit on amd64 and arm64, lint,
-docker build) runs on every push, and the `main` ruleset requires `test` and `lint`.
+Updated 2026-11-30. v0 is done and public at https://github.com/dbabi/agent-gateway. CI (unit on amd64 and arm64, lint,
+docker build) runs on every push, and the `main` ruleset requires `test` and `lint`. The 12 high-priority findings of
+the first audit (#28 to #39) are fixed (PRs #74 to #78), each with a regression test that failed before its fix. The
+other 32 findings are open in [milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Work is tracked in
+issues and on the project board; the wiki is synced from `docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)
 
 - **Claude Code 2.1.332 and Codex 0.172.0 through the gateway**, against `cmd/fake-upstream`, which checks the
   injected key. Both CLIs ran a tool turn and exited 0, and all 4 upstream requests carried the real key.
-  Evidence: `scripts/e2e-cli.sh` and `results/e2e-cli/20261130T014605Z/`.
+  Evidence: `scripts/e2e-cli.sh` and `results/e2e-cli/20261130T014605Z/`; again on main 99a4968, after the
+  high-priority fixes: `results/e2e-cli/20261130T194608Z/`.
 - **The replay corpus** (`internal/schema/testdata/replay/`, 4 scrubbed requests) passes the default policy on every
   `go test`. `TestReplayPins` ties it to the CLI versions pinned in `scripts/e2e-cli.sh`.
 - **Tests cover every schema refusal, cap and canary case**: URL image and PDF (both vendors), `mcp_servers`,
@@ -21,9 +25,9 @@ docker build) runs on every push, and the `main` ruleset requires `test` and `li
   log is checked for secret values, and an audit failure fails closed. Run `scripts/check.sh`
   (`results/check-20261130.txt`).
 - **The Docker quickstart from README.md, measured in a Lima VM**: Claude Code in a `--network none` container reached
-  the stand-in only through the gateway's sockets, and the proxy and gateway probes all answered as expected. That run
-  predates the SNI check (#36), which changed the proxy probes, so it is due a re-run. Evidence:
-  `scripts/docker-quickstart.sh` and `results/docker-quickstart/`. The VM was deleted afterwards. To run it again:
+  the stand-in only through the gateway's sockets, and the proxy and gateway probes all answered as expected. Re-run
+  on main 99a4968 with the SNI check (#36): TLS that names the allowlisted host passes, plain HTTP in a tunnel is
+  refused (`not_tls`). Evidence: `scripts/docker-quickstart.sh` and `results/docker-quickstart/20261130T194701Z/`. The VM was deleted afterwards. To run it again:
   `limactl start --name agent-gateway scripts/vm/lima.yaml`, then the command at the top of the script.
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks run at
   about 24 MB/s on a loaded shared host, and at about two thirds of that on a body that still holds an escape after one
@@ -47,6 +51,9 @@ docker build) runs on every push, and the `main` ruleset requires `test` and `li
 
 ## Blocked / for the owner
 
+- **Social preview**: upload `mascot/social-preview.png` in Settings, General
+  ([#26](https://github.com/dbabi/agent-gateway/issues/26)); GitHub has no API for it.
+- **Real keys**: the run with real vendor keys ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
 - **Name**: agentgateway.dev is an existing project with a near-identical name. Keep the name or rename before
   publishing?
 - **KVM**: nested virtualization works here. The Lima VM (vz, `nestedVirtualization: true`) had `/dev/kvm`. This

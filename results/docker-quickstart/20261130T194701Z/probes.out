@@ -1,0 +1,17 @@
+== TLS in a tunnel to the allowlisted stand-in (it names the host, so it passes; the stand-in is not TLS):
+200 000
+== plain HTTP in a tunnel to the allowlisted stand-in (not TLS, so refused):
+200 403
+== a host not on the list:
+403 000
+== an LLM vendor through the proxy:
+403 000
+== the proxy with no session key:
+407 000
+== straight out, no proxy (the container has no network):
+000
+curl exit 6
+== the session key in a prompt (a canary):
+403
+== a URL image:
+403
