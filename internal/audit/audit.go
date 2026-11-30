@@ -65,18 +65,32 @@ func (l *Log) Write(rec map[string]any) error {
 		return err
 	}
 	var leak error
-	for _, s := range l.secret {
-		if strings.Contains(string(b), s) || strings.Contains(string(b), jsonEscaped(s)) {
-			leak = ErrSecret
-			b, _ = json.Marshal(map[string]any{"ts": out["ts"], "type": "audit_redacted", "of": out["type"]})
-			log.Printf("audit: a %v record held a secret value; wrote a redacted line", out["type"])
-			break
-		}
+	if l.holds(string(b)) {
+		leak = ErrSecret
+		b, _ = json.Marshal(map[string]any{"ts": out["ts"], "type": "audit_redacted", "of": out["type"]})
+		log.Printf("audit: a %v record held a secret value; wrote a redacted line", out["type"])
 	}
 	if _, err := l.w.Write(append(b, '\n')); err != nil {
 		return err
 	}
 	return leak
+}
+
+// Holds reports whether s holds a forbidden value, as Write checks a line. A caller about to log text the client
+// chose drops what Holds, so its record is written whole and its log line stays clean.
+func (l *Log) Holds(s string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.holds(s)
+}
+
+func (l *Log) holds(s string) bool {
+	for _, v := range l.secret {
+		if strings.Contains(s, v) || strings.Contains(s, jsonEscaped(v)) {
+			return true
+		}
+	}
+	return false
 }
 
 func jsonEscaped(s string) string {

@@ -1,0 +1,29 @@
+# go test -count=1 -run 'TestPtrNoCanaryLeak' -v ./internal/gateway/
+# before the fix: internal/gateway/gateway.go as at 10d89db, with this branch's test. The test replaces every key,
+# key part and canary with a <name> before it logs a line, so nothing secret is in this file.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 25.90 32.83 32.42
+=== RUN   TestPtrNoCanaryLeak
+    gateway_test.go:567: a decoy as a key: 400 field, want 403 canary: {"agent_gateway":{"id":"gw_071e8babb0cef076","ptr":"/<decoy>","what":"field"},"error":{"message":"agent-gateway field: <decoy>: Extra inputs are not permitted","type":"invalid_request_error"},"type":"error"}
+    gateway_test.go:567: the session key split by / in nested keys: 403 url_field, want 403 canary: {"agent_gateway":{"id":"gw_46e837a0a0882b7a","ptr":"/<session key part 1>/<session key part 2>/url","what":"url_field"},"error":{"message":"agent-gateway url_field at /<session key part 1>/<session key part 2>/url","type":"permission_error"},"type":"error"}
+    gateway_test.go:567: a real key as a key: 400 field, want 400 field: {"agent_gateway":{"id":"gw_d9443683e30293ba","ptr":"/<real openai key>","what":"field"},"error":{"message":"agent-gateway field: Extra inputs are not permitted","type":"invalid_request_error"},"type":"error"}
+    gateway_test.go:571: audit:
+        {"of":"llm","ts":"2026-11-30T15:41:27.514Z","type":"audit_redacted"}
+        {"decision":"deny","endpoint":"/v1/messages","id":"gw_46e837a0a0882b7a","ptr":"/<session key part 1>/<session key part 2>/url","session":"s1","status":403,"ts":"2026-11-30T15:41:27.515Z","type":"llm","vendor":"anthropic","what":"url_field"}
+        {"of":"llm","ts":"2026-11-30T15:41:27.515Z","type":"audit_redacted"}
+        
+        stderr:
+        2026/11/30 08:41:27 audit: a llm record held a secret value; wrote a redacted line
+        2026/11/30 08:41:27 gw_071e8babb0cef076: audit: audit: a record held a secret value; it was redacted
+        2026/11/30 08:41:27 DENY gw_071e8babb0cef076 status=400 what=field ptr=/<decoy>
+        2026/11/30 08:41:27 DENY gw_46e837a0a0882b7a status=403 what=url_field ptr=/<session key part 1>/<session key part 2>/url
+        2026/11/30 08:41:27 audit: a llm record held a secret value; wrote a redacted line
+        2026/11/30 08:41:27 gw_d9443683e30293ba: audit: audit: a record held a secret value; it was redacted
+        2026/11/30 08:41:27 DENY gw_d9443683e30293ba status=400 what=field ptr=/<real openai key>
+    gateway_test.go:573: a secret, or a part of the session key, reached the audit log or stderr
+    gateway_test.go:576: a refusal lost its record, or its session
+    gateway_test.go:127: stderr holds a secret value
+    gateway_test.go:127: stderr holds a secret value
+--- FAIL: TestPtrNoCanaryLeak (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.626s
+FAIL

@@ -1,0 +1,17 @@
+# go test -count=1 -run 'TestPtrNoCanaryLeak' -v ./internal/gateway/
+# after the fix (#30): canaries are scanned before a beta or schema refusal, and a refusal drops a ptr, name or
+# wording that holds a key or canary. The test replaces every secret with a <name> before it logs a line.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 23.64 30.92 31.73
+=== RUN   TestPtrNoCanaryLeak
+    gateway_test.go:571: audit:
+        {"decision":"deny","endpoint":"/v1/messages","id":"gw_6e77801dfef9970f","name":"canaries[0]","session":"s1","status":403,"ts":"2026-11-30T15:42:28.466Z","type":"llm","vendor":"anthropic","what":"canary"}
+        {"decision":"deny","endpoint":"/v1/messages","id":"gw_37e176219d09d508","name":"key","session":"s1","status":403,"ts":"2026-11-30T15:42:28.467Z","type":"llm","vendor":"anthropic","what":"canary"}
+        {"decision":"deny","endpoint":"/v1/messages","id":"gw_8817b4b5c17a615f","session":"s1","status":400,"ts":"2026-11-30T15:42:28.467Z","type":"llm","vendor":"anthropic","what":"field"}
+        
+        stderr:
+        2026/11/30 08:42:28 DENY gw_6e77801dfef9970f status=403 what=canary ptr=
+        2026/11/30 08:42:28 DENY gw_37e176219d09d508 status=403 what=canary ptr=
+        2026/11/30 08:42:28 DENY gw_8817b4b5c17a615f status=400 what=field ptr=
+--- PASS: TestPtrNoCanaryLeak (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	0.949s

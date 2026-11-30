@@ -151,6 +151,7 @@ The path of the audit log. It is required: `config: audit_log is required`.
 - The log is one JSON object per line, and the gateway only appends to it.
 - `serve` creates the file with mode 0600 if it is missing. The directory must exist, or `serve` stops with `agent-gateway: audit log: open /var/lib/agent-gateway/audit.jsonl: no such file or directory`.
 - The log checks each record for the real keys, the session keys and the canaries. A record that holds one whole, raw or JSON-escaped, is written as an `audit_redacted` line instead. A real key shorter than 8 bytes is not checked.
+- A refusal's `ptr` or `name` that the same check finds a value in is left out, of the record, of the `DENY` line and of the reply. So the refusal keeps its record, with its session.
 - If the gateway cannot write the record of a request it would forward, it refuses the request with 503 `audit_unavailable`. The proxy does the same for a tunnel.
 - A refusal made before a session is known, 404 `endpoint` or 401 `session`, closes its connection. The first 10 each second get a record each. Past that, one record a second counts the rest: `{"decision":"deny","suppressed":n,"type":"llm"}`. A refusal of a known session always gets its own record.
 - Keep the log where agents cannot read or write it. The README's Docker quickstart keeps it in a volume that only the gateway mounts.
@@ -158,7 +159,7 @@ The path of the audit log. It is required: `config: audit_log is required`.
 
 Open bugs:
 
-- The log's check misses a session key or canary split by a `/`. A refused field's JSON pointer is built from the request's own key names, so an agent can put a value in two of them. The audit record, and the `DENY` line on stderr, then hold the whole value with a `/` in the middle. Fix planned: [#38](https://github.com/dbabi/agent-gateway/issues/38) and [#30](https://github.com/dbabi/agent-gateway/issues/30).
+- The log's check misses a session key or canary split by a `/`. A refused field's JSON pointer is built from the request's own key names, so an agent can put a value in two of them. The audit record, and the `DENY` line on stderr, then hold the whole value with a `/` in the middle. Fix planned: [#38](https://github.com/dbabi/agent-gateway/issues/38).
 
 ## `upstreams`
 
@@ -234,7 +235,7 @@ So keep the config file readable by the gateway's user alone, and give each agen
 ### Canaries
 
 - The session key is always the session's first canary.
-- The gateway refuses a request with 403 `canary` if its body or a forwarded header carries one of the session's canaries. It scans a request only after the beta and schema checks pass.
+- The gateway refuses a request with 403 `canary` if its body or a forwarded header carries one of the session's canaries. This refusal comes before any beta or schema refusal.
 - A reply that carries one is refused with 502 `canary_reply`, or its stream is cut.
 - The audit record names the canary by its slot (`key` or `canaries[0]`), never by its value.
 - The gateway does not plant canaries. Put each one where the agent might look for credentials, such as a fake `GITHUB_TOKEN` variable or a password in `~/.netrc`.
@@ -243,7 +244,7 @@ So keep the config file readable by the gateway's user alone, and give each agen
 The scanner finds a canary raw, split, in base64, in hex, or behind JSON escapes. It misses other encodings, such as encryption or compression.
 [Security Model](Security-Model.md) lists its limits.
 
-Open bug: a request that fails the beta or schema check is never scanned. It still gets that check's refusal. But a canary used as a JSON key, for example, gets 400 `field`, not 403 `canary`, and its audit record does not say `canary`. Fix planned: [#30](https://github.com/dbabi/agent-gateway/issues/30).
+A request is scanned before its beta and schema refusals. So a canary anywhere in it, even as a JSON key name or a beta, gets 403 `canary`, and the audit record says `canary`.
 
 ## `policy`
 

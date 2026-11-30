@@ -88,13 +88,13 @@ It listens only on Unix sockets and loopback, and it connects only to the upstre
 A canary can still leave in a tunnel, or in a form the scan does not cover: see [By design](#by-design).
 
 The audit log and the gateway's stderr stay on the box.
-Neither should hold a secret value, but two open problems break that ([#30], [#38]).
+Neither should hold a secret value, but an open problem breaks that ([#38]).
 
 ## Who attacks, and how
 
 | Attacker | What it tries | What stops it today | Open problems |
 |---|---|---|---|
-| The agent, steered by a prompt injection. This is the most likely attacker. Every tool and package the agent runs counts as the agent. | To read or send out the real key. To send its session key or a canary out. To make the vendor fetch a URL or reach an MCP server. To reach the LAN or the cloud metadata address. | It never holds a real key. Closed schemas refuse URL sources, MCP servers and server tools. The canary scan refuses its session key and canaries. The proxy opens tunnels only to allowlisted hosts, at public addresses. | [#30], [#31], [#35], [#36], [#39], [#45] |
+| The agent, steered by a prompt injection. This is the most likely attacker. Every tool and package the agent runs counts as the agent. | To read or send out the real key. To send its session key or a canary out. To make the vendor fetch a URL or reach an MCP server. To reach the LAN or the cloud metadata address. | It never holds a real key. Closed schemas refuse URL sources, MCP servers and server tools. The canary scan refuses its session key and canaries. The proxy opens tunnels only to allowlisted hosts, at public addresses. | [#31], [#35], [#36], [#39], [#45] |
 | A broken or hostile upstream, or something between it and the gateway | To put the real key or a canary in front of the agent | Reply checks on headers, buffered replies and streams. Replies must not be compressed. | [#33], [#41], [#42], [#55], [#56] |
 | Another process or user on the box | To use the gateway or the proxy without a session key, or to stall them | Unix socket modes. A session key on both the gateway and the proxy. Caps per session and per listener. A bound on the records of refusals made before a session is known. | [#37], [#49] |
 | Someone on the network | To reach the gateway, or to answer its DNS lookups | It listens only on Unix sockets and loopback. Every DNS answer must be a public address. TLS checks the vendor's host name. | [#50], [#64] |
@@ -161,7 +161,7 @@ Cap and policy fields are under `caps` and `policy` in the config ([Configuratio
 | Server tools are refused unless `policy.server_tools` names their family: `web_search`, `web_fetch`, `code_execution`, `tool_search`, `advisor`, `mcp`, `file_search`, `code_interpreter`, `image_generation` or `computer_use`. Codex's own `tool_search`, with `"execution": "client"`, passes. | The vendor reaching the network for the agent | `403 server_tool` | [#35], [#45], [#46] |
 | The model is on the allowlist, and `max_tokens`, `max_output_tokens` or `max_completion_tokens` is at most its cap | Unknown models, and replies longer than the model allows | `403 model`, `403 max_tokens` | — |
 | OpenAI requests get `"store": false` | Replies the vendor keeps for a later request to name | None: the gateway sets it | — |
-| The canary scan reads the forwarded headers and the body, raw and with JSON escapes decoded. It finds a canary split by bytes outside `A-Z a-z 0-9 _ -`. It also finds one in base64 (standard or URL-safe, at any offset, wrapped) or in hex (either case, with separators, `0x` or `\x`). The agent's own auth header is not scanned: it never goes upstream. | The agent sending its session key or a canary to the vendor | `403 canary` | [#30], [#32], [#39] |
+| The canary scan reads the forwarded headers and the body, raw and with JSON escapes decoded. It finds a canary split by bytes outside `A-Z a-z 0-9 _ -`. It also finds one in base64 (standard or URL-safe, at any offset, wrapped) or in hex (either case, with separators, `0x` or `\x`). The agent's own auth header is not scanned: it never goes upstream. | The agent sending its session key or a canary to the vendor | `403 canary`, before any beta or schema refusal, so a canary as a JSON key name is a canary refusal too | [#32], [#39] |
 | The vendor's real key is set | A request with no key to add | `502 upstream_key` | — |
 | An `allow` record goes to the audit log first: the session, endpoint, model and server tools, and the body's SHA-256 and length | A request that leaves no record | `503 audit_unavailable` | [#60] |
 
@@ -208,7 +208,7 @@ The idle timeout, `caps.proxy_idle_s` (default 300), closes a quiet tunnel. Toda
 | Unix sockets are made under umask `0177`, then set to `socket_mode` (default `0600`). Group bits are allowed, other bits never. | Other users connecting | [#52], [#66] |
 | At most `caps.max_conns` (default 64) connections at once on each model-API listener. Request headers must come within 30 s, at most 64 KiB. | One client holding every connection | [#37], [#53] |
 | Unknown config fields are refused. Real keys come only from `key_env` or `key_file`. | A misspelled field that is silently ignored. A real key in the config file. | [#51], [#66], [#70] |
-| The audit log is one JSON-lines file, mode `0600`, opened for append. Records hold names, codes, sizes and SHA-256 hashes. A line that holds a real key, session key or canary, raw or JSON-escaped, is written as `audit_redacted` instead. Past 10 a second, refusals made before a session is known are only counted. | Secret values in the audit log, and a client with no key filling its disk | [#20], [#30], [#38] |
+| The audit log is one JSON-lines file, mode `0600`, opened for append. Records hold names, codes, sizes and SHA-256 hashes. A line that holds a real key, session key or canary, raw or JSON-escaped, is written as `audit_redacted` instead. Past 10 a second, refusals made before a session is known are only counted. | Secret values in the audit log, and a client with no key filling its disk | [#20], [#38] |
 
 ## What was measured
 
@@ -268,11 +268,10 @@ Until they are fixed, some checks above are weaker than [README.md](../../README
 
 #### High priority
 
-Seven can leak a secret, two get past a check, and one lets one client stall the gateway.
+Six can leak a secret, two get past a check, and one lets one client stall the gateway.
 
 | Issue | Effect | What goes wrong |
 |---|---|---|
-| [#30] | Secret leak | A refusal logs the request's own JSON key names. A canary used as a key name reaches stderr. In the audit log it turns the record into `audit_redacted`, which hides the refusal's details. |
 | [#31] | Secret leak | In a stream, a read can end inside an SSE line. The first half of a real key split across two events then reaches the agent before the cut. The stderr alert line still says none of it did. |
 | [#32] | Secret leak | OpenAI tool-call `arguments` are JSON inside a JSON string. Buffered replies and requests decode only one level, so one `\u` escape hides a real key or a canary there. |
 | [#33] | Secret leak | The reply check reads only the first `Content-Encoding` value. With `identity` then `gzip`, the checks scan compressed bytes, and a client that decodes every listed coding unzips them. |

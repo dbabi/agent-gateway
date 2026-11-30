@@ -72,7 +72,8 @@ The first step that fails answers the agent, and the vendor gets nothing.
 | 11 | [Key injection](#11-key-injection) | `Server.send` | none |
 | 12 | [Pinned dial](#12-pinned-dial) | `egress.Dialer.Transport` | 502 `upstream` |
 
-`schema.Validate` runs before the beta check. When a request fails both, the agent gets the beta refusal.
+Steps 6 to 8 answer in the reverse order. `schema.Validate` runs first, while the request holds its body slot, but a canary gets its refusal first, then a beta, then the schema.
+So a canary used as a JSON key name or a beta gets 403 `canary`, never a refusal that would quote it.
 
 ### Refusals
 
@@ -83,7 +84,7 @@ It uses the vendor's own error envelope, so the agent's SDK raises its usual err
 - `agent_gateway.id` is the request's id. The request's audit records carry the same `id`.
 - `ptr` is a JSON pointer to the refused field, such as `/messages/0/content/0/source/url`.
 - `X-Should-Retry` is `false`, except on a 429 and a 503 `body_slots`.
-- A refusal quotes the request only in the vendors' grammar: a beta name, a type name or `ptr`. `ptr` is built from the request's own key names.
+- A refusal quotes the request only in the vendors' grammar: a beta name, a type name or `ptr`. `ptr` is built from the request's own key names. A `ptr`, name or wording that holds a real key, a session key or a canary, as `audit.Log.Holds` finds it, is left out.
 - A refusal made before the session check, 404 `endpoint` or 401 `session`, carries `Connection: close`, so one connection can't pipeline refusals. Past 10 a second, such a refusal gets no record or `DENY` line of its own: one `llm` record a second counts them in `suppressed`, with one `DENY suppressed=` line.
 
 For an Anthropic request with an image URL, the agent gets:
@@ -289,7 +290,6 @@ The scan is a detection aid, not a guarantee: a cipher, compression or a reverse
 |---|---|
 | Separators made of URL-safe characters, such as `cat -n` line numbers or `xxd` offsets, hide a split canary. | [#39](https://github.com/dbabi/agent-gateway/issues/39) |
 | A JSON escape inside a JSON string inside a JSON string is not decoded. OpenAI tool-call arguments are built that way. | [#32](https://github.com/dbabi/agent-gateway/issues/32) |
-| A canary used as a JSON key name fails the schema first. It then counts as a field refusal, and the name lands in `ptr`. | [#30](https://github.com/dbabi/agent-gateway/issues/30) |
 | The scan is the slowest check. One pass for every canary and view is planned. | [#10](https://github.com/dbabi/agent-gateway/issues/10) |
 
 ### 9. Vendor key
@@ -601,7 +601,7 @@ It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway (
 |---|---|
 | The file grows with no end. Reopening it on SIGHUP, for log rotation, is planned. | [#19](https://github.com/dbabi/agent-gateway/issues/19) |
 | Nothing shows an edited or truncated log. A hash chain over the records is planned. | [#20](https://github.com/dbabi/agent-gateway/issues/20) |
-| `ptr` comes from the request's key names. A decoy used as a key name reaches the stderr log, and a session key split across two segments gets past `Forbid`. | [#30](https://github.com/dbabi/agent-gateway/issues/30), [#38](https://github.com/dbabi/agent-gateway/issues/38) |
+| `ptr` comes from the request's key names. A session key split across two segments, with other keys between its parts in the body, gets past the canary scan and `Forbid`, and reaches the audit log and stderr. | [#38](https://github.com/dbabi/agent-gateway/issues/38) |
 | A body read error that is not a cap gets an empty 200 and no record. A vendor call that fails after the agent left leaves an allow record with no outcome. | [#60](https://github.com/dbabi/agent-gateway/issues/60) |
 
 ## Package map

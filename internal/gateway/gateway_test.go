@@ -123,6 +123,9 @@ func newEnv(t *testing.T, mod func(*Server)) *env {
 			if strings.Contains(e.log.String(), s) {
 				t.Errorf("the audit log holds a secret value")
 			}
+			if strings.Contains(e.stderr.String(), s) {
+				t.Errorf("stderr holds a secret value")
+			}
 		}
 	})
 	return e
@@ -528,6 +531,49 @@ func TestRequestCanary(t *testing.T) {
 	// another session's canary is not this one's
 	if resp := e.post(t, "/anthropic/v1/messages", msg("a key "+canary.Mint()), nil); resp.StatusCode != 200 {
 		t.Errorf("an unrelated key-shaped value: %d", resp.StatusCode)
+	}
+}
+
+// A JSON key name that holds a secret never reaches the audit log, stderr or the refusal (#30). A canary as a key is
+// a canary hit, found before any schema refusal could quote it; any other secret is dropped from the refusal's ptr.
+// Each refusal keeps its own record, with its session.
+func TestPtrNoCanaryLeak(t *testing.T) {
+	e := newEnv(t, nil)
+	i := 44 // split the session key in two pointer segments of at most 64, the second one starting with a letter
+	for !(e.key[i] >= 'a' && e.key[i] <= 'z' || e.key[i] >= 'A' && e.key[i] <= 'Z') {
+		i++
+	}
+	a, b := e.key[:i], e.key[i:]
+	redact := strings.NewReplacer(e.key, "<session key>", a, "<session key part 1>", b, "<session key part 2>", e.decoy, "<decoy>",
+		realOpenAI, "<real openai key>")
+	top := `{"model":"claude-opus-5-5","max_tokens":1,"messages":[],`
+	for _, c := range []struct {
+		name, body string
+		status     int
+		what       string
+	}{
+		{"a decoy as a key", top + `"` + e.decoy + `":1}`, 403, "canary"},
+		{"the session key split by / in nested keys", top + `"` + a + `":{"` + b + `":{"url":"https://x"}}}`, 403, "canary"},
+		{"a real key as a key", top + `"` + realOpenAI + `":1}`, 400, "field"},
+	} {
+		resp := e.post(t, "/anthropic/v1/messages", c.body, nil)
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		var d struct {
+			AgentGateway struct{ What string } `json:"agent_gateway"`
+		}
+		json.Unmarshal(raw, &d)
+		if resp.StatusCode != c.status || d.AgentGateway.What != c.what || redact.Replace(string(raw)) != string(raw) {
+			t.Errorf("%s: %d %s, want %d %s: %s", c.name, resp.StatusCode, d.AgentGateway.What, c.status, c.what, redact.Replace(string(raw)))
+		}
+	}
+	audit, stderr := e.log.String(), e.stderr.String()
+	t.Logf("audit:\n%s\nstderr:\n%s", redact.Replace(audit), redact.Replace(stderr))
+	if redact.Replace(audit) != audit || redact.Replace(stderr) != stderr {
+		t.Error("a secret, or a part of the session key, reached the audit log or stderr")
+	}
+	if strings.Contains(audit, "audit_redacted") || strings.Count(audit, `"session":"s1"`) != 3 {
+		t.Error("a refusal lost its record, or its session")
 	}
 }
 

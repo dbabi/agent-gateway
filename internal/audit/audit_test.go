@@ -42,6 +42,9 @@ func TestForbid(t *testing.T) {
 	if err := l.Write(map[string]any{"type": "llm", "detail": "short"}); err != nil || !strings.Contains(b.String(), "short") {
 		t.Fatalf("a value under 8 bytes was forbidden: %v %q", err, b.String())
 	}
+	if !l.Holds("/x/"+secret) || l.Holds("/x/short") {
+		t.Fatal("Holds disagrees with Write")
+	}
 }
 
 func TestOpen(t *testing.T) {

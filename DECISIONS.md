@@ -77,3 +77,9 @@ Each decision, and why. Newest last.
     share of `max_bodies / 2` (at least 1), taken before a body slot. The wait for both ends at 5 s, or half the body
     timeout if that is shorter, with 503 `body_slots` and `x-should-retry: true`. The body timeout runs from the
     request's arrival, so a body that waited still has at least half of it.
+22. **Canaries are scanned before a beta or schema refusal, and a refusal never logs a secret it would quote** (#30).
+    A refusal's `ptr` is built from the request's own key names, so a decoy used as a key reached stderr, and its
+    audit record became `audit_redacted`, with no session. The canary verdict now comes first, so a canary anywhere
+    in a request is 403 `canary`. Then `deny` asks the audit log (`Holds`, the check `Write` runs) about `ptr`, `name`
+    and the wording, and leaves out each that holds any configured secret, another session's included. The record is
+    then written whole, with its session.

@@ -181,6 +181,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		return // the client went away
 	}
+	// the canaries first: a refusal of the betas or the schema would quote a canary used as a beta or a key name
+	if slot := s.requestCanary(r, q.session, c.Body); slot != "" {
+		s.deny(w, q, http.StatusForbidden, "canary", "", "", slot)
+		return
+	}
 	hdr := "anthropic-beta"
 	if ep.Vendor == "openai" {
 		hdr = "openai-beta"
@@ -191,10 +196,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if rj != nil {
 		s.reject(w, q, rj)
-		return
-	}
-	if slot := s.requestCanary(r, q.session, c.Body); slot != "" {
-		s.deny(w, q, http.StatusForbidden, "canary", "", "", slot)
 		return
 	}
 	up, ok := s.Upstreams[ep.Vendor]
@@ -368,11 +369,17 @@ var rePtr = regexp.MustCompile(`^(?:/(?:[A-Za-z_$][A-Za-z0-9_$.-]{0,63}|[0-9]{1,
 
 // deny writes a refusal in the vendor's error envelope, with an Agent-Gateway-Denial header, and audits it. what,
 // ptr, wording and name come from closed vocabularies or grammar-checked request bytes: never a value. name is a
-// closed-vocabulary name (a model, a type, a beta) or a canary's slot. A refusal made before a session is known
-// closes the connection, and past preAuthPerSec a second it is only counted (quota).
+// closed-vocabulary name (a model, a type, a beta) or a canary's slot. Request bytes that hold a key or a canary
+// (audit.Log.Holds) are dropped. A refusal made before a session is known closes the connection, and past
+// preAuthPerSec a second it is only counted (quota).
 func (s *Server) deny(w http.ResponseWriter, q *req, status int, what, ptr, wording, name string) {
 	if !rePtr.MatchString(ptr) {
 		ptr = ""
+	}
+	for _, p := range []*string{&ptr, &wording, &name} { // key names the client chose, in any of them
+		if s.Audit.Holds(*p) {
+			*p = ""
+		}
 	}
 	rec := map[string]any{"type": "llm", "id": q.id, "decision": "deny", "status": status, "what": what, "vendor": q.vendor}
 	if q.path != "" {
