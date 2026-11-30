@@ -1,0 +1,74 @@
+# Each mutant edits internal/schema/schema.go of this commit in a scratch copy, then runs go test -count=1 ./internal/schema/
+# twice: with the policy_test.go of 45bb614 (old, as the review ran it) and with this commit's (new). The first five are the
+# review's. Only the failing checks are shown. Apple M5 Pro, go1.26.11 darwin/arm64
+
+## sed 's/"input_schema": refused, //'
+$ go test -count=1 ./internal/schema/   # old policy_test.go
+ok  	github.com/dbabi/agent-gateway/internal/schema
+$ go test -count=1 ./internal/schema/   # new policy_test.go
+    policy_test.go:446: an input_schema in an Anthropic server tool: passed, and the upstream gets {"model":"claude-opus-5-5","max_tokens":1,"messages
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema
+FAIL
+
+## sed 's/"container_id": refused, //'
+$ go test -count=1 ./internal/schema/   # old policy_test.go
+ok  	github.com/dbabi/agent-gateway/internal/schema
+$ go test -count=1 ./internal/schema/   # new policy_test.go
+    policy_test.go:446: a code_interpreter container_id: passed, and the upstream gets {"input":"x","model":"gpt-5.5","store":false,"tools":[{"contain
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema
+FAIL
+
+## sed 's/"files": refused, //'
+$ go test -count=1 ./internal/schema/   # old policy_test.go
+ok  	github.com/dbabi/agent-gateway/internal/schema
+$ go test -count=1 ./internal/schema/   # new policy_test.go
+    policy_test.go:446: files in an Anthropic server tool: passed, and the upstream gets {"model":"claude-opus-5-5","max_tokens":1,"messages":[],"tool
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema
+FAIL
+
+## sed 's/"container_id": refused, "file_ids": refused,/"container_id": refused,/'
+$ go test -count=1 ./internal/schema/   # old policy_test.go
+ok  	github.com/dbabi/agent-gateway/internal/schema
+$ go test -count=1 ./internal/schema/   # new policy_test.go
+    policy_test.go:446: code_interpreter file_ids: passed, and the upstream gets {"input":"x","model":"gpt-5.5","store":false,"tools":[{"container":{"
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema
+FAIL
+
+## sed 's/if allowed("computer_use") {/if true {/'
+$ go test -count=1 ./internal/schema/   # old policy_test.go
+ok  	github.com/dbabi/agent-gateway/internal/schema
+$ go test -count=1 ./internal/schema/   # new policy_test.go
+    policy_test.go:283: a screenshot, default policy: refusal <nil>, want block_type at /input/1/type
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema
+FAIL
+
+## sed 's/, "function": refused//'
+$ go test -count=1 ./internal/schema/   # old policy_test.go
+ok  	github.com/dbabi/agent-gateway/internal/schema
+$ go test -count=1 ./internal/schema/   # new policy_test.go
+    policy_test.go:446: a function schema in a server tool: passed, and the upstream gets {"input":"x","model":"gpt-5.5","store":false,"tools":[{"func
+    policy_test.go:446: a function schema in a Chat server tool: passed, and the upstream gets {"messages":[],"model":"gpt-5.4-mini","store":false,"to
+    policy_test.go:446: a function schema in an Anthropic server tool: passed, and the upstream gets {"model":"claude-opus-5-5","max_tokens":1,"messag
+    policy_test.go:446: a function schema in a namespace's server tool: passed, and the upstream gets {"input":"x","model":"gpt-5.5","store":false,"to
+    policy_test.go:446: a function schema in an additional_tools item: passed, and the upstream gets {"input":[{"role":"developer","tools":[{"function
+    policy_test.go:446: a function schema in a search result: passed, and the upstream gets {"input":[{"call_id":"c","execution":"client","status":"co
+    policy_test.go:446: a function schema in an mcp_toolset: passed, and the upstream gets {"model":"claude-opus-5-5","max_tokens":1,"messages":[],"mc
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema
+FAIL
+
+## sed 's/, "tools": refused//'
+$ go test -count=1 ./internal/schema/   # old policy_test.go
+ok  	github.com/dbabi/agent-gateway/internal/schema
+$ go test -count=1 ./internal/schema/   # new policy_test.go
+    policy_test.go:446: a tools list in a server tool: passed, and the upstream gets {"input":"x","model":"gpt-5.5","store":false,"tools":[{"tools":[{
+    policy_test.go:446: a tools list in an Anthropic server tool: passed, and the upstream gets {"model":"claude-opus-5-5","max_tokens":1,"messages":[
+    policy_test.go:446: an mcp_toolset's pinned tool listing: passed, and the upstream gets {"model":"claude-opus-5-5","max_tokens":1,"messages":[],"m
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema
+FAIL

@@ -1,0 +1,34 @@
+# go test -count=1 -run 'TestServerToolConfig' -v ./internal/schema/
+# before (review of #46): internal/schema/schema.go as at 52a1e7a (this branch), with this commit's test. A server tool's
+# function or tools key holds a schema the URL scan skips by its position. Each failure shows what Validate passes on to
+# the upstream (Checked.Body). Fake ids only: no key, session key or canary.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 15.50 26.95 30.38
+=== RUN   TestServerToolConfig
+    policy_test.go:450: a code_interpreter container id: refused, field at /tools/0/container, and nothing goes upstream
+    policy_test.go:450: code_interpreter container file_ids: refused, field at /tools/0/container/file_ids, and nothing goes upstream
+    policy_test.go:450: file_search vector_store_ids: refused, field at /tools/0/vector_store_ids, and nothing goes upstream
+    policy_test.go:450: a container id in a Codex namespace: refused, field at /tools/0/tools/0/container, and nothing goes upstream
+    policy_test.go:450: a container id in tool_choice.tools: refused, field at /tool_choice/tools/0/container, and nothing goes upstream
+    policy_test.go:450: a container id in an Anthropic server tool: refused, field at /tools/0/container, and nothing goes upstream
+    policy_test.go:450: a schema in a server tool: refused, field at /tools/0/parameters, and nothing goes upstream
+    policy_test.go:450: a code_interpreter container_id: refused, field at /tools/0/container_id, and nothing goes upstream
+    policy_test.go:450: code_interpreter file_ids: refused, field at /tools/0/file_ids, and nothing goes upstream
+    policy_test.go:450: files in an Anthropic server tool: refused, field at /tools/0/files, and nothing goes upstream
+    policy_test.go:450: an input_schema in an Anthropic server tool: refused, field at /tools/0/input_schema, and nothing goes upstream
+    policy_test.go:446: a function schema in a server tool: passed, and the upstream gets {"input":"x","model":"gpt-5.5","store":false,"tools":[{"function":{"parameters":{"file_id":"file_1","url":"https://x.example"}},"type":"web_search"}]}
+    policy_test.go:446: a tools list in a server tool: passed, and the upstream gets {"input":"x","model":"gpt-5.5","store":false,"tools":[{"tools":[{"parameters":{"url":"https://x.example"}}],"type":"web_search"}]}
+    policy_test.go:446: a function schema in a Chat server tool: passed, and the upstream gets {"messages":[],"model":"gpt-5.4-mini","store":false,"tools":[{"function":{"parameters":{"file_id":"file_1","url":"https://x.example"}},"type":"web_search"}]}
+    policy_test.go:446: a function schema in an Anthropic server tool: passed, and the upstream gets {"model":"claude-opus-5-5","max_tokens":1,"messages":[],"tools":[{"type":"web_search_20250305","name":"web_search","function":{"parameters":{"url":"https://x.example"}}}]}
+    policy_test.go:446: a tools list in an Anthropic server tool: passed, and the upstream gets {"model":"claude-opus-5-5","max_tokens":1,"messages":[],"tools":[{"type":"web_search_20250305","name":"web_search","tools":[{"input_schema":{"url":"https://x.example"}}]}]}
+    policy_test.go:446: a function schema in a namespace's server tool: passed, and the upstream gets {"input":"x","model":"gpt-5.5","store":false,"tools":[{"name":"n","tools":[{"function":{"parameters":{"file_id":"file_1","url":"https://x.example"}},"type":"web_search"}],"type":"namespace"}]}
+    policy_test.go:446: a function schema in an additional_tools item: passed, and the upstream gets {"input":[{"role":"developer","tools":[{"function":{"parameters":{"file_id":"file_1","url":"https://x.example"}},"type":"web_search"}],"type":"additional_tools"}],"model":"gpt-5.5","store":false}
+    policy_test.go:446: a function schema in a search result: passed, and the upstream gets {"input":[{"call_id":"c","execution":"client","status":"completed","tools":[{"function":{"parameters":{"file_id":"file_1","url":"https://x.example"}},"type":"web_search"}],"type":"tool_search_output"}],"model":"gpt-5.5","store":false}
+    policy_test.go:446: a function schema in an mcp_toolset: passed, and the upstream gets {"model":"claude-opus-5-5","max_tokens":1,"messages":[],"mcp_servers":[{"type":"url","url":"https://mcp.example/sse","name":"m"}],
+        			"tools":[{"type":"mcp_toolset","mcp_server_name":"m","function":{"parameters":{"url":"https://x.example"}}}]}
+    policy_test.go:446: an mcp_toolset's pinned tool listing: passed, and the upstream gets {"model":"claude-opus-5-5","max_tokens":1,"messages":[],"mcp_servers":[{"type":"url","url":"https://mcp.example/sse","name":"m"}],
+        			"tools":[{"type":"mcp_toolset","mcp_server_name":"m","tools":[{"name":"f","input_schema":{"url":"https://x.example"}}]}]}
+    policy_test.go:458: a new container passes, and the upstream gets {"input":"x","model":"gpt-5.5","store":false,"tools":[{"container":{"memory_limit":"4g","type":"auto"},"type":"code_interpreter"}]}
+--- FAIL: TestServerToolConfig (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.163s
+FAIL

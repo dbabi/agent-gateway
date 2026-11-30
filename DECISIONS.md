@@ -117,3 +117,47 @@ Each decision, and why. Newest last.
     the connection closes. `HEAD /anthropic/api/hello` with a body is a 404, not the probe. The server's
     `ReadTimeout` is `body_timeout_s`, a last bound for any body no handler reads; `readBody` lifts its own deadline
     for the reply, so a stream outlives it. There is no `WriteTimeout`: it would cut a long stream.
+26. **Each server-tool family's output, sent back on a later turn, has a closed schema of its own** (#44). The
+    gateway picked a family by a type's name prefix and checked the blocks and items against one loose schema per
+    vendor, before the client's own types. With `tool_search` allowed, Codex's own `tool_search_call` reached that
+    schema, so every Codex turn after a client search got a 400 and skipped the URL scan. Code execution's
+    sub-tools, MCP's `mcp_tool_use` and OpenAI's `computer_call` matched no family, and fields the vendors send
+    (`is_error`, `revised_prompt`) were refused while the rest stayed open. Now a client type is checked as the
+    client's first. Each family's blocks, citations and items are listed by type, with the family that made them (a
+    `server_tool_use` by its name, sub-tools included), and each is closed: in the shapes of the SDKs generated from
+    the vendors' OpenAPI specs (openai-python `ResponseInputItemParam` at d46cf5b and anthropic-sdk-typescript
+    `BetaContentBlockParam` at 3ece9e3, read on github.com), and the types Claude Code 2.1.332 and Codex 0.172.0 read.
+    That includes a server tool's `caller` (programmatic tool calling), image generation's settings, a batch of
+    computer `actions`, and OpenAI's server-run `tool_search_call` and `tool_search_output`: with `tool_search`
+    allowed they may say `"execution":"server"` with a null `call_id`, and are checked as the client's are, so the URL
+    scan reads them and the output's tools are a tools list. A field the vendor may send as null may come back null.
+    A fetched document must be inline, never a `url` source. An MCP result's text may come back with `citations:
+    null`, and a citation in it is refused. `computer_call_output`, the client's screenshot, passes only with
+    `computer_use` allowed. Limit: a field a vendor adds later gets a 400 on the next turn. Not listed: MCP tool-list
+    pinning (an `mcp_tool_listing` block, which the SDK added with the `mcp-client-2026-09-15` beta, one the gateway
+    does not forward), and OpenAI's `file_path` annotation, whose tool the SDK does not name.
+27. **`tool_choice.tools` is a tools list, and the URL scan skips by position** (#45). OpenAI's `allowed_tools`
+    listed any value, so a server tool or an MCP server (`server_url`) passed there under the default policy, and
+    no audit record named it. Its entries now get the same check as the body's own tools list, so a server tool
+    there is the policy's to allow and is recorded; that keeps a server tool usable there when allowed, where
+    names-only references would refuse it. The URL scan skipped any path with a `tools` segment that ended in
+    `parameters` or `input_schema`, and any object typed like a server tool's output wherever it sat. A client
+    tool's schema is now opaque only at its own positions (an entry of the body's tools list, an input item's, or a
+    namespace's, and Chat's `function.parameters`). The scan knows those positions by their shape alone, so the
+    schemas let no other entry hold those keys: a server tool may hold none of them (28). A replay is skipped only
+    where the schemas route one (`replayAt`): message content and its citations, input items and their annotations.
+    So a URL under `tool_choice.tools[0].parameters` or in a citation outside those places is refused.
+28. **An allowed server tool's config names no vendor-side state** (#46). Only the URL scan ran over it, so with
+    `code_interpreter` allowed, `{"container":"cntr_..."}` reused an existing container and `container.file_ids`
+    attached Files API objects from the whole org, and `file_search`'s `vector_store_ids` searched any vector store.
+    Now, wherever a tools list holds an allowed server tool (namespaces, search results, `tool_choice.tools`), its
+    `container` must be a new one, `{"type":"auto"}` (with `memory_limit`), and a container id, `file_ids`, `files`,
+    `container_id` and `vector_store_ids` are refused with 403 `field`, as `never` refuses `container` at the top. So
+    are `parameters`, `input_schema`, `function` and `tools`: a server tool has no schema or tools list of its own,
+    and the URL scan skips a client tool's schema under those keys by their position, whatever the entry, so a URL or
+    a file id there would reach the vendor unscanned. That also refuses Anthropic's pinned MCP tool listing
+    (`mcp_toolset.tools`), which came with a beta the gateway does not forward (26). The rest of the config stays the
+    vendor's to check, and the URL scan reads it. No policy field lists vector stores, so `file_search` can
+    search none: an operator-listed one would need a new field. Limit: a replayed `code_interpreter_call` names its
+    `container_id`, and OpenAI's auto mode may reuse an active container named in the context, so an agent that
+    knows another container's id can still reach it with `code_interpreter` allowed.

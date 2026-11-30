@@ -1,0 +1,18 @@
+# go test -count=1 -run 'TestServerToolConfig' -v ./internal/schema/
+# before the fix (#46): internal/schema/schema.go as at 4708f78 (this branch, #44 and #45 fixed), with this branch's test.
+# Each failure shows what Validate passes on to the upstream (Checked.Body). Fake ids only: no key, session key or canary.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 42.97 30.92 29.20
+=== RUN   TestServerToolConfig
+    policy_test.go:379: a code_interpreter container id: passed, and the upstream gets {"input":"x","model":"gpt-5.5","store":false,"tools":[{"container":"cntr_1","type":"code_interpreter"}]}
+    policy_test.go:379: code_interpreter container file_ids: passed, and the upstream gets {"input":"x","model":"gpt-5.5","store":false,"tools":[{"container":{"file_ids":["file_1"],"type":"auto"},"type":"code_interpreter"}]}
+    policy_test.go:379: file_search vector_store_ids: passed, and the upstream gets {"input":"x","model":"gpt-5.5","store":false,"tools":[{"max_num_results":5,"type":"file_search","vector_store_ids":["vs_1"]}]}
+    policy_test.go:379: a container id in a Codex namespace: passed, and the upstream gets {"input":"x","model":"gpt-5.5","store":false,"tools":[{"name":"n","tools":[{"container":"cntr_1","type":"code_interpreter"}],"type":"namespace"}]}
+    policy_test.go:379: a container id in tool_choice.tools: passed, and the upstream gets {"input":"x","model":"gpt-5.5","store":false,"tool_choice":{"mode":"auto","tools":[{"container":"cntr_1","type":"code_interpreter"}],"type":"allowed_tools"}}
+    policy_test.go:379: a container id in an Anthropic server tool: passed, and the upstream gets {"model":"claude-opus-5-5","max_tokens":1,"messages":[],
+        			"tools":[{"type":"code_execution_20250825","name":"code_execution","container":"container_1"}]}
+    policy_test.go:379: a schema in a server tool: passed, and the upstream gets {"input":"x","model":"gpt-5.5","store":false,"tools":[{"parameters":{"properties":{"url":{"default":"https://x.example"}}},"type":"web_search"}]}
+    policy_test.go:391: a new container passes, and the upstream gets {"input":"x","model":"gpt-5.5","store":false,"tools":[{"container":{"memory_limit":"4g","type":"auto"},"type":"code_interpreter"}]}
+--- FAIL: TestServerToolConfig (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.729s
+FAIL
