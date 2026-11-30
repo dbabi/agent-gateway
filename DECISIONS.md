@@ -280,3 +280,11 @@ Each decision, and why. Newest last.
     roots and its two directories. The build stage still builds both, so a default build compiles a stand-in it does
     not ship. CI's docker job lists the image's files and fails if `fake-upstream` is one of them. On disk the
     gateway is 6.8 MB for linux/arm64 and 7.3 MB for amd64 (`results/docker/image-contents/`).
+42. **The e2e run checks the session key upstream itself** (#71). README.md says no upstream request carried the
+    placeholder, but the script checked only the stand-in's key verdict, so the claim rested on the gateway's own canary
+    scan, the code under test. Now the stand-in, which sees every byte, gets the session key (`-placeholder`) and logs
+    for each request whether it carried it raw: in any header value, the auth headers included, which its record leaves
+    out, the host, the path and query, or the body. Its log never holds the key: where a request put it in a field the
+    log copies, such as the query, the line has `<placeholder>`. The script fails on a request so flagged, or with no
+    flag at all, on the key in a recorded request, and on an Anthropic request with `Authorization` or an OpenAI one with
+    `x-api-key`. Limit: only the raw key counts, and a header name is not read (net/http changes its case).

@@ -1,0 +1,42 @@
+# Mutants of fake-upstream's placeholder verdict (#71), each applied to a copy of this branch, then TestPlaceholder.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 341.54 204.87 106.76
+
+## the log line keeps the placeholder in a field the request chose
+# sed -i '' '/line = bytes.ReplaceAll(line, \[\]byte(s.placeholder)/d' cmd/fake-upstream/main.go
+# 114d113
+# < 			line = bytes.ReplaceAll(line, []byte(s.placeholder), []byte("<placeholder>"))
+# go test -count=1 -run 'TestPlaceholder$' ./cmd/fake-upstream/
+--- FAIL: TestPlaceholder (0.01s)
+    main_test.go:96: the log holds the placeholder
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/fake-upstream	0.311s
+FAIL
+
+## the verdict skips the host, the path and the query
+# sed -i '' 's/strings.Contains(r.Host, s.placeholder) || strings.Contains(r.RequestURI, s.placeholder) || //' cmd/fake-upstream/main.go
+# 151c151
+# < 	if strings.Contains(r.Host, s.placeholder) || strings.Contains(r.RequestURI, s.placeholder) || bytes.Contains(body, []byte(s.placeholder)) {
+# ---
+# > 	if bytes.Contains(body, []byte(s.placeholder)) {
+# go test -count=1 -run 'TestPlaceholder$' ./cmd/fake-upstream/
+--- FAIL: TestPlaceholder (0.01s)
+    main_test.go:102: in the query: log line "{\"auth\":\"ok:fbd98aca\",\"authorization\":false,\"beta\":null,\"headers\":[\"accept-encoding\",\"content-length\",\"user-agent\",\"x-api-key\"],\"len\":2,\"method\":\"POST\",\"mode\":\"\",\"n\":7,\"path\":\"/v1/messages\",\"placeholder\":false,\"query\":\"beta=<placeholder>\",\"sha256\":\"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\",\"vendor\":\"anthropic\"}", want placeholder true
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/fake-upstream	0.250s
+FAIL
+
+## the verdict reads no header value
+# sed -i '' 's/if strings.Contains(v, s.placeholder) {/if strings.Contains(v, s.placeholder+"!") {/' cmd/fake-upstream/main.go
+# 156c156
+# < 			if strings.Contains(v, s.placeholder) {
+# ---
+# > 			if strings.Contains(v, s.placeholder+"!") {
+# go test -count=1 -run 'TestPlaceholder$' ./cmd/fake-upstream/
+--- FAIL: TestPlaceholder (0.01s)
+    main_test.go:102: in a forwarded header: log line "{\"auth\":\"ok:fbd98aca\",\"authorization\":false,\"beta\":null,\"headers\":[\"accept-encoding\",\"content-length\",\"user-agent\",\"x-api-key\"],\"len\":2,\"method\":\"POST\",\"mode\":\"\",\"n\":3,\"path\":\"/v1/messages\",\"placeholder\":false,\"query\":\"\",\"sha256\":\"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\",\"vendor\":\"anthropic\"}", want placeholder true
+    main_test.go:102: in a second x-api-key: log line "{\"auth\":\"ok:fbd98aca\",\"authorization\":false,\"beta\":null,\"headers\":[\"accept-encoding\",\"content-length\",\"user-agent\",\"x-api-key\"],\"len\":2,\"method\":\"POST\",\"mode\":\"\",\"n\":4,\"path\":\"/v1/messages\",\"placeholder\":false,\"query\":\"\",\"sha256\":\"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\",\"vendor\":\"anthropic\"}", want placeholder true
+    main_test.go:102: in Authorization to anthropic: log line "{\"auth\":\"ok:fbd98aca\",\"authorization\":true,\"beta\":null,\"headers\":[\"accept-encoding\",\"authorization\",\"content-length\",\"user-agent\",\"x-api-key\"],\"len\":2,\"method\":\"POST\",\"mode\":\"\",\"n\":5,\"path\":\"/v1/messages\",\"placeholder\":false,\"query\":\"\",\"sha256\":\"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\",\"vendor\":\"anthropic\"}", want placeholder true
+    main_test.go:102: in x-api-key to openai: log line "{\"auth\":\"ok:5345ac47\",\"authorization\":true,\"beta\":null,\"headers\":[\"accept-encoding\",\"authorization\",\"content-length\",\"user-agent\",\"x-api-key\"],\"len\":2,\"method\":\"POST\",\"mode\":\"\",\"n\":6,\"path\":\"/v1/responses\",\"placeholder\":false,\"query\":\"\",\"sha256\":\"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\",\"vendor\":\"openai\"}", want placeholder true
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/fake-upstream	0.597s
+FAIL

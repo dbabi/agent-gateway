@@ -1,0 +1,51 @@
+# TMPDIR=/tmp/agent-gateway-fix-71 bash results/harness/placeholder-check/run.sh TREE, TREE this branch: the judge with
+# the placeholder checks, and the stand-in with -placeholder. The clean gateway passes, and every leaky one fails.
+# the judge: scripts/e2e-cli.sh lines 134 to 153
+# the stand-in runs with -placeholder
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 497.88 211.66 104.90
+
+## a clean gateway
+{"vendor":"anthropic","auth":"ok:<fingerprint>","authorization":false,"headers":["accept","anthropic-version","content-length","content-type","user-agent","x-api-key"],"placeholder":false}
+{"vendor":"openai","auth":"ok:<fingerprint>","authorization":true,"headers":["accept","authorization","content-length","content-type","user-agent"],"placeholder":false}
+PASS
+
+## the session key in the body
+{"vendor":"anthropic","auth":"ok:<fingerprint>","authorization":false,"headers":["accept","anthropic-version","content-length","content-type","user-agent","x-api-key"],"placeholder":true}
+{"vendor":"openai","auth":"ok:<fingerprint>","authorization":true,"headers":["accept","authorization","content-length","content-type","user-agent"],"placeholder":false}
+a request carried the session key upstream
+a recorded request holds the session key
+FAIL: see $SCRATCH/the session key in the body/run
+
+## the session key in a forwarded header
+{"vendor":"anthropic","auth":"ok:<fingerprint>","authorization":false,"headers":["accept","anthropic-version","content-length","content-type","user-agent","x-api-key"],"placeholder":true}
+{"vendor":"openai","auth":"ok:<fingerprint>","authorization":true,"headers":["accept","authorization","content-length","content-type","user-agent"],"placeholder":false}
+a request carried the session key upstream
+a recorded request holds the session key
+FAIL: see $SCRATCH/the session key in a forwarded header/run
+
+## the session key as a second x-api-key
+{"vendor":"anthropic","auth":"ok:<fingerprint>","authorization":false,"headers":["accept","anthropic-version","content-length","content-type","user-agent","x-api-key"],"placeholder":true}
+{"vendor":"openai","auth":"ok:<fingerprint>","authorization":true,"headers":["accept","authorization","content-length","content-type","user-agent"],"placeholder":false}
+a request carried the session key upstream
+FAIL: see $SCRATCH/the session key as a second x-api-key/run
+
+## the session key in the query
+{"vendor":"anthropic","auth":"ok:<fingerprint>","authorization":false,"headers":["accept","anthropic-version","content-length","content-type","user-agent","x-api-key"],"placeholder":true}
+{"vendor":"openai","auth":"ok:<fingerprint>","authorization":true,"headers":["accept","authorization","content-length","content-type","user-agent"],"placeholder":false}
+a request carried the session key upstream
+a recorded request holds the session key
+FAIL: see $SCRATCH/the session key in the query/run
+
+## the agent's Authorization to Anthropic
+{"vendor":"anthropic","auth":"ok:<fingerprint>","authorization":true,"headers":["accept","anthropic-version","authorization","content-length","content-type","user-agent","x-api-key"],"placeholder":true}
+{"vendor":"openai","auth":"ok:<fingerprint>","authorization":true,"headers":["accept","authorization","content-length","content-type","user-agent"],"placeholder":false}
+a request carried the session key upstream
+a request carried the other vendor's auth header
+FAIL: see $SCRATCH/the agent's Authorization to Anthropic/run
+
+## the agent's x-api-key to OpenAI
+{"vendor":"anthropic","auth":"ok:<fingerprint>","authorization":false,"headers":["accept","anthropic-version","content-length","content-type","user-agent","x-api-key"],"placeholder":false}
+{"vendor":"openai","auth":"ok:<fingerprint>","authorization":true,"headers":["accept","authorization","content-length","content-type","user-agent","x-api-key"],"placeholder":true}
+a request carried the session key upstream
+a request carried the other vendor's auth header
+FAIL: see $SCRATCH/the agent's x-api-key to OpenAI/run

@@ -81,7 +81,7 @@ The script does not run staticcheck or govulncheck. The `lint` job in [CI](#ci) 
 The unit tests are Go tests in each package.
 They need only Go, and none of them skips.
 They touch only this machine: every server listens on `127.0.0.1` or on a Unix socket under `/tmp`, and every key is fake.
-At the time of writing there are 84 top-level tests, 4 fuzz tests and 5 benchmarks, in 9 packages. `go test -list . ./...` lists them.
+At the time of writing there are 85 top-level tests, 4 fuzz tests and 5 benchmarks, in 9 packages. `go test -list . ./...` lists them.
 
 To run one package, or one test:
 
@@ -93,7 +93,7 @@ go test -race -count=1 -run '^TestRefusals$' -v ./internal/gateway/
 | Package | Tests | What they check |
 |---|---|---|
 | `cmd/agent-gateway` | `TestServe`, `TestListenerStops`, `TestRun`, `TestBind`, `TestBindLiveSocket`, `TestShutdownHonorsBudget`, `TestShutdownStopsEveryListener`, `TestLimit` | The whole binary from a config file: `check`, the gateway on a Unix socket (mode 0600) and on loopback TCP, the real key reaching the upstream, the `forward` relay, and a CONNECT tunnel with the session key that carries TLS to a stand-in registry. The audit log gets start, request, tunnel and stop records, with no key in them. When the proxy's listener stops on its own, the gateway goes on serving, and `serve` then returns an error, so the process does not exit 0. `mint` and `version` work, and bad arguments fail. Binding refuses a regular file and a non-loopback address, replaces a stale socket, and sets the socket mode. A second bind, or a second `serve` whose TCP port is taken, on a socket that a listener still serves fails with `is in use`, and the first listener still gets the next dial. The connection cap holds a new connection until another one closes. With every slot held, one connection idle and one mid-request, `Shutdown` returns at its 500 ms budget. While one listener drains a request in flight, the others, the proxy's included, refuse new connections, and their idle keep-alive connections are closed. |
-| `cmd/fake-upstream` | `TestVendor` | The stand-in accepts each vendor's key on that vendor's paths only, streams a Responses reply, and echoes the key in its `echo-400` mode. Its log holds the key verdicts but never a key. Its record leaves out the auth headers. |
+| `cmd/fake-upstream` | `TestVendor`, `TestPlaceholder` | The stand-in accepts each vendor's key on that vendor's paths only, streams a Responses reply, and echoes the key in its `echo-400` mode. Its log holds the key verdicts but never a key. Its record leaves out the auth headers. With `-placeholder`, each log line says whether its request carried the session key: in the body, a forwarded header, a second `x-api-key`, `Authorization` to Anthropic, `x-api-key` to OpenAI, or the query. No line holds the session key, not even in the query it logs. |
 | `internal/audit` | `TestWrite`, `TestForbid`, `TestOpen` | One JSON line per record, with a UTC timestamp. A record that holds a forbidden value, raw or nested, becomes an `audit_redacted` line, and the write fails. A value under 8 bytes is never forbidden. The file is appended to, with mode 0600. |
 | `internal/canary` | `TestMint`, `TestSet`, `TestScanForms`, `TestScanTools`, `TestScanAfterPipe`, `TestScanStream`, `TestScanLarge`, `FuzzScan` | Minted session keys: format, length and uniqueness, and which values count as canaries. The scanner finds a canary raw, in JSON, split across lines or quoted pieces, in base64 (standard or URL-safe, at any offset, wrapped at 76 columns), and in hex (either case, `0x` lists, `\x` escapes, spaced). It finds one split across numbered lines (`cat -n`, `grep -n` and its `-A` context lines, the Read tool's arrow) and in `xxd` (`-e` too, at each size of its short last group) and `hexdump -C` dumps, also as a tool result in a JSON string. `TestScanAfterPipe` puts a piped command on a dump's first line, at every distance up to past the text column's cap. `TestScanTools` runs the installed `cat -n`, `nl`, `grep -n` (also `-A2` and `-C2`), `rg -n -A2` and `-C2`, `xxd` (also `-g1`, `-c64`, `-e` and `-e -g8`) and `hexdump -C` on files that hold a canary, each dump also at 16 file sizes and after a piped command, and skips a tool that is missing. It finds a canary cut across two writes, and across the pieces it splits a large write into. It does not fire on another canary, a prefix or a part, nor on a canary split by a word, a number inside a line or a hex word. |
 | `internal/config` | `TestParse`, `TestParseRefuses`, `TestCapOverflowRejected`, `TestLoad` | Parsing and defaults, keys from `key_env` (trimmed) or `key_file`, lowercased proxy entries, and NAT64 prefixes. It refuses a NAT64 prefix of a length RFC 6052 does not allow, an IPv4 one and an address with no length. It refuses: unknown fields and trailing data; a listener on `0.0.0.0`, a LAN address, `localhost` or a relative socket path; a socket mode open to others; no audit log; plain HTTP to a host that is not in `unsafe_test_hosts`; an unknown vendor; no key source, two key sources, or a missing key file; a test host off loopback; a short session key or a repeated session name; an unknown server tool, or `mcp` in `server_tools`; a vendor or an IP literal on the proxy list; a negative cap, or one past its most, such as `max_reply_bytes` 2^63-1 or `body_timeout_s` 9300000000 (each cap at its most is taken); a real key used as a session key; a key with a control byte. A vendor with no key gets a warning, not an error. |
@@ -179,7 +179,7 @@ CODEX=/path/to/codex scripts/e2e-cli.sh
 | 1. Check | Checks both CLI versions against the pins, and that the three ports are free. |
 | 2. Build | Builds `agent-gateway` and `fake-upstream` into a temporary directory. |
 | 3. Keys | Makes two random keys in the vendors' formats. The gateway uses them as its real keys, and the stand-in accepts only them. Mints a session key. |
-| 4. Start | Starts the stand-in on `127.0.0.1:18129`. Starts the gateway on `127.0.0.1:18120` and a Unix socket, with the proxy on `127.0.0.1:18121` and one session. Both vendors point at the stand-in through `unsafe_test_hosts`, so the gateway reaches it through the same pinned dialer it uses for a vendor, over plain HTTP. |
+| 4. Start | Starts the stand-in on `127.0.0.1:18129`, with the session key as its `-placeholder`. Starts the gateway on `127.0.0.1:18120` and a Unix socket, with the proxy on `127.0.0.1:18121` and one session. Both vendors point at the stand-in through `unsafe_test_hosts`, so the gateway reaches it through the same pinned dialer it uses for a vendor, over plain HTTP. |
 | 5. Run the CLIs | Runs each CLI once, with an empty `HOME` and only the variables it needs, on the prompt `Say hi, then run: echo hi`. Claude Code gets `ANTHROPIC_BASE_URL=http://127.0.0.1:18120/anthropic` and the session key as `ANTHROPIC_API_KEY`. Codex gets a `config.toml` with a model provider at `http://127.0.0.1:18120/openai/v1`, on the Responses API, and the session key in `GW_SESSION_KEY`. That config turns off web search, apps, skill search, analytics and feedback. |
 | 6. Tool turn | The stand-in answers each CLI's first turn with a tool call, so each CLI runs `echo hi` and sends a second request. Claude Code runs with `--dangerously-skip-permissions`, and Codex with `-s read-only`. The stand-in's tool call asks only for `echo hi`. |
 | 7. Keep | Copies the logs and outputs to `results/e2e-cli/<UTC time>/`. Fails if any of those files holds one of the three keys. Writes `summary.txt`. |
@@ -193,11 +193,14 @@ CODEX=/path/to/codex scripts/e2e-cli.sh
 | A request reached the stand-in | `no request reached the stand-in` |
 | Every request carried a key the stand-in accepts | `a request reached the stand-in without the right key` |
 | Each vendor got a request with its own key | `no anthropic request carried the injected key`, or the same for `openai` |
+| No request carried the session key: the stand-in saw it in no header, URL or body | `a request carried the session key upstream` |
+| No request the stand-in recorded holds the session key | `a recorded request holds the session key` |
+| No Anthropic request carried `Authorization`, and no OpenAI request `x-api-key` | `a request carried the other vendor's auth header` |
 | Both CLIs exited 0 | `claude exited <status>`, or the same for `codex` |
 | Both CLIs printed the stand-in's reply, `agent-gateway fake upstream reply` | `claude did not print the stand-in's reply`, or the same for `codex` |
 
-- The stand-in checks the key on every request and logs its verdict: `ok:<fingerprint>`, `bad` or `none`. The fingerprint is the first 8 hex digits of the key's SHA-256. The stand-in never logs the key.
-- A passing run ends with `PASS: both CLIs ran through the gateway; every upstream request carried the injected key (<run directory>)` and exits 0.
+- The stand-in checks the key on every request and logs its verdict: `ok:<fingerprint>`, `bad` or `none`. The fingerprint is the first 8 hex digits of the key's SHA-256. The stand-in never logs the key. With `-placeholder`, it also logs whether the request carried the session key anywhere, raw: its `placeholder` member. A missing member fails the check too. The session key never reaches the log: where a request put it in a field the log copies, such as the query, the log has `<placeholder>`.
+- A passing run ends with `PASS: both CLIs ran through the gateway; every upstream request carried the injected key, none the session key (<run directory>)` and exits 0.
 - A failing run prints one line per failed check, then `FAIL: see <run directory>`, and exits 1.
 - With `-record`, a failing run is not recorded, so the corpus stays as it was. If the run passes but `TestReplay` fails on the record, the corpus stays as it was too: the script prints `FAIL: the run passed, but its replay corpus was not recorded (see above)` and exits 1. See [Troubleshooting](#troubleshooting).
 - A wrong CLI version or a busy port stops the run before it starts, with exit 1 and no run directory.
@@ -209,7 +212,7 @@ The run directory, `results/e2e-cli/<UTC time>/`, holds:
 | File | Holds |
 |---|---|
 | `summary.txt` | The CLI versions and exit statuses, the two key fingerprints, the stand-in's requests counted by vendor, method, path and key verdict, and the gateway's audit records counted by type, decision, `what` and outcome |
-| `upstream.jsonl` | The stand-in's log, one line per request: vendor, method, path, query, key verdict, header names, betas, body length and SHA-256. No key and no body. |
+| `upstream.jsonl` | The stand-in's log, one line per request: vendor, method, path, query, key verdict, header names, betas, body length and SHA-256, and whether the request carried the session key. No key and no body. |
 | `audit.jsonl` | The gateway's audit log |
 | `claude.out`, `codex.out` | Each CLI's output |
 | `gateway.err` | The gateway's log |
@@ -268,7 +271,6 @@ If the gateway refuses something the new version needs, that CLI fails, and `gat
 
 - **The real vendors, and TLS to them.** The upstream is the stand-in, over plain HTTP ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
 - **The proxy.** The CLIs get no `HTTPS_PROXY`, so no traffic goes through it. The Docker quickstart's probes cover it.
-- **That the session key stayed out of every upstream request.** The script checks the key verdict only. It does not search the recorded requests for the session key ([#71](https://github.com/dbabi/agent-gateway/issues/71)).
 - **Every request shape.** Neither CLI sent `count_tokens` or Chat Completions in the recorded runs, so only unit tests cover those. No recorded Codex turn ran a tool search, so the corpus has no `tool_search_call` or `tool_search_output` item ([#63](https://github.com/dbabi/agent-gateway/issues/63)).
 - **Linux, and CI.** Every recorded run was on macOS. A CI job is planned ([#13](https://github.com/dbabi/agent-gateway/issues/13)).
 
