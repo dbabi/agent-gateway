@@ -1,0 +1,72 @@
+# Mutants of the code #68's tests cover, each applied to a copy of this branch, then the tests that should catch it.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 45.87 34.61 25.99
+
+## the value cap one past MaxValues
+# sed -i '' 's/values > 0 \&\& n > values {/values > 0 \&\& n > values+1 {/' internal/schema/json.go
+# 50c50
+# < 		if n++; values > 0 && n > values {
+# ---
+# > 		if n++; values > 0 && n > values+1 {
+# go test -count=1 -run TestValidate$ ./internal/schema/
+--- FAIL: TestValidate (0.14s)
+    schema_test.go:120: MaxValues+1 JSON values: {What:field Ptr:/ Name: Wording:the request body must be a JSON object Limit:0}, want what field ptr / wording "the request body holds more than 262144 JSON values"
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.439s
+FAIL
+
+## the value cap one short of MaxValues
+# sed -i '' 's/values > 0 \&\& n > values {/values > 0 \&\& n >= values {/' internal/schema/json.go
+# 50c50
+# < 		if n++; values > 0 && n > values {
+# ---
+# > 		if n++; values > 0 && n >= values {
+# go test -count=1 -run TestValidate$ ./internal/schema/
+--- FAIL: TestValidate (0.10s)
+    schema_test.go:120: MaxValues JSON values: {What:field Ptr:/ Name: Wording:the request body holds more than 262144 JSON values Limit:0}, want what field ptr / wording "the request body must be a JSON object"
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.381s
+FAIL
+
+## no value cap
+# sed -i '' 's/values > 0 \&\& n > values {/false {/' internal/schema/json.go
+# 50c50
+# < 		if n++; values > 0 && n > values {
+# ---
+# > 		if n++; false {
+# go test -count=1 -run TestValidate$|TestRefusals$ ./internal/schema/ ./internal/gateway/
+--- FAIL: TestValidate (0.14s)
+    schema_test.go:120: MaxValues+1 JSON values: {What:field Ptr:/ Name: Wording:the request body must be a JSON object Limit:0}, want what field ptr / wording "the request body holds more than 262144 JSON values"
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.426s
+--- FAIL: TestRefusals (0.10s)
+    gateway_test.go:437: too many values: 400 field "agent-gateway field: the request body must be a JSON object", want 400 field "more than 262144 JSON values"
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.762s
+FAIL
+
+## the proxy opens the tunnel when its connect record fails
+# sed -i '' '169,170d' internal/egress/proxy.go
+# 169,170d168
+# < 		p.refuse(c, s, e.String(), 503, "audit_unavailable", "")
+# < 		return
+# go test -count=1 -run TestProxyAuditDown$ -v ./internal/egress/
+=== RUN   TestProxyAuditDown
+    egress_test.go:367: 200 "", want 503 code=audit_unavailable
+--- FAIL: TestProxyAuditDown (2.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	2.975s
+FAIL
+
+## one body slot more than MaxBodies
+# sed -i '' 's/s.bodies = make(chan struct{}, max(s.Caps.MaxBodies, 1))/s.bodies = make(chan struct{}, max(s.Caps.MaxBodies, 1)+1)/' internal/gateway/gateway.go
+# 99c99
+# < 		s.bodies = make(chan struct{}, max(s.Caps.MaxBodies, 1))
+# ---
+# > 		s.bodies = make(chan struct{}, max(s.Caps.MaxBodies, 1)+1)
+# go test -count=1 -run TestBodySlotWait$ -v ./internal/gateway/
+=== RUN   TestBodySlotWait
+    gateway_test.go:667: the second request, while the first body is read: 200 OK
+--- FAIL: TestBodySlotWait (0.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.681s
+FAIL

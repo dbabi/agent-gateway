@@ -352,6 +352,25 @@ func TestProxyRefusals(t *testing.T) {
 	}
 }
 
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+// No connect record, no tunnel (#68): the refusal is 503 audit_unavailable, and the ClientHello sent with the CONNECT
+// never reaches the echo upstream, so nothing comes back after the refusal.
+func TestProxyAuditDown(t *testing.T) {
+	h := newHarness(t, func(p *Proxy) { p.Audit = audit.New(failWriter{}) })
+	resp, c, br := h.connect(t, "pub.example:443", basic(h.key), record(sni("pub.example"))...)
+	defer c.Close()
+	io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode != 503 || resp.Header.Get("Agent-Gateway-Denial") != "code=audit_unavailable" {
+		t.Fatalf("%d %q, want 503 code=audit_unavailable", resp.StatusCode, resp.Header.Get("Agent-Gateway-Denial"))
+	}
+	if rest, _ := io.ReadAll(br); len(rest) != 0 {
+		t.Fatalf("after the refusal: %q", rest)
+	}
+}
+
 func TestProxyTunnel(t *testing.T) {
 	h := newHarness(t, nil)
 	resp, c, br := h.connect(t, "Pub.Example:443", basic(h.key))

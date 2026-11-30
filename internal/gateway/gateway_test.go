@@ -426,6 +426,8 @@ func TestRefusals(t *testing.T) {
 		{"max_tokens", "/anthropic/v1/messages", `{"model":"claude-haiku-4-5","max_tokens":64001,"messages":[]}`, nil, 403, "max_tokens", "at most 64000"},
 		{"not JSON", "/anthropic/v1/messages", `{"model":`, nil, 400, "field", ""},
 		{"too deep", "/anthropic/v1/messages", strings.Repeat(`{"a":`, 70) + "1" + strings.Repeat("}", 70), nil, 400, "field", "deeper than 64"},
+		{"too many values", "/anthropic/v1/messages", "[" + strings.Repeat("0,", schema.MaxValues-1) + "0]", nil, 400, "field",
+			"more than 262144 JSON values"}, // MaxValues+1: the array and its elements
 		{"a bad encoding", "/anthropic/v1/messages", msg("hi"), map[string]string{"Content-Encoding": "br"}, 400, "field", "Content-Encoding"},
 		{"a broken gzip", "/anthropic/v1/messages", "not gzip", map[string]string{"Content-Encoding": "gzip"}, 400, "field", "Content-Encoding"},
 	} {
@@ -612,6 +614,66 @@ func TestCrossSessionBodySlots(t *testing.T) {
 	}
 	if want := map[string]int{"503 body_slots retry=true": 3, "400 field retry=false": 3}; !maps.Equal(got, want) {
 		t.Errorf("s1's requests: %v, want %v", got, want)
+	}
+}
+
+// With MaxBodies 1, a second body waits for the one body slot until the first is read (#68). Each session's share is
+// 1 too, so the second request is another session's: it takes its share and waits for the slot, not for a share.
+func TestBodySlotWait(t *testing.T) {
+	other := canary.Mint()
+	e := newEnv(t, func(s *Server) {
+		s1 := s.Sessions.All()[0]
+		st, err := session.NewStore([]session.Session{{Name: "s1", Key: s1.Key, Canaries: s1.Canaries}, {Name: "s2", Key: other}}, 4, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Sessions = st
+		s.Audit.Forbid(other)
+		s.Caps.MaxBodies = 1
+	})
+	post := func(key string, body io.Reader) <-chan string {
+		got := make(chan string, 1)
+		go func() {
+			r, _ := http.NewRequest("POST", e.gw.URL+"/anthropic/v1/messages", body)
+			r.Header.Set("X-Api-Key", key)
+			resp, err := http.DefaultClient.Do(r)
+			if err != nil {
+				got <- err.Error()
+				return
+			}
+			resp.Body.Close()
+			got <- resp.Status
+		}()
+		return got
+	}
+	until := func(what string, ok func() bool) {
+		for deadline := time.Now().Add(5 * time.Second); !ok(); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("after 5 s: %s", what)
+			}
+		}
+	}
+	b := msg("hi")
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	first := post(e.key, pr)
+	pw.Write([]byte(b[:len(b)-1])) // all but its last byte: its body is being read
+	until("the first request holds no body slot", func() bool { return len(e.server.bodies) == 1 })
+	second := post(other, strings.NewReader(msg("hi")))
+	share := e.server.shares[e.server.Sessions.Find(other)]
+	until("the second request holds no share", func() bool { return len(share) == 1 || len(second) == 1 })
+	select {
+	case got := <-second:
+		t.Fatalf("the second request, while the first body is read: %s", got)
+	case <-time.After(300 * time.Millisecond):
+	}
+	pw.Write([]byte(b[len(b)-1:]))
+	pw.Close()
+	if got := <-first; got != "200 OK" {
+		t.Errorf("the first request: %s", got)
+	}
+	if got := <-second; got != "200 OK" {
+		t.Errorf("the second request, once the first body was read: %s", got)
 	}
 }
 

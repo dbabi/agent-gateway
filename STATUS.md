@@ -5,9 +5,11 @@ docker build) runs on every push, and the `main` ruleset requires `test` and `li
 the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are the medium-priority #41 to #50, #51 (caps past
 their most are refused), #52 (a second `serve` no longer takes a running gateway's socket), #53 (shutdown keeps its
 10 s budget with every connection slot held), #55, #56 and #57 (`scripts/e2e-cli.sh -record` records only a passing
-run), each with a regression test that failed before its fix, and so are #40 and #54. The other 14 findings are open
-in [milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Work is tracked in issues and on the project
-board; the wiki is synced from `docs/wiki`.
+run), each with a regression test that failed before its fix, and so are #40 and #54. Of the low-priority ones, #68 is
+fixed: the value-count cap, a wait for a full body slot and the proxy's refusal when its audit log is down each have a
+test now (`results/gateway/cap-coverage/`). The other 13 findings are open in
+[milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Work is tracked in issues and on the project board;
+the wiki is synced from `docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)
 
@@ -22,12 +24,13 @@ board; the wiki is synced from `docs/wiki`.
   search results and `tool_choice.tools`, state named in an allowed one's config, and each family's blocks and items
   on a later turn), unknown fields and betas (with the vendor's wording), models, `max_tokens`, bad JSON, depth, value
   count, encodings, body and gunzipped-body caps, read timeout, reply caps (buffered and streamed), per-session request
-  and tunnel caps, the box-wide connection cap, and listener limits. Canaries are tested raw, split, split across
+  and tunnel caps, bodies checked at once (a second body waits for the slot), the box-wide connection cap, and listener
+  limits. Canaries are tested raw, split, split across
   numbered lines (`cat -n`, `nl`, `grep -n` with context lines), in `xxd` (`-e` too) and `hexdump -C` dumps (also
   after a piped command), base64, hex, JSON-escaped, in a forwarded header, in a tool input, in a reply body, and in
   a stream. The real key is tested reflected in a body, base64, hex, the other forms the canary scan reads, a header,
-  and split across SSE events. The audit log is checked for secret values, and an audit failure fails closed. Run
-  `scripts/check.sh` (`results/check-20261130.txt`).
+  and split across SSE events. The audit log is checked for secret values, and an audit failure fails closed, in the
+  gateway and in the proxy. Run `scripts/check.sh` (`results/check-20261130.txt`).
 - **The Docker quickstart from README.md, measured in a Lima VM**: Claude Code in a `--network none` container reached
   the stand-in only through the gateway's sockets, and the proxy and gateway probes all answered as expected. Re-run
   on main 99a4968 with the SNI check (#36): TLS that names the allowlisted host passes, plain HTTP in a tunnel is
