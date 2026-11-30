@@ -495,4 +495,3 @@ func chat(w http.ResponseWriter, model string, n int, text string) {
 		"choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": text}, "finish_reason": "stop"}},
 		"usage":   map[string]any{"prompt_tokens": n/4 + 1, "completion_tokens": len(text)/4 + 1, "total_tokens": n/4 + len(text)/4 + 2}})
 }
-

@@ -1,0 +1,15 @@
+== allowlisted registry through the proxy (a CONNECT tunnel to the stand-in):
+200 401
+== a host not on the list:
+403 000
+== an LLM vendor through the proxy:
+403 000
+== the proxy with no session key:
+407 000
+== straight out, no proxy (the container has no network):
+000
+curl exit 6
+== the session key in a prompt (a canary):
+403
+== a URL image:
+403

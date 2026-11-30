@@ -1,0 +1,32 @@
+# Lima VM for agent-gateway's Docker quickstart test (scripts/docker-quickstart.sh). One VM, at most 4 vCPUs and 6 GiB.
+#   limactl start --name agent-gateway scripts/vm/lima.yaml
+vmType: vz
+nestedVirtualization: true
+cpus: 2
+memory: 4GiB
+disk: 16GiB
+images:
+  - location: https://cloud-images.ubuntu.com/releases/noble/release/ubuntu-24.04-server-cloudimg-arm64.img
+    arch: aarch64
+mounts:
+  - location: "~/workplace/agent-gateway"
+    mountPoint: /src
+    writable: false
+ssh:
+  localPort: 18127
+# no guest port reaches the host: the quickstart's listeners stay inside the VM
+portForwards:
+  - guestIPMustBeZero: false
+    guestPortRange: [1, 65535]
+    proto: any
+    ignore: true
+provision:
+  - mode: system
+    script: |
+      #!/bin/sh
+      set -eu
+      command -v docker >/dev/null 2>&1 && exit 0
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update -q
+      apt-get install -yq docker.io jq
+      usermod -aG docker "{{.User}}"
