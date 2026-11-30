@@ -1,0 +1,225 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dbabi/agent-gateway/internal/canary"
+	"github.com/dbabi/agent-gateway/internal/config"
+)
+
+const realKey = "sk-ant-api03-REALfakeKEYforTHEserveTEST0123456789"
+
+// The whole binary: a config file, the gateway on a Unix socket and loopback TCP, the proxy, the audit log, and the
+// forwarder in front of the socket.
+func TestServe(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "agent-gateway-test-") // a Unix socket path must stay under 104 bytes
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	var gotKey string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotKey = r.Header.Get("X-Api-Key")
+		io.WriteString(w, `{"type":"message","content":[{"type":"text","text":"hi"}]}`)
+	}))
+	defer up.Close()
+	echo, _ := net.Listen("tcp", "127.0.0.1:0")
+	defer echo.Close()
+	go func() {
+		for {
+			c, err := echo.Accept()
+			if err != nil {
+				return
+			}
+			go func() { io.Copy(c, c); c.Close() }()
+		}
+	}()
+	upPort := up.Listener.Addr().(*net.TCPAddr).Port
+	echoPort := echo.Addr().(*net.TCPAddr).Port
+	key := canary.Mint()
+	sock := filepath.Join(dir, "gw.sock")
+	cfg := fmt.Sprintf(`{"listen":["unix:%s","127.0.0.1:0"],"proxy_listen":["127.0.0.1:0"],"audit_log":"%s/audit.jsonl",
+		"upstreams":{"anthropic":{"base_url":"http://upstream.test:%d","key_env":"AGW_TEST_KEY"}},
+		"unsafe_test_hosts":{"upstream.test":["127.0.0.1"],"registry.test":["127.0.0.1"]},
+		"sessions":[{"name":"s1","key":"%s"}],"proxy":{"allow":["registry.test:%d"]}}`, sock, dir, upPort, key, echoPort)
+	p := filepath.Join(dir, "gw.json")
+	os.WriteFile(p, []byte(cfg), 0o600)
+	var b bytes.Buffer
+	if err := run([]string{"check", "-config", p}, &b); err != nil || !strings.Contains(b.String(), "config ok") {
+		t.Fatalf("check: %v %s", err, b.String())
+	}
+	c, err := config.Load(p, func(string) string { return realKey })
+	if err != nil {
+		t.Fatal(err)
+	}
+	addrs := map[string][]string{}
+	ready := make(chan struct{}, 3)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error)
+	go func() {
+		done <- serve(ctx, c, func(n, a string) { addrs[n] = append(addrs[n], a); ready <- struct{}{} })
+	}()
+	for range 3 {
+		select {
+		case <-ready:
+		case err := <-done:
+			t.Fatalf("serve: %v", err)
+		}
+	}
+	if st, err := os.Stat(sock); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("socket mode: %v %v", st.Mode(), err)
+	}
+	msg := `{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`
+	post := func(client *http.Client, u string) *http.Response {
+		r, _ := http.NewRequest("POST", u, strings.NewReader(msg))
+		r.Header.Set("X-Api-Key", key)
+		resp, err := client.Do(r)
+		if err != nil {
+			t.Fatalf("POST %s: %v", u, err)
+		}
+		return resp
+	}
+	unix := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, "unix", sock)
+	}}}
+	if resp := post(unix, "http://gw/anthropic/v1/messages"); resp.StatusCode != 200 || gotKey != realKey {
+		t.Fatalf("over the socket: %d, upstream key ok: %v", resp.StatusCode, gotKey == realKey)
+	}
+	tcp := addrs["tcp"][0]
+	if resp := post(http.DefaultClient, "http://"+tcp+"/anthropic/v1/messages"); resp.StatusCode != 200 {
+		t.Fatalf("over TCP: %d", resp.StatusCode)
+	}
+	// the forwarder: loopback TCP in a container with no network, relayed to the socket
+	fl, _ := listenLoopback("127.0.0.1:0")
+	go forward(fl, sock)
+	if resp := post(http.DefaultClient, "http://"+fl.Addr().String()+"/anthropic/v1/messages"); resp.StatusCode != 200 {
+		t.Fatalf("through the forwarder: %d", resp.StatusCode)
+	}
+	fl.Close()
+	// the proxy, through a CONNECT with the session key
+	pc, err := net.Dial("tcp", addrs["tcp"][1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := base64.StdEncoding.EncodeToString([]byte("x:" + key))
+	fmt.Fprintf(pc, "CONNECT registry.test:%d HTTP/1.1\r\nHost: registry.test\r\nProxy-Authorization: Basic %s\r\n\r\n", echoPort, auth)
+	br := bufio.NewReader(pc)
+	resp, err := http.ReadResponse(br, &http.Request{Method: "CONNECT"})
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("CONNECT: %v %v", resp, err)
+	}
+	pc.Write([]byte("ping"))
+	got := make([]byte, 4)
+	io.ReadFull(br, got)
+	pc.Close()
+	if string(got) != "ping" {
+		t.Fatalf("tunnel: %q", got)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("serve did not stop")
+	}
+	log, _ := os.ReadFile(filepath.Join(dir, "audit.jsonl"))
+	for _, s := range []string{`"type":"start"`, `"type":"llm"`, `"type":"connect"`, `"type":"stop"`} {
+		if !bytes.Contains(log, []byte(s)) {
+			t.Errorf("audit log has no %s", s)
+		}
+	}
+	if bytes.Contains(log, []byte(key)) || bytes.Contains(log, []byte(realKey)) {
+		t.Error("the audit log holds a key")
+	}
+}
+
+func TestRun(t *testing.T) {
+	var b bytes.Buffer
+	if err := run([]string{"mint"}, &b); err != nil || !canary.Valid(strings.TrimSpace(b.String())) {
+		t.Fatalf("mint: %v %q", err, b.String())
+	}
+	b.Reset()
+	if err := run([]string{"version"}, &b); err != nil || !strings.HasPrefix(b.String(), "agent-gateway ") {
+		t.Fatalf("version: %v %q", err, b.String())
+	}
+	for _, args := range [][]string{nil, {"nope"}, {"serve"}, {"check", "-config", "/nonexistent"}, {"forward", "-to", "tcp:x"},
+		{"forward", "-listen", "0.0.0.0:0", "-to", "unix:/tmp/x.sock"}} {
+		if err := run(args, io.Discard); err == nil {
+			t.Errorf("%v: no error", args)
+		}
+	}
+}
+
+func TestBind(t *testing.T) {
+	dir, _ := os.MkdirTemp("/tmp", "agent-gateway-test-")
+	defer os.RemoveAll(dir)
+	f := filepath.Join(dir, "file")
+	os.WriteFile(f, nil, 0o600)
+	if _, err := bind(config.Listener{Network: "unix", Addr: f}, 0o600); err == nil {
+		t.Fatal("bound over a regular file")
+	}
+	s := filepath.Join(dir, "s.sock")
+	ln, err := bind(config.Listener{Network: "unix", Addr: s}, 0o660)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	ln.Close()
+	ln, err = bind(config.Listener{Network: "unix", Addr: s}, 0o660) // a stale socket is replaced
+	if err != nil {
+		t.Fatalf("rebind over a stale socket: %v", err)
+	}
+	defer ln.Close()
+	if st, _ := os.Stat(s); st.Mode().Perm() != 0o660 {
+		t.Fatalf("mode %v", st.Mode().Perm())
+	}
+	if _, err := listenLoopback("0.0.0.0:0"); err == nil {
+		t.Fatal("listened off loopback")
+	}
+}
+
+// limit holds the n+1th connection until one closes.
+func TestLimit(t *testing.T) {
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	l := limit(ln, 1)
+	defer l.Close()
+	accepted := make(chan net.Conn, 2)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			accepted <- c
+		}
+	}()
+	c1, _ := net.Dial("tcp", ln.Addr().String())
+	c2, _ := net.Dial("tcp", ln.Addr().String())
+	defer c1.Close()
+	defer c2.Close()
+	a := <-accepted
+	select {
+	case <-accepted:
+		t.Fatal("a second connection was accepted over the cap")
+	case <-time.After(100 * time.Millisecond):
+	}
+	a.Close()
+	select {
+	case b := <-accepted:
+		b.Close()
+	case <-time.After(2 * time.Second):
+		t.Fatal("the slot was not freed")
+	}
+}

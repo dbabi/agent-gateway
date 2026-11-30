@@ -1,0 +1,127 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dbabi/agent-gateway/internal/canary"
+)
+
+var (
+	k1 = canary.Mint()
+	k2 = canary.Mint()
+)
+
+func base() string {
+	return `{"listen":["unix:/tmp/gw.sock","127.0.0.1:18120","[::1]:18120"],"proxy_listen":["127.0.0.1:18121"],
+	"audit_log":"/tmp/audit.jsonl",
+	"upstreams":{"anthropic":{"key_env":"A_KEY"},"openai":{"base_url":"http://stand-in.test:18129/v1x","key_env":"O_KEY"}},
+	"unsafe_test_hosts":{"stand-in.test":["127.0.0.1"]},
+	"sessions":[{"name":"one","key":"` + k1 + `","canaries":["ghp_` + strings.Repeat("Ab", 18) + `"]},{"name":"two","key":"` + k2 + `"}],
+	"policy":{"server_tools":["web_search"],"url_images":true},
+	"caps":{"max_body_bytes":1024,"session_requests":2,"proxy_idle_s":9},
+	"proxy":{"allow":["registry.npmjs.org:443","PyPI.org:443"]}}`
+}
+
+func env(k string) string {
+	return map[string]string{"A_KEY": "  sk-ant-real-0123456789\n", "O_KEY": "sk-proj-real-0123456789abcdef"}[k]
+}
+
+func TestParse(t *testing.T) {
+	c, err := Parse([]byte(base()), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Listen) != 3 || c.Listen[0] != (Listener{"unix", "/tmp/gw.sock"}) || c.Listen[2].Addr != "[::1]:18120" {
+		t.Errorf("listen %v", c.Listen)
+	}
+	if c.Upstreams["anthropic"].Key != "sk-ant-real-0123456789" || c.Upstreams["anthropic"].Base.String() != "https://api.anthropic.com" {
+		t.Errorf("anthropic %+v", c.Upstreams["anthropic"])
+	}
+	if c.Upstreams["openai"].Base.String() != "http://stand-in.test:18129/v1x" {
+		t.Errorf("openai %v", c.Upstreams["openai"].Base)
+	}
+	if c.Caps.MaxBody != 1024 || c.Caps.MaxReply != 64<<20 || c.MaxConns != 64 || c.ProxyIdle != 9*time.Second || c.SocketMode != 0o600 {
+		t.Errorf("caps %+v %d %v", c.Caps, c.MaxConns, c.ProxyIdle)
+	}
+	if s := c.Sessions.Find(k1); s == nil || s.Name != "one" || len(s.Canaries) != 1 {
+		t.Errorf("session one %+v", s)
+	}
+	if !c.Policy.URLImages || c.Policy.URLDocuments || len(c.Policy.ServerTools) != 1 {
+		t.Errorf("policy %+v", c.Policy)
+	}
+	if len(c.ProxyAllow) != 2 || c.ProxyAllow[1].String() != "pypi.org:443" || !c.RequireSession {
+		t.Errorf("proxy %v %v", c.ProxyAllow, c.RequireSession)
+	}
+	if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "unsafe_test_hosts") {
+		t.Errorf("warnings %v", c.Warnings)
+	}
+}
+
+func TestParseRefuses(t *testing.T) {
+	for name, edit := range map[string][2]string{
+		"an unknown field":         {`"audit_log"`, `"audt_log":"x","audit_log"`},
+		"a public listener":        {`"127.0.0.1:18120"`, `"0.0.0.0:18120"`},
+		"a LAN listener":           {`"127.0.0.1:18120"`, `"192.168.1.5:18120"`},
+		"localhost by name":        {`"127.0.0.1:18120"`, `"localhost:18120"`},
+		"a relative socket":        {`"unix:/tmp/gw.sock"`, `"unix:gw.sock"`},
+		"no port":                  {`"127.0.0.1:18120"`, `"127.0.0.1"`},
+		"a socket open to others":  {`"audit_log"`, `"socket_mode":"0666","audit_log"`},
+		"no audit log":             {`"audit_log":"/tmp/audit.jsonl",`, ``},
+		"plain http upstream":      {`"key_env":"A_KEY"`, `"base_url":"http://api.anthropic.com","key_env":"A_KEY"`},
+		"an unknown vendor":        {`"openai":{`, `"gemini":{`},
+		"no key source":            {`{"key_env":"A_KEY"}`, `{}`},
+		"two key sources":          {`{"key_env":"A_KEY"}`, `{"key_env":"A_KEY","key_file":"/x"}`},
+		"a missing key file":       {`{"key_env":"A_KEY"}`, `{"key_file":"/nonexistent/key"}`},
+		"a test host off loopback": {`["127.0.0.1"]`, `["10.0.0.1"]`},
+		"a short session key":      {k2, "short"},
+		"a duplicate session":      {`"name":"two"`, `"name":"one"`},
+		"an unknown server tool":   {`["web_search"]`, `["web_crawl"]`},
+		"a vendor on the proxy":    {`"registry.npmjs.org:443"`, `"api.openai.com:443"`},
+		"an IP on the proxy":       {`"registry.npmjs.org:443"`, `"1.2.3.4:443"`},
+		"a negative cap":           {`"max_body_bytes":1024`, `"max_body_bytes":-1`},
+		"trailing data":            {`"PyPI.org:443"]}}`, `"PyPI.org:443"]}}{}`},
+	} {
+		b := strings.Replace(base(), edit[0], edit[1], 1)
+		if b == base() {
+			t.Fatalf("%s: the edit changed nothing", name)
+		}
+		if _, err := Parse([]byte(b), env); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if _, err := Parse([]byte(strings.Replace(base(), `"sessions":[{"name":"one"`, `"sessions":[],"x":[{"name":"one"`, 1)), env); err == nil {
+		t.Error("no sessions: accepted")
+	}
+	// a real key reused as a session key
+	b := strings.Replace(base(), k2, "sk-proj-real-0123456789abcdef", 1)
+	if _, err := Parse([]byte(b), env); err == nil || !strings.Contains(err.Error(), "real upstream key") {
+		t.Errorf("a real key as a session key: %v", err)
+	}
+	if _, err := Parse([]byte(base()), func(k string) string { return map[string]string{"A_KEY": "bad\x01key", "O_KEY": "x"}[k] }); err == nil {
+		t.Error("a key with a control byte: accepted")
+	}
+}
+
+func TestLoad(t *testing.T) {
+	dir := t.TempDir()
+	kf := filepath.Join(dir, "key")
+	os.WriteFile(kf, []byte("sk-from-file-0123456789\n"), 0o600)
+	p := filepath.Join(dir, "gw.json")
+	os.WriteFile(p, []byte(strings.Replace(base(), `{"key_env":"A_KEY"}`, `{"key_file":"`+kf+`"}`, 1)), 0o600)
+	c, err := Load(p, env)
+	if err != nil || c.Upstreams["anthropic"].Key != "sk-from-file-0123456789" {
+		t.Fatalf("%v %+v", err, c)
+	}
+	// no key: the vendor is refused at request time, with a warning now
+	c, err = Parse([]byte(base()), func(k string) string { return map[string]string{"O_KEY": "sk-proj-real-0123456789abcdef"}[k] })
+	if err != nil || c.Upstreams["anthropic"].Key != "" || len(c.Warnings) != 2 {
+		t.Fatalf("an unset key: %v %v", err, c.Warnings)
+	}
+	if _, err := Load(filepath.Join(dir, "none.json"), env); err == nil {
+		t.Fatal("loaded a missing file")
+	}
+}

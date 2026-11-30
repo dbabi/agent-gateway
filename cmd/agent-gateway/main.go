@@ -1,0 +1,280 @@
+// Command agent-gateway is a secretless gateway between AI agents and the APIs they call: one binary, one config
+// file, one audit log.
+//
+//	agent-gateway serve -config gw.json     run the model-API gateway and the CONNECT proxy
+//	agent-gateway check -config gw.json     check the config and exit
+//	agent-gateway mint                      print a fresh session key (also a canary)
+//	agent-gateway forward -listen 127.0.0.1:18120 -to unix:/run/agent-gateway/gw.sock
+//	                                        relay TCP on loopback to the gateway's socket, for a container with no network
+//	agent-gateway version
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/dbabi/agent-gateway/internal/audit"
+	"github.com/dbabi/agent-gateway/internal/canary"
+	"github.com/dbabi/agent-gateway/internal/config"
+	"github.com/dbabi/agent-gateway/internal/egress"
+	"github.com/dbabi/agent-gateway/internal/gateway"
+)
+
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
+
+func main() {
+	log.SetFlags(log.LstdFlags | log.LUTC)
+	if err := run(os.Args[1:], os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "agent-gateway:", err)
+		os.Exit(1)
+	}
+}
+
+const usage = `usage:
+  agent-gateway serve -config gw.json
+  agent-gateway check -config gw.json
+  agent-gateway mint
+  agent-gateway forward -listen 127.0.0.1:18120 -to unix:/path/gw.sock
+  agent-gateway version`
+
+func run(args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	switch args[0] {
+	case "serve", "check":
+		path := fs.String("config", "", "the config file")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *path == "" {
+			return errors.New("-config is required")
+		}
+		c, err := config.Load(*path, os.Getenv)
+		if err != nil {
+			return err
+		}
+		for _, w := range c.Warnings {
+			log.Printf("WARNING %s", w)
+		}
+		if args[0] == "check" {
+			fmt.Fprintf(out, "config ok: %d listeners, %d proxy listeners, %d proxy entries\n", len(c.Listen), len(c.ProxyListen), len(c.ProxyAllow))
+			return nil
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return serve(ctx, c, nil)
+	case "mint":
+		fmt.Fprintln(out, canary.Mint())
+		return nil
+	case "forward":
+		listen := fs.String("listen", "127.0.0.1:18120", "the loopback address to listen on")
+		to := fs.String("to", "", "unix:/path of the gateway's socket")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		path, ok := strings.CutPrefix(*to, "unix:")
+		if !ok || path == "" {
+			return errors.New("-to must be unix:/path")
+		}
+		ln, err := listenLoopback(*listen)
+		if err != nil {
+			return err
+		}
+		log.Printf("forward: %s -> %s", ln.Addr(), *to)
+		return forward(ln, path)
+	case "version":
+		fmt.Fprintln(out, "agent-gateway", version)
+		return nil
+	}
+	return errors.New(usage)
+}
+
+// listening reports each listener's address once it is bound: the serve test's hook.
+type listening func(network, addr string)
+
+// serve runs the gateway and the proxy on c's listeners until ctx ends.
+func serve(ctx context.Context, c *config.Config, ready listening) error {
+	al, err := audit.Open(c.AuditLog)
+	if err != nil {
+		return fmt.Errorf("audit log: %w", err)
+	}
+	defer al.Close()
+	for _, u := range c.Upstreams {
+		al.Forbid(u.Key)
+	}
+	for _, s := range c.Sessions.All() {
+		al.Forbid(s.Secrets()...)
+	}
+	d := &egress.Dialer{Fixed: c.TestHosts}
+	gw := &gateway.Server{Policy: c.Policy, Sessions: c.Sessions, Upstreams: c.Upstreams, Transport: d.Transport(), Audit: al, Caps: c.Caps}
+	h := gw.Handler()
+	var lns []net.Listener
+	closeAll := func() {
+		for _, ln := range lns {
+			ln.Close()
+		}
+	}
+	listen := func(l config.Listener) (net.Listener, error) {
+		ln, err := bind(l, c.SocketMode)
+		if err != nil {
+			closeAll()
+			return nil, err
+		}
+		lns = append(lns, ln)
+		if ready != nil {
+			ready(l.Network, ln.Addr().String())
+		}
+		return ln, nil
+	}
+	errs := make(chan error, len(c.Listen)+len(c.ProxyListen))
+	var srvs []*http.Server
+	for _, l := range c.Listen {
+		ln, err := listen(l)
+		if err != nil {
+			return err
+		}
+		srv := &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10,
+			ErrorLog: log.New(os.Stderr, "http: ", log.LstdFlags|log.LUTC)}
+		srvs = append(srvs, srv)
+		go func() { errs <- srv.Serve(limit(ln, c.MaxConns)) }()
+		log.Printf("gateway on %s:%s", l.Network, ln.Addr())
+	}
+	if len(c.ProxyListen) > 0 {
+		p := &egress.Proxy{Allow: c.ProxyAllow, Dialer: d, Sessions: c.Sessions, RequireSession: c.RequireSession, Audit: al,
+			MaxConns: c.MaxConns, Idle: c.ProxyIdle, Vendors: config.VendorHosts}
+		for _, l := range c.ProxyListen {
+			ln, err := listen(l)
+			if err != nil {
+				return err
+			}
+			go func() { errs <- p.Serve(ln) }()
+			log.Printf("proxy on %s:%s, %d entries", l.Network, ln.Addr(), len(c.ProxyAllow))
+		}
+	}
+	al.Write(map[string]any{"type": "start", "version": version, "listeners": len(c.Listen), "proxy_listeners": len(c.ProxyListen)})
+	select {
+	case <-ctx.Done():
+	case err := <-errs:
+		log.Printf("listener: %v", err)
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for _, s := range srvs {
+		s.Shutdown(sctx)
+	}
+	closeAll()
+	al.Write(map[string]any{"type": "stop"})
+	return nil
+}
+
+// bind listens on l. A Unix socket's stale file is removed only if it is a socket, and the new one gets mode.
+func bind(l config.Listener, mode os.FileMode) (net.Listener, error) {
+	if l.Network == "tcp" {
+		return listenLoopback(l.Addr)
+	}
+	if st, err := os.Lstat(l.Addr); err == nil {
+		if st.Mode()&os.ModeSocket == 0 {
+			return nil, fmt.Errorf("%s exists and is not a socket", l.Addr)
+		}
+		os.Remove(l.Addr)
+	}
+	old := syscall.Umask(0o177) // the socket is never open to others, even before the chmod
+	ln, err := net.Listen("unix", l.Addr)
+	syscall.Umask(old)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(l.Addr, mode); err != nil {
+		ln.Close()
+		return nil, err
+	}
+	return ln, nil
+}
+
+// listenLoopback listens on a loopback address:port only.
+func listenLoopback(addr string) (net.Listener, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
+		return nil, fmt.Errorf("%s: only a loopback address:port", addr)
+	}
+	return net.Listen("tcp", addr)
+}
+
+// limit caps the connections ln serves at once: past n, Accept waits for one to close.
+func limit(ln net.Listener, n int) net.Listener {
+	return &limited{Listener: ln, sem: make(chan struct{}, n)}
+}
+
+type limited struct {
+	net.Listener
+	sem chan struct{}
+}
+
+func (l *limited) Accept() (net.Conn, error) {
+	l.sem <- struct{}{}
+	c, err := l.Listener.Accept()
+	if err != nil {
+		<-l.sem
+		return nil, err
+	}
+	return &limitedConn{Conn: c, release: func() { <-l.sem }}, nil
+}
+
+type limitedConn struct {
+	net.Conn
+	once    sync.Once
+	release func()
+}
+
+func (c *limitedConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.release)
+	return err
+}
+
+// forward relays each connection on ln to the Unix socket at path, as bytes.
+func forward(ln net.Listener, path string) error {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return err
+		}
+		go func() {
+			defer c.Close()
+			up, err := net.Dial("unix", path)
+			if err != nil {
+				log.Printf("forward: %v", err)
+				return
+			}
+			defer up.Close()
+			done := make(chan struct{})
+			go func() {
+				io.Copy(up, c)
+				if cw, ok := up.(interface{ CloseWrite() error }); ok {
+					cw.CloseWrite()
+				}
+				close(done)
+			}()
+			io.Copy(c, up)
+			if cw, ok := c.(interface{ CloseWrite() error }); ok {
+				cw.CloseWrite()
+			}
+			<-done
+		}()
+	}
+}

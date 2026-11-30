@@ -1,0 +1,323 @@
+// Package config is agent-gateway's one config file: JSON, every field checked, unknown fields refused. Real keys
+// never sit in it: each upstream names an environment variable or a file that holds its key.
+package config
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"net/url"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/dbabi/agent-gateway/internal/egress"
+	"github.com/dbabi/agent-gateway/internal/gateway"
+	"github.com/dbabi/agent-gateway/internal/schema"
+	"github.com/dbabi/agent-gateway/internal/session"
+)
+
+// File is the config file as written.
+type File struct {
+	Listen      []string            `json:"listen"`       // "unix:/path" or a loopback "127.0.0.1:port"
+	ProxyListen []string            `json:"proxy_listen"` // the CONNECT proxy's listeners; none: no proxy
+	SocketMode  string              `json:"socket_mode"`  // octal, for Unix sockets; default "0600"
+	AuditLog    string              `json:"audit_log"`
+	Upstreams   map[string]Upstream `json:"upstreams"`
+	Sessions    []Session           `json:"sessions"`
+	Policy      Policy              `json:"policy"`
+	Caps        Caps                `json:"caps"`
+	Proxy       Proxy               `json:"proxy"`
+	// UnsafeTestHosts answers these names with these loopback addresses, with no DNS and no public-address check: for
+	// stand-in upstreams in tests. Never in production.
+	UnsafeTestHosts map[string][]string `json:"unsafe_test_hosts"`
+}
+
+// Upstream is one vendor.
+type Upstream struct {
+	BaseURL string `json:"base_url"`
+	KeyEnv  string `json:"key_env"`
+	KeyFile string `json:"key_file"`
+}
+
+// Session is one agent session: its name, its placeholder key, and more canaries.
+type Session struct {
+	Name     string   `json:"name"`
+	Key      string   `json:"key"`
+	Canaries []string `json:"canaries"`
+}
+
+// Policy is schema.Policy as written.
+type Policy struct {
+	ServerTools  []string                    `json:"server_tools"`
+	URLImages    bool                        `json:"url_images"`
+	URLDocuments bool                        `json:"url_documents"`
+	MCPServers   bool                        `json:"mcp_servers"`
+	Models       map[string]map[string]int64 `json:"models"`
+	ExtraBetas   []string                    `json:"extra_betas"`
+}
+
+// Caps are the gateway's and the proxy's caps; a zero field takes its default.
+type Caps struct {
+	MaxBodyBytes    int64 `json:"max_body_bytes"`
+	MaxReplyBytes   int64 `json:"max_reply_bytes"`
+	MaxBodies       int   `json:"max_bodies"`
+	BodyTimeoutSec  int   `json:"body_timeout_s"`
+	MaxConns        int   `json:"max_conns"`        // per listener, model API and proxy each
+	SessionRequests int   `json:"session_requests"` // in-flight model requests per session
+	SessionConns    int   `json:"session_conns"`    // proxy tunnels per session
+	ProxyIdleSec    int   `json:"proxy_idle_s"`
+}
+
+// Proxy is the CONNECT proxy's allowlist.
+type Proxy struct {
+	Allow []string `json:"allow"`
+	// RequireSession: a CONNECT must carry a session key in Proxy-Authorization. Default true.
+	RequireSession *bool `json:"require_session"`
+}
+
+// Listener is one parsed listen address.
+type Listener struct {
+	Network, Addr string // "unix" and a path, or "tcp" and a loopback address:port
+}
+
+// Config is a checked File, with the keys loaded.
+type Config struct {
+	Listen, ProxyListen []Listener
+	SocketMode          os.FileMode
+	AuditLog            string
+	Upstreams           map[string]gateway.Upstream
+	Sessions            *session.Store
+	Policy              *schema.Policy
+	Caps                gateway.Caps
+	MaxConns            int
+	ProxyAllow          []egress.Entry
+	RequireSession      bool
+	ProxyIdle           time.Duration
+	TestHosts           map[string][]netip.Addr
+	Warnings            []string
+}
+
+// DefaultBase are the vendors' API base URLs.
+var DefaultBase = map[string]string{"anthropic": "https://api.anthropic.com", "openai": "https://api.openai.com"}
+
+// VendorHosts are the vendors' API hosts, which the proxy refuses.
+var VendorHosts = []string{"api.anthropic.com", "api.openai.com"}
+
+// Load reads and checks the file at path. getenv reads an upstream's key_env (os.Getenv in production).
+func Load(path string, getenv func(string) string) (*Config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return Parse(b, getenv)
+}
+
+// Parse checks a config file's bytes.
+func Parse(b []byte, getenv func(string) string) (*Config, error) {
+	var f File
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&f); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	if d.More() {
+		return nil, errors.New("config: trailing data after the JSON object")
+	}
+	c := &Config{Upstreams: map[string]gateway.Upstream{}, TestHosts: map[string][]netip.Addr{}}
+	var err error
+	if len(f.Listen) == 0 {
+		return nil, errors.New("config: listen: at least one listener is required")
+	}
+	if c.Listen, err = listeners("listen", f.Listen); err != nil {
+		return nil, err
+	}
+	if c.ProxyListen, err = listeners("proxy_listen", f.ProxyListen); err != nil {
+		return nil, err
+	}
+	c.SocketMode = 0o600
+	if f.SocketMode != "" {
+		m, err := strconv.ParseUint(f.SocketMode, 8, 32)
+		if err != nil || m&^0o777 != 0 || m&0o007 != 0 {
+			return nil, fmt.Errorf("config: socket_mode %q: want octal like 0600 or 0660, never open to others", f.SocketMode)
+		}
+		c.SocketMode = os.FileMode(m)
+	}
+	if f.AuditLog == "" {
+		return nil, errors.New("config: audit_log is required")
+	}
+	c.AuditLog = f.AuditLog
+	for h, as := range f.UnsafeTestHosts {
+		if _, err := egress.ParseEntry(h + ":1"); err != nil {
+			return nil, fmt.Errorf("config: unsafe_test_hosts: %q is no host name", h)
+		}
+		for _, a := range as {
+			ip, err := netip.ParseAddr(a)
+			if err != nil || !ip.IsLoopback() {
+				return nil, fmt.Errorf("config: unsafe_test_hosts: %s: %q is not a loopback address", h, a)
+			}
+			c.TestHosts[h] = append(c.TestHosts[h], ip)
+		}
+		c.Warnings = append(c.Warnings, "unsafe_test_hosts: "+h+" resolves to loopback with no check; never use this in production")
+	}
+	var secrets []string
+	for v, u := range f.Upstreams {
+		base, ok := DefaultBase[v]
+		if !ok {
+			return nil, fmt.Errorf("config: upstreams: %q: only anthropic and openai", v)
+		}
+		if u.BaseURL != "" {
+			base = u.BaseURL
+		}
+		bu, err := url.Parse(base)
+		if err != nil || bu.Host == "" || bu.User != nil || bu.RawQuery != "" || bu.Fragment != "" {
+			return nil, fmt.Errorf("config: upstreams.%s.base_url %q: want scheme://host[:port][/path]", v, base)
+		}
+		_, test := c.TestHosts[bu.Hostname()]
+		if bu.Scheme != "https" && !(bu.Scheme == "http" && test) {
+			return nil, fmt.Errorf("config: upstreams.%s.base_url: https only (plain http only for an unsafe_test_hosts name)", v)
+		}
+		key, err := loadKey(v, u, getenv)
+		if err != nil {
+			return nil, err
+		}
+		if key == "" {
+			c.Warnings = append(c.Warnings, "upstreams."+v+": no key set; its requests are refused")
+		}
+		secrets = append(secrets, key)
+		c.Upstreams[v] = gateway.Upstream{Base: bu, Key: key}
+	}
+	if len(f.Sessions) == 0 {
+		return nil, errors.New("config: sessions: at least one session is required")
+	}
+	cp := f.Caps
+	caps := gateway.DefaultCaps
+	set64(&caps.MaxBody, cp.MaxBodyBytes)
+	set64(&caps.MaxReply, cp.MaxReplyBytes)
+	setInt(&caps.MaxBodies, cp.MaxBodies)
+	if cp.BodyTimeoutSec > 0 {
+		caps.BodyTimeout = time.Duration(cp.BodyTimeoutSec) * time.Second
+	}
+	c.Caps = caps
+	c.MaxConns, c.ProxyIdle = 64, 5*time.Minute
+	setInt(&c.MaxConns, cp.MaxConns)
+	if cp.ProxyIdleSec > 0 {
+		c.ProxyIdle = time.Duration(cp.ProxyIdleSec) * time.Second
+	}
+	reqs, conns := 8, 32
+	setInt(&reqs, cp.SessionRequests)
+	setInt(&conns, cp.SessionConns)
+	if min(cp.MaxBodyBytes, cp.MaxReplyBytes, int64(cp.MaxBodies), int64(cp.BodyTimeoutSec), int64(cp.MaxConns),
+		int64(cp.SessionRequests), int64(cp.SessionConns), int64(cp.ProxyIdleSec)) < 0 {
+		return nil, errors.New("config: caps: no cap may be negative")
+	}
+	var ss []session.Session
+	for _, s := range f.Sessions {
+		ss = append(ss, session.Session{Name: s.Name, Key: s.Key, Canaries: s.Canaries})
+	}
+	if c.Sessions, err = session.NewStore(ss, reqs, conns); err != nil {
+		return nil, fmt.Errorf("config: sessions: %w", err)
+	}
+	for _, s := range ss {
+		for _, k := range secrets {
+			if k != "" && slices.Contains(s.Secrets(), k) {
+				return nil, fmt.Errorf("config: session %s: a real upstream key used as a session value", s.Name)
+			}
+		}
+	}
+	for _, t := range f.Policy.ServerTools {
+		if !slices.Contains(schema.Families, t) {
+			return nil, fmt.Errorf("config: policy.server_tools: %q: want one of %s", t, strings.Join(schema.Families, ", "))
+		}
+	}
+	for v, ms := range f.Policy.Models {
+		if _, ok := DefaultBase[v]; !ok {
+			return nil, fmt.Errorf("config: policy.models: %q: only anthropic and openai", v)
+		}
+		for m, n := range ms {
+			if n < 1 {
+				return nil, fmt.Errorf("config: policy.models.%s.%s: max output tokens must be at least 1", v, m)
+			}
+		}
+	}
+	c.Policy = &schema.Policy{ServerTools: f.Policy.ServerTools, URLImages: f.Policy.URLImages, URLDocuments: f.Policy.URLDocuments,
+		MCPServers: f.Policy.MCPServers, Models: f.Policy.Models, ExtraBetas: f.Policy.ExtraBetas}
+	for _, a := range f.Proxy.Allow {
+		e, err := egress.ParseEntry(a)
+		if err != nil {
+			return nil, fmt.Errorf("config: proxy.allow: %v", err)
+		}
+		if slices.Contains(VendorHosts, e.Host) {
+			return nil, fmt.Errorf("config: proxy.allow: %s: the vendors' APIs go through the gateway, never the proxy", e)
+		}
+		c.ProxyAllow = append(c.ProxyAllow, e)
+	}
+	c.RequireSession = f.Proxy.RequireSession == nil || *f.Proxy.RequireSession
+	if len(c.ProxyListen) > 0 && !c.RequireSession {
+		c.Warnings = append(c.Warnings, "proxy.require_session is false: any local process may use the proxy")
+	}
+	return c, nil
+}
+
+func set64(dst *int64, v int64) {
+	if v > 0 {
+		*dst = v
+	}
+}
+
+func setInt(dst *int, v int) {
+	if v > 0 {
+		*dst = v
+	}
+}
+
+// loadKey reads an upstream's key from key_env or key_file (exactly one), trimmed of surrounding whitespace.
+func loadKey(v string, u Upstream, getenv func(string) string) (string, error) {
+	var key string
+	switch {
+	case u.KeyEnv != "" && u.KeyFile != "":
+		return "", fmt.Errorf("config: upstreams.%s: key_env or key_file, not both", v)
+	case u.KeyEnv != "":
+		key = getenv(u.KeyEnv)
+	case u.KeyFile != "":
+		b, err := os.ReadFile(u.KeyFile)
+		if err != nil {
+			return "", fmt.Errorf("config: upstreams.%s.key_file: %w", v, err)
+		}
+		key = string(b)
+	default:
+		return "", fmt.Errorf("config: upstreams.%s: key_env or key_file is required", v)
+	}
+	key = strings.TrimSpace(key)
+	for _, r := range key {
+		if r <= ' ' || r > '~' {
+			return "", fmt.Errorf("config: upstreams.%s: the key holds a byte outside printable ASCII", v)
+		}
+	}
+	return key, nil
+}
+
+// listeners parses listen addresses: "unix:<path>" or a loopback IP literal with a port. A host name (even
+// localhost) is refused: what it resolves to is not this file's to say.
+func listeners(field string, as []string) ([]Listener, error) {
+	var out []Listener
+	for _, a := range as {
+		if p, ok := strings.CutPrefix(a, "unix:"); ok {
+			if p == "" || !strings.HasPrefix(p, "/") {
+				return nil, fmt.Errorf("config: %s: %q: a Unix socket needs an absolute path", field, a)
+			}
+			out = append(out, Listener{"unix", p})
+			continue
+		}
+		ap, err := netip.ParseAddrPort(a)
+		if err != nil || !ap.Addr().IsLoopback() {
+			return nil, fmt.Errorf("config: %s: %q: want unix:/path or a loopback address:port such as 127.0.0.1:18120", field, a)
+		}
+		out = append(out, Listener{"tcp", ap.String()})
+	}
+	return out, nil
+}
