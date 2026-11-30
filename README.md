@@ -1,3 +1,5 @@
+<p align="center"><img src="mascot/banner.png" alt="agent-gateway: the keys stay at the gate. Banner with Yett, the pixel-art mascot" width="640"></p>
+
 # agent-gateway
 
 A secretless gateway between AI agents and the APIs they call. An agent gets a placeholder key and talks to the
@@ -164,5 +166,9 @@ from the keys broker, the proxy, pinned dialing and the canary scanner, and each
 scripts/check.sh        # gofmt, go vet, go test -race, shellcheck
 scripts/e2e-cli.sh      # Claude Code and Codex through the gateway (-record rewrites the replay corpus)
 ```
+
+<p align="center"><img src="mascot/agent-gateway-mascot.png" alt="Yett, the agent-gateway mascot, in pixel art" width="128"></p>
+
+<p align="center">Yett, the mascot, has its own <a href="mascot/README.md">style guide</a>.</p>
 
 License: Apache-2.0.
