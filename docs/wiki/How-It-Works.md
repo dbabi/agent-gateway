@@ -387,7 +387,7 @@ Two encodings sit between those bytes and what the agent reads.
 | View | Function | What it undoes |
 |---|---|---|
 | JSON-unescaped | `unescapeJSON` | JSON string escapes: `\n`, `\t`, `\r`, `\b`, `\f`, `\"`, `\\`, `\/` and `\uXXXX`, with surrogate pairs joined. An escape such as `\n` or `\u002d` inside a value breaks the raw form of a key. A buffered reply and a request body are decoded once and, while escapes are left, a second time (`unescapedViews`): OpenAI's tool-call arguments are a JSON document inside a JSON string. |
-| SSE-joined | `sseText.feed`, `deltaText` | The split into events. It joins the text of the delta events, as the agent's SDK does: Anthropic's `delta.text`, `delta.partial_json` and `delta.thinking`, OpenAI Responses' string `delta`, and Chat Completions' `choices[].delta.content`, `delta.refusal`, `tool_calls[].function.name` and `.arguments`, and the deprecated `function_call.name` and `.arguments`. Each field is read alone and by its exact name, the last of two members with one name counting, as a JavaScript or Python client reads it: a field of another type, such as a number for `choices`, hides no other. |
+| SSE-joined | `sseText.feed`, `deltaText` | The split into events. It joins the text of the delta events, as the agent's SDK does: Anthropic's `delta.text`, `delta.partial_json` and `delta.thinking`, OpenAI Responses' string `delta`, and Chat Completions' `choices[].delta.content`, `delta.refusal`, `tool_calls[].function.name` and `.arguments`, and the deprecated `function_call.name` and `.arguments`. It reads the text a start event opens a block with too, since the SDKs start the block's text with it and append the deltas: Anthropic's `content_block_start` and `message_start` content (`text`, `thinking`), and Responses' `response.created` output, `response.output_item.added` item (`arguments`, `content[].text`) and `response.content_part.added` part. A done event, which repeats a whole block, is not read. Each field is read alone and by its exact name, the last of two members with one name counting, as a JavaScript or Python client reads it: a field of another type, such as a number for `choices`, hides no other. |
 
 The SSE-joined view reads the stream as the SSE spec and the SDKs do, whatever the upstream's framing.
 A line ends at CR, LF or CRLF.
@@ -477,7 +477,7 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 | Known limit | Issue |
 |---|---|
 | A JSON escape split across two `partial_json` deltas is not decoded. | [#12](https://github.com/dbabi/agent-gateway/issues/12) |
-| The SSE-joined view joins every delta in the order it comes, as one text. An SDK joins each content block's or choice's own, and reads only the events it knows. So a key split across two deltas of one block, with a delta of another block or an unknown event between them, is whole for the SDK and not for the view. Vendors send one block at a time. | none yet |
+| The SSE-joined view joins every delta in the order it comes, as one text. An SDK keeps each content block's, choice's and field's text apart, reads only the events it knows, and of a delta only the field its type names. So a key split across two deltas of one block is whole for the SDK and not for the view when text the SDK keeps apart comes between them: a delta of another block, a `refusal` between `content` deltas, a `thinking` inside a text delta, or an unknown event. Vendors send one block at a time. | none yet |
 
 ## The CONNECT proxy
 

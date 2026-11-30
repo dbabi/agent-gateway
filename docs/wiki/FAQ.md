@@ -75,7 +75,7 @@ Keep the agent away from the gateway's environment and key files. The Docker qui
 A reply that holds the real key is refused, or its stream is cut. The check covers the key raw, base64, percent-encoded, hex, JSON-escaped, and split across stream events. These forms still get through:
 
 - JSON-escaped, with the escape split across two `partial_json` deltas ([#12](https://github.com/dbabi/agent-gateway/issues/12))
-- split across delta events that a broken or hostile upstream sends out of order, for two content blocks or choices at once: the gateway joins every delta in the order it comes, while an SDK joins each block's own (no issue yet)
+- split across delta events by a broken or hostile upstream that puts text the SDK keeps apart between the parts: another content block's or choice's delta, a `refusal` between `content` deltas, a `thinking` inside a text delta, or an event the SDK skips. The gateway joins all of it in the order it comes, while an SDK keeps each block's and field's text apart (no issue yet)
 
 ### What if an agent leaks its session key?
 

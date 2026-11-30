@@ -963,6 +963,53 @@ func TestReplyChecks(t *testing.T) {
 			}
 		}
 	}
+	// The SDKs start a block's text with the text its start event carries, and append the block's deltas to it: so a
+	// secret split between a start event and the block's first delta is cut too.
+	data := func(s string, a ...any) string { return "data: " + fmt.Sprintf(s, a...) + "\n\n" }
+	textDelta := `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":%s}}`
+	thinkingDelta := `{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":%s}}`
+	argsDelta := `{"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":0,"delta":%s}`
+	outputDelta := `{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":%s}`
+	for _, c := range []struct{ name, start, delta string }{
+		{"content_block_start's text", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":%s}}`, textDelta},
+		{"content_block_start's thinking", `{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":%s,"signature":""}}`,
+			thinkingDelta},
+		{"message_start's content", `{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[` +
+			`{"type":"text","text":%s}]}}`, textDelta},
+		{"response.created's output", `{"type":"response.created","response":{"id":"resp_1","output":[{"type":"function_call","id":"fc_1",` +
+			`"arguments":%s}]}}`, argsDelta},
+		{"output_item.added's arguments", `{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call",` +
+			`"id":"fc_1","arguments":%s}}`, argsDelta},
+		{"output_item.added's content", `{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_1",` +
+			`"content":[{"type":"output_text","text":%s}]}}`, outputDelta},
+		{"content_part.added's text", `{"type":"response.content_part.added","item_id":"msg_1","output_index":0,"content_index":0,` +
+			`"part":{"type":"output_text","text":%s}}`, outputDelta},
+	} {
+		path, body, key := "/anthropic/v1/messages", msg("hi"), realAnthropic
+		if strings.HasPrefix(c.start, `{"type":"response.`) {
+			path, body, key = "/openai/v1/responses", openai("/openai/v1/responses", "hi"), realOpenAI
+		}
+		for _, secret := range []string{key, g.decoy} {
+			half := len(secret) / 2
+			first, _ := json.Marshal(secret[:half])
+			second, _ := json.Marshal(secret[half:])
+			framed <- &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}},
+				Body: io.NopCloser(strings.NewReader(data(c.start, first) + data(c.delta, second)))}
+			resp := g.post(t, path, stream(body), nil)
+			b, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			kind := "the real key"
+			if secret != key {
+				kind = "a canary"
+			}
+			if first, rest := strings.Contains(string(b), secret[:half]), strings.Contains(string(b), secret[half:]); err == nil || rest ||
+				secret == key && first {
+				t.Errorf("%s split between %s and the first delta: cut %v, its first half passed %v, its second %v", kind, c.name, err != nil, first, rest)
+			} else {
+				t.Logf("%s split between %s and the first delta: cut, its first half passed %v, its second false", kind, c.name, first)
+			}
+		}
+	}
 	// the reply to a request that asked for no stream gets the buffered checks, whatever its type: the agent's SDK
 	// reads it as JSON
 	framed <- &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}},

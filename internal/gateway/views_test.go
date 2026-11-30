@@ -97,6 +97,13 @@ func TestSSEText(t *testing.T) {
 		`{"choices":[{"delta":{"content":"a","tool_calls":1}},2,{"delta":"x"}]}`:           "a",
 		`{"choices":[{"delta":{"tool_calls":[{"function":{"name":1,"arguments":"a"}}]}}]}`: "a",
 		`[{"delta":"x"}]`: "",
+		// a start event's text, which the block's deltas are appended to; a done event repeats the whole block
+		`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"a"}}`:                            "a",
+		`{"type":"message_start","message":{"content":[{"type":"text","text":"a"},{"type":"thinking","thinking":"b"}]}}`: "ab",
+		`{"type":"response.output_item.added","item":{"type":"function_call","arguments":"a"}}`:                          "a",
+		`{"type":"response.output_item.done","item":{"type":"function_call","arguments":"x"}}`:                           "",
+		`{"type":"response.completed","response":{"output":[{"content":[{"type":"output_text","text":"x"}]}]}}`:          "",
+		`{"type":"content_block_delta","index":0,"content_block":{"type":"text","text":"x"}}`:                            "",
 	} {
 		if got := string(deltaText([]byte(data))); got != want {
 			t.Errorf("%s: %q, want %q", data, got, want)

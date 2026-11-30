@@ -105,10 +105,11 @@ const maxLine = 4 << 20
 
 // sseText is the text a client assembles from an SSE stream's delta events: Anthropic's delta.text, partial_json and
 // thinking, OpenAI Responses' delta strings, and Chat Completions' choices[].delta content, refusal, and the name
-// and arguments of each tool call and of the deprecated function_call. It reads the stream as the SSE spec and the
-// SDKs do, whatever the upstream's framing: a line ends at CR, LF or CRLF, and an event's data lines are joined with
-// LF and parsed at the empty line that ends it. A client that parses each data line alone reads them too, so an
-// event whose data lines the two read as different text fails (event_lines): no one text is what both read.
+// and arguments of each tool call and of the deprecated function_call, each block's after the text its start event
+// carries. It reads the stream as the SSE spec and the SDKs do, whatever the upstream's framing: a line ends at CR,
+// LF or CRLF, and an event's data lines are joined with LF and parsed at the empty line that ends it. A client that
+// parses each data line alone reads them too, so an event whose data lines the two read as different text fails
+// (event_lines): no one text is what both read.
 type sseText struct {
 	line  []byte // the line being read
 	data  []byte // the event's data lines so far, each ended by LF
@@ -195,9 +196,10 @@ func (s *sseText) dispatch() ([]byte, string) {
 	return each, ""
 }
 
-// deltaText is the delta text of one event's data. Each field is read alone, as a JavaScript or Python client reads
-// the fields it knows: one of another type adds nothing and hides none of the others. Names match exactly, and of two
-// members with one name the last counts, as JSON.parse and json.loads read them; encoding/json's structs fold case.
+// deltaText is the delta text of one event's data, or the text a start event opens a block with. Each field is read
+// alone, as a JavaScript or Python client reads the fields it knows: one of another type adds nothing and hides none
+// of the others. Names match exactly, and of two members with one name the last counts, as JSON.parse and json.loads
+// read them; encoding/json's structs fold case.
 func deltaText(data []byte) []byte {
 	ev := object(data)
 	var out []byte
@@ -217,6 +219,31 @@ func deltaText(data []byte) []byte {
 		for _, t := range array(d["tool_calls"]) {
 			add(object(object(t)["function"]), "name", "arguments")
 		}
+	}
+	// the SDKs start a block's text with the one its start event carries, and append the block's deltas to it. Only
+	// the start events count: a done event repeats a whole block, and response.completed the whole reply.
+	start := func(b []byte) {
+		o := object(b)
+		add(o, "text", "thinking", "arguments")
+		for _, p := range array(o["content"]) {
+			add(object(p), "text")
+		}
+	}
+	switch str(ev["type"]) {
+	case "message_start": // Anthropic: the content a message starts with
+		for _, b := range array(object(ev["message"])["content"]) {
+			start(b)
+		}
+	case "content_block_start":
+		start(ev["content_block"])
+	case "response.created": // OpenAI Responses: the output a response starts with
+		for _, b := range array(object(ev["response"])["output"]) {
+			start(b)
+		}
+	case "response.output_item.added":
+		start(ev["item"])
+	case "response.content_part.added":
+		start(ev["part"])
 	}
 	return out
 }

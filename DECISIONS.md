@@ -136,12 +136,19 @@ Each decision, and why. Newest last.
     Each field of an event is read alone and by its exact name, the last of two members with one name counting, as
     JSON.parse and json.loads read them: before, one field of a type the view did not expect, such as a number for
     `choices` or for a text delta's `thinking`, failed the decode of the whole event and left its delta out, and a
-    member named `Delta` replaced `delta`, since encoding/json's structs fold case. Since the view reads an event only
-    at its end, only whole events go out: a client acts on an event only at its end too. The view holds at most 4 MiB,
-    the line it reads and the event's data so far, checked on every append; past it the stream is cut (`event_bytes`),
-    where before the line was left out of the view and a held key prefix went out at the end. Limit: the view joins
-    every delta in arrival order, as one text, while an SDK joins them per content block or choice, and reads only the
-    events it knows.
+    member named `Delta` replaced `delta`, since encoding/json's structs fold case. The view also reads the text a start
+    event opens a block with, since the SDKs start the block's text with it and append the deltas: Anthropic's
+    `content_block_start` and `message_start` content (`text`, `thinking`), and OpenAI Responses' `response.created`
+    output, `response.output_item.added` item (`arguments`, `content[].text`) and `response.content_part.added` part.
+    Before, a value split between a start event and the block's first delta passed whole. Only start events count: a
+    done event repeats a whole block. Since the view reads an event only at its end, only whole events go out: a client
+    acts on an event only at its end too. The view holds at most 4 MiB, the line it reads and the event's data so far,
+    checked on every append; past it the stream is cut (`event_bytes`), where before the line was left out of the view
+    and a held key prefix went out at the end. Limit: the view joins every delta in arrival order, as one text, while an
+    SDK keeps each content block's, choice's and field's text apart (a choice's `content` and `refusal`), and reads only
+    the events it knows, and of a delta only the field its type names. Text that the SDK keeps apart, between two parts
+    of a value, hides the value from the view: another block's delta, a `refusal` between `content` deltas, a `thinking`
+    in a text delta, or an unknown event.
 28. **The joined stream text is checked as the client reads it, and decoded once more** (#43). Each event's JSON
     decodes its delta strings once. The view then decoded the joined text again, for `partial_json` and tool-call
     arguments, which are JSON that a tool decodes, and checked only that. In plain text, which is how a client reads
