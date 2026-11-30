@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -23,7 +24,7 @@ import (
 const realKey = "sk-ant-api03-REALfakeKEYforTHEserveTEST0123456789"
 
 // The whole binary: a config file, the gateway on a Unix socket and loopback TCP, the proxy, the audit log, and the
-// forwarder in front of the socket.
+// forwarder in front of the socket. Every refusal is counted in the audit log before its stop record (#28).
 func TestServe(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "agent-gateway-test-") // a Unix socket path must stay under 104 bytes
 	if err != nil {
@@ -128,6 +129,20 @@ func TestServe(t *testing.T) {
 	if string(got) != "ping" {
 		t.Fatalf("tunnel: %q", got)
 	}
+	// 30 refusals before a session, past the 10 a second that get a record each: the count of the rest is written
+	// before the stop record, not by a timer that never fires once serve returns
+	for range 30 {
+		conn, err := net.Dial("tcp", tcp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		io.WriteString(conn, "GET /x HTTP/1.1\r\nHost: gw\r\n\r\n")
+		if _, err := http.ReadResponse(bufio.NewReader(conn), nil); err != nil {
+			t.Fatalf("GET /x: %v", err)
+		}
+		conn.Close()
+	}
 	cancel()
 	select {
 	case <-done:
@@ -142,6 +157,23 @@ func TestServe(t *testing.T) {
 	}
 	if bytes.Contains(log, []byte(key)) || bytes.Contains(log, []byte(realKey)) {
 		t.Error("the audit log holds a key")
+	}
+	counted := 0
+	for _, ln := range bytes.Split(log, []byte("\n")) {
+		var r struct {
+			Type, Decision, Session string
+			Suppressed              int
+		}
+		json.Unmarshal(ln, &r)
+		if r.Type == "stop" {
+			break
+		}
+		if r.Type == "llm" && r.Decision == "deny" && r.Session == "" {
+			counted += max(r.Suppressed, 1)
+		}
+	}
+	if counted != 30 {
+		t.Errorf("the audit log counts %d refusals before a session ahead of its stop record, want 30", counted)
 	}
 }
 

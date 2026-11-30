@@ -456,18 +456,26 @@ func (s *Server) quota() bool {
 	return false
 }
 
-// suppressed writes how many refusals made before a session was known had no record of their own.
+// suppressed writes how many refusals made before a session was known had no record of their own, unless Flush
+// already did.
 func (s *Server) suppressed() {
 	p := &s.pre
 	p.mu.Lock()
 	n := p.dropped
 	p.dropped = 0
 	p.mu.Unlock()
+	if n == 0 {
+		return
+	}
 	if err := s.Audit.Write(map[string]any{"type": "llm", "decision": "deny", "suppressed": n}); err != nil {
 		log.Printf("audit: %v", err)
 	}
 	log.Printf("DENY suppressed=%d refusals before a session, past %d a second", n, preAuthPerSec)
 }
+
+// Flush writes the count of suppressed refusals now, not when its second is up. Call it once no request is left and
+// before the audit log closes: the process may exit before the timer fires.
+func (s *Server) Flush() { s.suppressed() }
 
 func nilIfEmpty(s string) any {
 	if s == "" {

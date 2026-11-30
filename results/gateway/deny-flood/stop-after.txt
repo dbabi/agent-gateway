@@ -1,0 +1,24 @@
+# go test -count=1 -run 'TestServe$' -v ./cmd/agent-gateway/
+# after the fix (#28): serve flushes the count of suppressed refusals before its stop record
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 53.94 73.57 85.34
+=== RUN   TestServe
+2026/11/30 09:56:57 WARNING unsafe_test_hosts: registry.test resolves to loopback with no check; never use this in production
+2026/11/30 09:56:57 WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production
+2026/11/30 09:56:57 WARNING upstreams.anthropic: no key set; its requests are refused
+2026/11/30 09:56:57 gateway on unix:/tmp/agent-gateway-test-2572952769/gw.sock
+2026/11/30 09:56:57 gateway on tcp:127.0.0.1:54919
+2026/11/30 09:56:57 proxy on tcp:127.0.0.1:54920, 1 entries
+2026/11/30 09:56:57 DENY gw_0611146da4d82b33 status=404 what=endpoint ptr=
+2026/11/30 09:56:57 DENY gw_d4b185832feef04d status=404 what=endpoint ptr=
+2026/11/30 09:56:57 DENY gw_99db461fd2d41e60 status=404 what=endpoint ptr=
+2026/11/30 09:56:57 DENY gw_b32fb8a3d698fd07 status=404 what=endpoint ptr=
+2026/11/30 09:56:57 DENY gw_c82981f88e9c6d05 status=404 what=endpoint ptr=
+2026/11/30 09:56:57 DENY gw_a0bca6f3b7197d1e status=404 what=endpoint ptr=
+2026/11/30 09:56:57 DENY gw_1952a761fee59b27 status=404 what=endpoint ptr=
+2026/11/30 09:56:57 DENY gw_d1c05f6325beb01c status=404 what=endpoint ptr=
+2026/11/30 09:56:57 DENY gw_818fe21f368a8401 status=404 what=endpoint ptr=
+2026/11/30 09:56:57 DENY gw_ecca05f7d69444df status=404 what=endpoint ptr=
+2026/11/30 09:56:57 DENY suppressed=20 refusals before a session, past 10 a second
+--- PASS: TestServe (0.03s)
+PASS
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.292s

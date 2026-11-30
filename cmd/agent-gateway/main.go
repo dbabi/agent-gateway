@@ -180,6 +180,7 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 		s.Shutdown(sctx)
 	}
 	closeAll()
+	gw.Flush() // the last second's count of suppressed refusals, before the stop record
 	al.Write(map[string]any{"type": "stop"})
 	return nil
 }
