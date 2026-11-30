@@ -130,3 +130,9 @@ Each decision, and why. Newest last.
     tell. `serve` binds every listener before it serves any. A lock file would also stop two `serve`s started at once
     on one stale socket from both replacing it, and see through macOS refusing a dial when a live socket's backlog is
     full, but a dial covers the second `serve` this was about.
+28. **A full connection cap never holds up shutdown** (#53). `limited.Accept` waited for a free slot before it called
+    `Accept`, and closing the listener did not wake it. `http.Server.Shutdown` waits for `Serve` to return before it
+    closes idle connections or reads its context, so with every slot held, `SIGTERM` waited for a connection to close:
+    2 minutes for an idle keep-alive one, 60 s for a withheld body, past the 10 s budget and into a service manager's
+    `SIGKILL`. `limited.Close` now ends that wait. Shutdown then closes idle connections at once and gives requests in
+    flight the 10 s; the process exit cuts what is left.

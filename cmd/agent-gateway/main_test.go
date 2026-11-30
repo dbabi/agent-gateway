@@ -335,6 +335,67 @@ func TestBindLiveSocket(t *testing.T) {
 	}
 }
 
+// Shutdown keeps its budget while every connection slot is held (#53). limited.Accept waited for a slot before it
+// called Accept, and Close did not wake it. http.Server.Shutdown waits for Serve to return before it closes idle
+// connections or reads its context, so it waited for a held connection to close: 2 minutes for an idle keep-alive one.
+func TestShutdownHonorsBudget(t *testing.T) {
+	ln, err := listenLoopback("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	srv := &http.Server{IdleTimeout: time.Minute, Handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/hold" {
+			<-release
+		}
+	})}
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(limit(ln, 2)) }()
+	// both slots: a keep-alive connection, idle after one request, and one whose request is still being answered
+	var conns []net.Conn
+	for _, path := range []string{"/idle", "/hold"} {
+		c, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, c)
+		fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: gw\r\n\r\n", path)
+	}
+	c := conns[0]
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if resp, err := http.ReadResponse(bufio.NewReader(c), nil); err != nil || resp.Close {
+		t.Fatalf("the keep-alive request: %v %v", resp, err)
+	}
+	time.Sleep(100 * time.Millisecond) // the /hold request reaches its handler, and Serve waits for a slot
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	shut := make(chan error, 1)
+	go func() { shut <- srv.Shutdown(ctx) }()
+	select {
+	case err := <-shut:
+		t.Logf("Shutdown with a 500 ms budget and both slots held: %v after %v", err, time.Since(start).Round(time.Millisecond))
+		if d := time.Since(start); d > 2*time.Second {
+			t.Errorf("Shutdown took %v, past its 500 ms budget", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Errorf("Shutdown with a 500 ms budget had not returned after 5 s")
+		close(release) // free the slots, so Shutdown and Serve can end
+		for _, c := range conns {
+			c.Close()
+		}
+		<-shut
+		return
+	}
+	close(release)
+	for _, c := range conns {
+		c.Close()
+	}
+	if err := <-served; err != http.ErrServerClosed {
+		t.Errorf("Serve: %v", err)
+	}
+}
+
 // limit holds the n+1th connection until one closes.
 func TestLimit(t *testing.T) {
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")

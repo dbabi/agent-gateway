@@ -224,24 +224,35 @@ func listenLoopback(addr string) (net.Listener, error) {
 	return net.Listen("tcp", addr)
 }
 
-// limit caps the connections ln serves at once: past n, Accept waits for one to close.
+// limit caps the connections ln serves at once: past n, Accept waits for one to close, or for Close.
 func limit(ln net.Listener, n int) net.Listener {
-	return &limited{Listener: ln, sem: make(chan struct{}, n)}
+	return &limited{Listener: ln, sem: make(chan struct{}, n), done: make(chan struct{})}
 }
 
 type limited struct {
 	net.Listener
-	sem chan struct{}
+	sem  chan struct{}
+	done chan struct{} // closed by Close, so http.Server.Shutdown never waits on a full cap for Serve to return
+	once sync.Once
 }
 
 func (l *limited) Accept() (net.Conn, error) {
-	l.sem <- struct{}{}
+	select {
+	case l.sem <- struct{}{}:
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
 	c, err := l.Listener.Accept()
 	if err != nil {
 		<-l.sem
 		return nil, err
 	}
 	return &limitedConn{Conn: c, release: func() { <-l.sem }}, nil
+}
+
+func (l *limited) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return l.Listener.Close()
 }
 
 type limitedConn struct {
