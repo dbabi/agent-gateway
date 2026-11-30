@@ -1,0 +1,12 @@
+      2 connect	allow		
+      1 connect	deny	llm_vendor	
+      1 connect	deny	not_allowlisted	
+      1 connect	deny	not_tls	
+      1 connect	deny	proxy_auth	
+      1 connect_end			
+      2 llm	allow		
+      4 llm	deny	beta_header	
+      1 llm	deny	canary	
+      1 llm	deny	url_field	
+      2 llm_end			ok
+      1 start			
