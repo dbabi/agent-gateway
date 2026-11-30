@@ -36,17 +36,19 @@ type Proxy struct {
 	RequireSession bool
 	Audit          *audit.Log
 	// MaxConns caps, box-wide, the connections whose session key checked out (a session's own cap is its TryConn),
-	// and apart from them the connections whose head has not come yet: past that, a new one closes the oldest.
+	// and apart from them the ones with no key, which only RequireSession false lets through. Apart from both, it caps
+	// the connections whose head has not come yet: past that, a new one closes the oldest.
 	MaxConns int
 	// Idle closes a tunnel that moved no byte either way for this long.
 	Idle time.Duration
 	// Vendors are the LLM API hosts, refused here: their traffic goes through the gateway, which injects the key.
 	Vendors []string
 
-	once  sync.Once
-	slots chan struct{}
-	mu    sync.Mutex
-	heads list.List // the connections whose head has not come yet, oldest first
+	once    sync.Once
+	slots   chan struct{} // for the connections whose session key checked out
+	keyless chan struct{} // for the ones with no key
+	mu      sync.Mutex
+	heads   list.List // the connections whose head has not come yet, oldest first
 }
 
 const (
@@ -86,7 +88,10 @@ func (p *Proxy) Serve(ln net.Listener) error {
 // ServeConn answers one connection: one request, then a tunnel or a refusal.
 func (p *Proxy) ServeConn(c net.Conn) {
 	defer c.Close()
-	p.once.Do(func() { p.slots = make(chan struct{}, max(p.MaxConns, 1)) })
+	p.once.Do(func() {
+		n := max(p.MaxConns, 1)
+		p.slots, p.keyless = make(chan struct{}, n), make(chan struct{}, n)
+	})
 	w := p.awaitHead(c)
 	lr := &io.LimitedReader{R: c, N: maxHead}
 	br := bufio.NewReaderSize(lr, maxRecord) // room to peek a tunnel's first record
@@ -101,9 +106,13 @@ func (p *Proxy) ServeConn(c net.Conn) {
 		p.refuse(c, nil, "", 407, "proxy_auth", "")
 		return
 	}
-	select { // a box-wide slot only now: a connection that sent no head, or a wrong key, never holds one
-	case p.slots <- struct{}{}:
-		defer func() { <-p.slots }()
+	slots := p.slots // a slot only now: a connection that sent no head never holds one
+	if s == nil {
+		slots = p.keyless // RequireSession is false: one with no key, or a wrong one, never takes a session's
+	}
+	select {
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
 	default:
 		p.refuse(c, s, "", 503, "too_many_conns", "")
 		return

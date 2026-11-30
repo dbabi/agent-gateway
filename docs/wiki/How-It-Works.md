@@ -472,7 +472,7 @@ With no `proxy_listen` in the config, there is no proxy.
 |---|---|---|---|
 | 1 | Request head: one request, at most 16 KiB, within 5 s. At most `caps.max_conns` connections wait for theirs at once (default 64): a new one closes the one that has waited longest. | `Proxy.ServeConn`, `awaitHead` | none: the connection closes |
 | 2 | [Auth](#auth) | `proxyKey`, `session.Store.Find` | 407 `proxy_auth` |
-| 3 | Connection cap: `caps.max_conns` connections whose session key checked out, across the proxy's listeners (default 64) | `Proxy.ServeConn` | 503 `too_many_conns` |
+| 3 | Connection cap: `caps.max_conns` connections whose session key checked out, across the proxy's listeners (default 64). With `require_session: false`, as many again for connections with no key. | `Proxy.ServeConn` | 503 `too_many_conns` |
 | 4 | Method: CONNECT only | `Proxy.ServeConn` | 405 `plain_http` |
 | 5 | [Target](#allowlist-and-vendor-refusal) | `ParseEntry` | 403 `not_allowlisted` |
 | 6 | [Vendor refusal](#allowlist-and-vendor-refusal) | `Proxy.ServeConn` | 403 `llm_vendor` |
@@ -504,12 +504,13 @@ It reads the password of `Basic`, or its user name when the password is empty, o
 npm, pip, go and curl send it from `HTTPS_PROXY`, as in `HTTPS_PROXY=http://agent:<session key>@127.0.0.1:18121`.
 With no valid session key, the reply is 407, with `Proxy-Authenticate: Basic realm="agent-gateway"`.
 
-A connection takes one of the `caps.max_conns` slots only once its session key checks out (with `require_session: false`, once its head is read), so a client that sends no head, or a wrong key, never holds one.
+A connection takes one of the `caps.max_conns` slots only once its session key checks out, so a client that sends no head, or a wrong key, never holds one.
 Until its head comes, a connection is one of at most `caps.max_conns` that wait for theirs. Past that, a new one closes the one that has waited longest: a client sends its CONNECT at once, so that one is likely to send none.
-So silent connections with no key can't starve a session of tunnels. The sessions share the slots, though: two sessions at the default `session_conns` (32) can fill the default 64.
+So connections with no key can't starve a session of tunnels. The sessions share the slots, though: two sessions at the default `session_conns` (32) can fill the default 64.
 
-`proxy.require_session: false` lets a CONNECT through with no session key.
+`proxy.require_session: false` lets a CONNECT through with no session key, or a wrong one.
 Then any local process that can reach the socket can use the proxy, with no tunnel cap per session.
+Such a connection takes its slot once its head is read, from `caps.max_conns` more that only these connections share. So one process can hold all of those, but none of the sessions'.
 agent-gateway prints a warning at start when it is set.
 
 ### Allowlist and vendor refusal

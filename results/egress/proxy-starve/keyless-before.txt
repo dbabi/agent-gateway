@@ -1,0 +1,11 @@
+# go test -race -count=1 -v -run '^TestKeylessOwnPool$' ./internal/egress/
+# branch issue-47-egress at fc192c7, with internal/egress/proxy.go as fc192c7 has it (go test -overlay), so
+# keyless connections take the sessions' slots, and this branch's test; MaxConns 8, require_session false;
+# go version go1.26.11 darwin/arm64
+=== RUN   TestKeylessOwnPool
+    egress_test.go:566: 8 keyless CONNECTs hold their slots, then a session's CONNECT: 503 Service Unavailable code=too_many_conns
+    egress_test.go:569: a session's CONNECT while keyless connections hold all their slots: 503 Service Unavailable
+--- FAIL: TestKeylessOwnPool (0.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.259s
+FAIL

@@ -360,7 +360,7 @@ A negative cap is refused: `config: caps: no cap may be negative`.
 | `max_reply_bytes` | 67108864 (64 MiB) | A reply, buffered or streamed | 502 `reply_bytes`, or the stream is cut |
 | `max_bodies` | 6 | Request bodies read and checked at once, across all sessions. One session holds at most half of them (at least 1). | The request waits up to 5 s, or half of `body_timeout_s` if that is shorter, then gets 503 `body_slots` |
 | `body_timeout_s` | 60 | Seconds for a request body to arrive in full, from the end of its headers. The headers have 30 s of their own. On the model API it is also the HTTP server's read timeout, from the start of a request: a last bound for a body that no handler reads. | 408 `read_timeout`, or the connection closes |
-| `max_conns` | 64 | On the model API: connections at once, on each listener. On the proxy: connections whose session key checked out, across all proxy listeners, and apart from those, connections that have not sent their CONNECT yet. | On the model API, a new connection waits. On the proxy, a CONNECT with a good key gets 503 `too_many_conns`, and a new connection closes the one that has waited longest for its CONNECT. |
+| `max_conns` | 64 | On the model API: connections at once, on each listener. On the proxy: connections whose session key checked out, across all proxy listeners. Apart from those, with `require_session: false`, connections with no key. Apart from both, connections that have not sent their CONNECT yet. | On the model API, a new connection waits. On the proxy, a CONNECT gets 503 `too_many_conns`, and a new connection closes the one that has waited longest for its CONNECT. |
 | `session_requests` | 8 | Model requests in flight, per session | 429 `session_requests` |
 | `session_conns` | 32 | Proxy tunnels open, per session | 429 `session_conns` |
 | `proxy_idle_s` | 300 (5 minutes) | Seconds a tunnel may go with no byte moving either way. A long one-way download or upload is not idle. | The tunnel closes |
@@ -457,8 +457,8 @@ Open bugs:
 ### `require_session`
 
 - `true`, the default: a CONNECT must carry a session key in `Proxy-Authorization`. [How an agent sends its key](#how-an-agent-sends-its-key) shows how. Without a known key, it gets 407 `proxy_auth`.
-- `false`: a CONNECT with no key is served. Any local process that can reach a proxy listener can then use the proxy.
-- With `false`, a CONNECT with no key has an empty session in its audit record. `session_conns` does not apply to it.
+- `false`: a CONNECT with no key, or a wrong one, is served. Any local process that can reach a proxy listener can then use the proxy.
+- With `false`, a CONNECT with no key has an empty session in its audit record. `session_conns` does not apply to it. It takes its slot from `max_conns` more that only such connections share, so they can't take a session's.
 - When `proxy_listen` has an entry, `false` logs `WARNING proxy.require_session is false: any local process may use the proxy`.
 
 ## `unsafe_test_hosts`

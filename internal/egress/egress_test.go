@@ -438,13 +438,13 @@ func TestProxyCaps(t *testing.T) {
 		t.Fatalf("after the idle close: %d", resp.StatusCode)
 	}
 	// the box-wide cap: a tunnel holds the one slot
-	g := newHarness(t, func(p *Proxy) { p.MaxConns = 1; p.RequireSession = false })
-	_, hold, hbr := g.connect(t, "pub.example:443", "", hello...)
+	g := newHarness(t, func(p *Proxy) { p.MaxConns = 1 })
+	_, hold, hbr := g.connect(t, "pub.example:443", basic(g.key), hello...)
 	defer hold.Close()
 	if _, err := io.ReadFull(hbr, make([]byte, len(hello))); err != nil {
 		t.Fatalf("the tunnel that holds the slot: %v", err)
 	}
-	resp, c5, _ := g.connect(t, "pub.example:443", "")
+	resp, c5, _ := g.connect(t, "pub.example:443", basic(g.key))
 	c5.Close()
 	if resp.StatusCode != 503 {
 		t.Fatalf("over the box cap: %d", resp.StatusCode)
@@ -537,6 +537,39 @@ func TestHeadWait(t *testing.T) {
 	if n != 0 || err != io.EOF || took < want || took > want+time.Second {
 		t.Fatalf("the silent connection ended after %v with %v, want EOF at its %v head timeout", took.Round(time.Millisecond),
 			err, want)
+	}
+}
+
+// TestKeylessOwnPool: with require_session false, a CONNECT with no key, or a wrong one, takes its slot from MaxConns
+// of their own, so keyless connections that hold all of theirs leave a session's CONNECT its slot (#49).
+func TestKeylessOwnPool(t *testing.T) {
+	h := newHarness(t, func(p *Proxy) { p.RequireSession = false; p.Idle = time.Minute })
+	for i := range h.p.MaxConns { // each holds its slot while the proxy waits 10 s for a ClientHello that never comes
+		auth := ""
+		if i%2 == 1 {
+			auth = basic(canary.Mint()) // a wrong key is no key
+		}
+		resp, c, _ := h.connect(t, "pub.example:443", auth)
+		t.Cleanup(func() { c.Close() })
+		if resp.StatusCode != 200 {
+			t.Fatalf("keyless CONNECT %d: %s", i, resp.Status)
+		}
+	}
+	resp, c, _ := h.connect(t, "pub.example:443", "")
+	c.Close()
+	if d := resp.Header.Get("Agent-Gateway-Denial"); resp.StatusCode != 503 || d != "code=too_many_conns" {
+		t.Fatalf("a keyless CONNECT past their %d slots: %s %s", h.p.MaxConns, resp.Status, d)
+	}
+	hello := record(sni("pub.example"))
+	resp, c, br := h.connect(t, "pub.example:443", basic(h.key), hello...)
+	defer c.Close()
+	t.Logf("%d keyless CONNECTs hold their slots, then a session's CONNECT: %s", h.p.MaxConns,
+		strings.TrimSpace(resp.Status+" "+resp.Header.Get("Agent-Gateway-Denial")))
+	if resp.StatusCode != 200 {
+		t.Fatalf("a session's CONNECT while keyless connections hold all their slots: %s", resp.Status)
+	}
+	if _, err := io.ReadFull(br, make([]byte, len(hello))); err != nil {
+		t.Fatalf("the session's tunnel: %v", err)
 	}
 }
 

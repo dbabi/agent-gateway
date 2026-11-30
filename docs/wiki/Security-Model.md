@@ -185,7 +185,7 @@ Cap and policy fields are under `caps` and `policy` in the config ([Configuratio
 
 | Check | What it stops | Refusal (status and `code`) | Open problems |
 |---|---|---|---|
-| The request head must come within 5 s, at most 16 KiB. At most `caps.max_conns` (default 64) connections wait for theirs at once: a new one closes the one that has waited longest. A connection takes one of `caps.max_conns` slots, across the proxy's listeners, only once its session key checks out. | Connections with no key or no head holding the proxy's slots and starving the sessions. Too many open tunnels. | `503 too_many_conns` | — |
+| The request head must come within 5 s, at most 16 KiB. At most `caps.max_conns` (default 64) connections wait for theirs at once: a new one closes the one that has waited longest. A connection takes one of `caps.max_conns` slots, across the proxy's listeners, only once its session key checks out. With `proxy.require_session: false`, connections with no key take theirs from `caps.max_conns` more of their own. | Connections with no key or no head holding the proxy's slots and starving the sessions. Too many open tunnels. | `503 too_many_conns` | — |
 | The session key, as the `Proxy-Authorization` Basic password or Bearer token. `proxy.require_session: false` turns this off. | Other local processes | `407 proxy_auth` | — |
 | `CONNECT` only | Plain-HTTP requests, which the proxy would have to read | `405 plain_http` | — |
 | The target is a host name of two or more labels, with a port. No IP literal, wildcard or trailing dot. | Targets named by address | `403 not_allowlisted` | — |
@@ -243,7 +243,7 @@ These limits come from [DECISIONS.md](../../DECISIONS.md), [STATUS.md](../../STA
 | In a stream, the bytes before a canary match may already have reached the agent. A canary is the agent's own value, so only the detection matters. | Read the `alert` records. |
 | No budgets and no pricing. Only each request's output tokens are capped, by the model allowlist. | Use a vendor key with a spend limit. |
 | The agent side is plain HTTP, with no TLS. | Keep the listeners on Unix sockets. The config allows only those and loopback. |
-| `proxy.require_session: false` lets any local process that reaches the proxy use it. The gateway logs a warning at start. | Leave it at the default, `true`. |
+| `proxy.require_session: false` lets any local process that reaches the proxy use it, and hold every slot that connections with no key share (not the sessions'). The gateway logs a warning at start. | Leave it at the default, `true`. |
 | `unsafe_test_hosts` answers its names with loopback addresses, with no DNS and no check. It also allows plain `http` upstreams for those names. Each name logs a warning at start. | Never use it in production. |
 | The config file holds every session key and canary in plain text. | Mount it only into the gateway, read-only. |
 
