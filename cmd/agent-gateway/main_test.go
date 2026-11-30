@@ -63,7 +63,7 @@ func TestServe(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error)
 	go func() {
-		done <- serve(ctx, c, func(n, a string) { addrs[n] = append(addrs[n], a); ready <- struct{}{} })
+		done <- serve(ctx, c, func(n string, ln net.Listener) { addrs[n] = append(addrs[n], ln.Addr().String()); ready <- struct{}{} })
 	}()
 	for range 3 {
 		select {
@@ -196,7 +196,7 @@ func TestWithheldBodyFreesSlot(t *testing.T) {
 	addr := make(chan string, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, c, func(_, a string) { addr <- a }) }()
+	go func() { done <- serve(ctx, c, func(_ string, ln net.Listener) { addr <- ln.Addr().String() }) }()
 	gw := <-addr
 	defer func() { cancel(); <-done }()
 	for range 2 { // every slot: a keyless POST with a Content-Length, and no body
@@ -228,6 +228,66 @@ func TestWithheldBodyFreesSlot(t *testing.T) {
 	t.Logf("the valid request: %d, %d bytes in %v", resp.StatusCode, len(b), time.Since(start).Round(time.Millisecond))
 	if err != nil || resp.StatusCode != 200 || !strings.Contains(string(b), "part2") {
 		t.Fatalf("the stream: %d, %v, %d bytes", resp.StatusCode, err, len(b))
+	}
+}
+
+// A listener that stops on its own takes no other listener with it, and serve then returns an error, so the process
+// does not exit 0 (#48).
+func TestListenerStops(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "agent-gateway-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"type":"message","content":[{"type":"text","text":"hi"}]}`)
+	}))
+	defer up.Close()
+	key := canary.Mint()
+	c, err := config.Parse([]byte(fmt.Sprintf(`{"listen":["127.0.0.1:0"],"proxy_listen":["127.0.0.1:0"],"audit_log":"%s/audit.jsonl",
+		"upstreams":{"anthropic":{"base_url":"http://upstream.test:%d","key_env":"AGW_TEST_KEY"}},
+		"unsafe_test_hosts":{"upstream.test":["127.0.0.1"]},"sessions":[{"name":"s1","key":"%s"}]}`,
+		dir, up.Listener.Addr().(*net.TCPAddr).Port, key)), func(string) string { return realKey })
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := make(chan net.Listener, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, c, func(_ string, ln net.Listener) { bound <- ln }) }()
+	var lns []net.Listener // the gateway's, then the proxy's
+	for range 2 {
+		select {
+		case ln := <-bound:
+			lns = append(lns, ln)
+		case err := <-done:
+			t.Fatalf("serve: %v", err)
+		}
+	}
+	lns[1].Close() // the proxy's listener stops, and serve did not stop it
+	select {
+	case err := <-done:
+		t.Fatalf("serve returned %v when the proxy's listener stopped, and took the gateway down with it", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	r, _ := http.NewRequest("POST", "http://"+lns[0].Addr().String()+"/anthropic/v1/messages",
+		strings.NewReader(`{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`))
+	r.Header.Set("X-Api-Key", key)
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("the gateway after the proxy's listener stopped: %v %v", resp, err)
+	}
+	resp.Body.Close()
+	cancel()
+	select {
+	case err := <-done:
+		t.Logf("serve: %v", err)
+		if err == nil {
+			t.Fatal("serve returned nil after a listener stopped on its own: the process would exit 0")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("serve did not stop")
 	}
 }
 

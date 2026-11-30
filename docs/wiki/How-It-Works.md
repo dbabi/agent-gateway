@@ -134,6 +134,9 @@ A listener is a Unix socket, or a loopback IP literal with a port.
 In a container with `--network none`, `agent-gateway forward` relays a loopback port to the socket, byte for byte.
 The [Docker quickstart](../../README.md#quickstart-next-to-docker) uses it.
 
+An accept error, such as too many open files (EMFILE), does not stop a listener. The proxy and `forward` try again after a pause that doubles from 5 ms to 1 s (`egress.Accept`), on any error but a closed listener. The HTTP server does the same for EMFILE and the other errors that Go calls temporary.
+A listener that still stops takes no other with it. `serve` logs it and goes on until a signal comes or the last listener stops, then returns the error, so the process exits non-zero.
+
 | Known limit | Issue |
 |---|---|
 | A connection takes its place before its request headers are read, and they have 30 s. So clients with no session key can hold every place, 30 s at a time, with headers they never finish. | — |
@@ -468,9 +471,9 @@ With no `proxy_listen` in the config, there is no proxy.
 
 | # | Step | Function | Refusal: status and `code` |
 |---|---|---|---|
-| 1 | Connection cap: `caps.max_conns` connections at once, across the proxy's listeners (default 64) | `Proxy.Serve` | 503 `too_many_conns` |
-| 2 | Request head: one request, at most 16 KiB, within 30 s | `Proxy.ServeConn` | none: the connection closes |
-| 3 | [Auth](#auth) | `proxyKey`, `session.Store.Find` | 407 `proxy_auth` |
+| 1 | Request head: one request, at most 16 KiB, within 5 s. At most `caps.max_conns` connections wait for theirs at once (default 64): a new one closes the one that has waited longest. | `Proxy.ServeConn`, `awaitHead` | none: the connection closes |
+| 2 | [Auth](#auth) | `proxyKey`, `session.Store.Find` | 407 `proxy_auth` |
+| 3 | Connection cap: `caps.max_conns` connections whose session key checked out, across the proxy's listeners (default 64). With `require_session: false`, as many again for connections with no key. | `Proxy.ServeConn` | 503 `too_many_conns` |
 | 4 | Method: CONNECT only | `Proxy.ServeConn` | 405 `plain_http` |
 | 5 | [Target](#allowlist-and-vendor-refusal) | `ParseEntry` | 403 `not_allowlisted` |
 | 6 | [Vendor refusal](#allowlist-and-vendor-refusal) | `Proxy.ServeConn` | 403 `llm_vendor` |
@@ -502,8 +505,13 @@ It reads the password of `Basic`, or its user name when the password is empty, o
 npm, pip, go and curl send it from `HTTPS_PROXY`, as in `HTTPS_PROXY=http://agent:<session key>@127.0.0.1:18121`.
 With no valid session key, the reply is 407, with `Proxy-Authenticate: Basic realm="agent-gateway"`.
 
-`proxy.require_session: false` lets a CONNECT through with no session key.
+A connection takes one of the `caps.max_conns` slots only once its session key checks out, so a client that sends no head, or a wrong key, never holds one.
+Until its head comes, a connection is one of at most `caps.max_conns` that wait for theirs. Past that, a new one closes the one that has waited longest: a client sends its CONNECT at once, so that one is likely to send none.
+So connections with no key can't starve a session of tunnels. The sessions share the slots, though: two sessions at the default `session_conns` (32) can fill the default 64.
+
+`proxy.require_session: false` lets a CONNECT through with no session key, or a wrong one.
 Then any local process that can reach the socket can use the proxy, with no tunnel cap per session.
+Such a connection takes its slot once its head is read, from `caps.max_conns` more that only these connections share. So one process can hold all of those, but none of the sessions'.
 agent-gateway prints a warning at start when it is set.
 
 ### Allowlist and vendor refusal
@@ -526,8 +534,8 @@ Every answer must be public. One answer that is not refuses the whole name.
 | Kind | Ranges |
 |---|---|
 | IPv4 | `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `224.0.0.0/3` |
-| IPv6 | `::/127`, `::ffff:0:0/96`, `64:ff9b:1::/48`, `100::/64`, `2001::/23`, `2001:db8::/32`, `3fff::/20`, `5f00::/16`, `fc00::/7`, `fe80::/10`, `fec0::/10`, `ff00::/8` |
-| IPv6 that carries an IPv4 address | NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`), when the IPv4 address is in the IPv4 row |
+| IPv6 | Anything outside `2000::/3`, the global unicast space, such as `::127.0.0.1` (IPv4-compatible), `::ffff:0:127.0.0.1` (IPv4-translated), `1::1` and `e000::1`. Named among them: `::/127`, `::ffff:0:0/96`, `64:ff9b:1::/48`, `100::/64`, `fc00::/7`, `fe80::/10`, `fec0::/10`, `ff00::/8`. Inside `2000::/3`: `2001::/23`, `2001:db8::/32`, `3fff::/20`, `5f00::/16` |
+| IPv6 that carries an IPv4 address | NAT64 (`64:ff9b::/96`, or a prefix in [`proxy.nat64_prefixes`](Configuration.md#nat64_prefixes)) or 6to4 (`2002::/16`), when the IPv4 address is in the IPv4 row. Under a NAT64 prefix, an answer whose IPv4 address is public is public, wherever the prefix is. |
 | Zoned | Any address with a zone, such as `fe80::1%en0` |
 
 An IPv4-mapped IPv6 answer is checked as IPv4.
@@ -586,16 +594,12 @@ The proxy never terminates TLS: the agent's TLS runs end to end with the registr
 An EOF from one side half-closes the other, so an agent that finished sending still gets its answer.
 An error on either side closes both.
 
-Each direction's read waits at most `caps.proxy_idle_s` for a byte (default 5 minutes). When a wait runs out, both sides close.
+The tunnel is idle when no byte has moved either way for `caps.proxy_idle_s` (default 5 minutes). Then both sides close. Both directions share the time of the last byte moved: a read or write deadline that runs out while the other direction still moves is set again, so a long one-way download or upload is not cut.
 A `connect_end` record then gives the bytes sent up and down, and the time in ms.
 
 | Known limit | Issue |
 |---|---|
-| The idle wait is per direction. A download is cut after 5 minutes in which the agent sent nothing, even while bytes still flow down. | [#47](https://github.com/dbabi/agent-gateway/issues/47) |
-| Connections that send no head hold every connection slot for 30 s, with no session key needed. | [#49](https://github.com/dbabi/agent-gateway/issues/49) |
-| `CheckAddr` passes some IPv6 forms of private IPv4 addresses, and NAT64 prefixes other than `64:ff9b::/96`. | [#50](https://github.com/dbabi/agent-gateway/issues/50) |
 | Lookups use the name as written, so a search domain in `resolv.conf` can answer for it. | [#64](https://github.com/dbabi/agent-gateway/issues/64) |
-| An accept error other than a timeout, such as too many open files, stops the whole process with exit code 0. | [#48](https://github.com/dbabi/agent-gateway/issues/48) |
 
 ## The audit log
 

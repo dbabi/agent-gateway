@@ -1,0 +1,11 @@
+# go test -overlay <a mutant proxy.go> -race -count=1 -v -run '^TestServeRetriesEMFILE$' ./internal/egress/
+# the fix with one line taken out: the pause before each new accept (time.Sleep(pause)); go version go1.26.11 darwin/arm64
+=== RUN   TestServeRetriesEMFILE
+2026/11/30 13:17:12 accept tcp 127.0.0.1:58213: accept: too many open files; retrying in 5ms
+2026/11/30 13:17:12 accept tcp 127.0.0.1:58213: accept: too many open files; retrying in 10ms
+2026/11/30 13:17:12 accept tcp 127.0.0.1:58213: accept: too many open files; retrying in 20ms
+    egress_test.go:518: served 1.932958ms after Serve began, before its 35 ms of pauses
+--- FAIL: TestServeRetriesEMFILE (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.647s
+FAIL

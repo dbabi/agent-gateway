@@ -13,10 +13,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -40,6 +42,58 @@ func TestCheckAddr(t *testing.T) {
 	}
 	if CheckAddr(netip.MustParseAddr("fe80::1%eth0")) != "zoned" {
 		t.Error("a zoned address passed")
+	}
+}
+
+// TestCheckAddrIPv6Reserved: an IPv6 address is public only in 2000::/3 and outside the special-purpose ranges, or
+// under a NAT64 prefix with a public IPv4 address in it (#50).
+func TestCheckAddrIPv6Reserved(t *testing.T) {
+	// a network's own NAT64 prefix, as proxy.nat64_prefixes names it. The addresses under one carry 169.254.169.254
+	// (a9fe:a9fe) or 93.184.216.34 (5db8:d822), placed as RFC 6052 2.2 says, with bits 64-71 skipped.
+	own := func(s string) []netip.Prefix { return []netip.Prefix{netip.MustParsePrefix(s)} }
+	for _, k := range []struct {
+		addr  string
+		nat64 []netip.Prefix
+		want  string
+	}{
+		{"::169.254.169.254", nil, "not_global6"}, // IPv4-compatible, ::/96 (deprecated)
+		{"::127.0.0.1", nil, "not_global6"},
+		{"::93.184.216.34", nil, "not_global6"},    // even with a public IPv4 address in it
+		{"::ffff:0:127.0.0.1", nil, "not_global6"}, // IPv4-translated, ::ffff:0:0:0/96
+		{"100:0:0:1::1", nil, "not_global6"},       // past 100::/64
+		{"1::1", nil, "not_global6"},
+		{"e000::1", nil, "not_global6"},
+		{"2a00:1:64::a9fe:a9fe", nil, ""}, // it looks global: only its network knows the prefix is NAT64
+		{"2a00:1:64::a9fe:a9fe", own("2a00:1:64::/96"), "nat64_private"},
+		{"2a00:1:64::5db8:d822", own("2a00:1:64::/96"), ""},
+		{"2a00:1:64:0:a9:fea9:fe00:0", own("2a00:1:64::/64"), "nat64_private"},
+		{"2a00:1:64:5db8:d8:2200::", own("2a00:1:64::/48"), ""},
+		{"2a00:1:a9:fea9:fe::", own("2a00:1::/40"), "nat64_private"},
+		{"2a00:1:a9fe:a9fe::", own("2a00:1::/32"), "nat64_private"},
+		{"fd00:64::a9fe:a9fe", own("fd00:64::/96"), "nat64_private"},
+		{"fd00:64::5db8:d822", own("fd00:64::/96"), ""}, // a unique-local prefix of the network's own reaches the internet
+		{"fd00:64::5db8:d822", nil, "private6"},
+		{"64:ff9b::a9fe:a9fe", own("2a00:1:64::/96"), "nat64_private"}, // the well-known prefix still counts
+	} {
+		got := CheckAddr(netip.MustParseAddr(k.addr), k.nat64...)
+		under := "no prefix of its own"
+		if len(k.nat64) > 0 {
+			under = "under " + k.nat64[0].String()
+		}
+		t.Logf("%-28s %-21s %q", k.addr, under, got)
+		if got != k.want {
+			t.Errorf("%s under %v: %q, want %q", k.addr, k.nat64, got, k.want)
+		}
+	}
+	for _, s := range []string{"2a00:1:64::/96", "2a00:1::/32", "fd00:64::/56"} {
+		if _, err := ParseNAT64(s); err != nil {
+			t.Errorf("%s: %v", s, err)
+		}
+	}
+	for _, s := range []string{"2a00:1:64::/33", "2a00:1:64::/128", "10.0.0.0/8", "::ffff:0:0/96", "2a00:1:64::1/96", "fe80::%eth0/64", "x"} {
+		if p, err := ParseNAT64(s); err == nil {
+			t.Errorf("%s: accepted as %v", s, p)
+		}
 	}
 }
 
@@ -86,6 +140,7 @@ var names = resolver{
 	"empty.example":  {},
 	"two.example":    {"93.184.216.1", "93.184.216.2"},
 	"kelvin.example": {"93.184.216.34"},
+	"nat64.example":  {"2a00:1:64::5db8:d822", "2a00:1:64::a9fe:a9fe"},
 }
 
 func TestAddrs(t *testing.T) {
@@ -104,6 +159,12 @@ func TestAddrs(t *testing.T) {
 	}
 	if as, err := d.Addrs(context.Background(), "stand-in.test"); err != nil || as[0].String() != "127.0.0.1" {
 		t.Errorf("a fixed name: %v %v", as, err)
+	}
+	// under the network's own NAT64 prefix, an answer that carries 169.254.169.254 refuses the whole name (#50)
+	d.NAT64 = []netip.Prefix{netip.MustParsePrefix("2a00:1:64::/96")}
+	var rf *Refused
+	if as, err := d.Addrs(context.Background(), "nat64.example"); !errors.As(err, &rf) || rf.Reason != NonPublic {
+		t.Errorf("an answer under nat64_prefixes that carries 169.254.169.254: %v %v", as, err)
 	}
 }
 
@@ -376,15 +437,14 @@ func TestProxyCaps(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("after the idle close: %d", resp.StatusCode)
 	}
-	// the box-wide cap
-	g := newHarness(t, func(p *Proxy) { p.MaxConns = 1; p.RequireSession = false })
-	hold, err := net.Dial("tcp", g.addr) // holds the one slot: no request head yet
-	if err != nil {
-		t.Fatal(err)
-	}
+	// the box-wide cap: a tunnel holds the one slot
+	g := newHarness(t, func(p *Proxy) { p.MaxConns = 1 })
+	_, hold, hbr := g.connect(t, "pub.example:443", basic(g.key), hello...)
 	defer hold.Close()
-	time.Sleep(50 * time.Millisecond)
-	resp, c5, _ := g.connect(t, "pub.example:443", "")
+	if _, err := io.ReadFull(hbr, make([]byte, len(hello))); err != nil {
+		t.Fatalf("the tunnel that holds the slot: %v", err)
+	}
+	resp, c5, _ := g.connect(t, "pub.example:443", basic(g.key))
 	c5.Close()
 	if resp.StatusCode != 503 {
 		t.Fatalf("over the box cap: %d", resp.StatusCode)
@@ -397,6 +457,252 @@ func TestProxyCaps(t *testing.T) {
 		t.Fatal("an oversized head was answered")
 	}
 	c6.Close()
+}
+
+// TestUnauthDoesNotStarve: a connection takes a box-wide slot only once its session key checks out. Until its head
+// comes it is one of at most MaxConns that wait for theirs, and past that a new one closes the oldest, so connections
+// that send nothing can't starve a session's CONNECT (#49).
+func TestUnauthDoesNotStarve(t *testing.T) {
+	h := newHarness(t, nil)
+	n := h.p.MaxConns
+	var closed atomic.Int32
+	hold := func(k int) { // k connections that send nothing, each counted once the proxy closes it
+		for range k {
+			c, err := net.Dial("tcp", h.addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { c.Close() })
+			go func() { io.Copy(io.Discard, c); closed.Add(1) }()
+		}
+	}
+	// gone waits up to 2 s for want of the silent connections to close, then 50 ms more, and counts them
+	gone := func(want int) int {
+		for end := time.Now().Add(2 * time.Second); int(closed.Load()) < want && time.Now().Before(end); {
+			time.Sleep(10 * time.Millisecond)
+		}
+		time.Sleep(50 * time.Millisecond)
+		return int(closed.Load())
+	}
+	hold(2 * n) // as many as the box has slots, then as many again
+	if k := gone(n); k != n {
+		t.Fatalf("%d of %d silent connections closed, want %d", k, 2*n, n)
+	}
+	hello := record(sni("pub.example"))
+	resp, c, br := h.connect(t, "pub.example:443", basic(h.key), hello...)
+	defer c.Close()
+	t.Logf("%d silent connections (%d of them closed by now), then a session's CONNECT: %s", 2*n, closed.Load(),
+		strings.TrimSpace(resp.Status+" "+resp.Header.Get("Agent-Gateway-Denial")))
+	if resp.StatusCode != 200 {
+		t.Fatalf("a session's CONNECT after %d silent connections: %s", 2*n, resp.Status)
+	}
+	// a tunnel waits for no head, so a whole new round of silent connections leaves it open
+	hold(n)
+	gone(2 * n)
+	c.Write([]byte("still open"))
+	if _, err := io.ReadFull(br, make([]byte, len(hello)+len("still open"))); err != nil {
+		t.Fatalf("the tunnel after %d more silent connections: %v", n, err)
+	}
+}
+
+// TestHeadWait: a connection has 5 s to send its CONNECT head. It is closed sooner only to make room, when MaxConns
+// connections wait for theirs and one more comes: the ones that sent theirs meanwhile don't count (#49).
+func TestHeadWait(t *testing.T) {
+	const want = 5 * time.Second // the head timeout the docs promise, not headTimeout: a change to it must fail here
+	h := newHarness(t, func(p *Proxy) { p.MaxConns = 2 })
+	start := time.Now()
+	a, err := net.Dial("tcp", h.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	time.Sleep(50 * time.Millisecond) // a waits for its head
+	for range 2 * h.p.MaxConns {      // twice MaxConns connections come and send theirs at once
+		resp, c, _ := h.connect(t, "pub.example:443", "")
+		c.Close()
+		if resp.StatusCode != 407 {
+			t.Fatalf("a CONNECT with no key: %s", resp.Status)
+		}
+	}
+	b, err := net.Dial("tcp", h.addr) // a and b wait: MaxConns of them, none past it
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	a.SetReadDeadline(start.Add(10 * time.Second))
+	n, err := a.Read(make([]byte, 1))
+	took := time.Since(start)
+	t.Logf("a silent connection, while %d others sent their heads and 1 more waits for its own: read %d, %v after %v",
+		2*h.p.MaxConns, n, err, took.Round(time.Millisecond))
+	if n != 0 || err != io.EOF || took < want || took > want+time.Second {
+		t.Fatalf("the silent connection ended after %v with %v, want EOF at its %v head timeout", took.Round(time.Millisecond),
+			err, want)
+	}
+}
+
+// TestKeylessOwnPool: with require_session false, a CONNECT with no key, or a wrong one, takes its slot from MaxConns
+// of their own, so keyless connections that hold all of theirs leave a session's CONNECT its slot (#49).
+func TestKeylessOwnPool(t *testing.T) {
+	h := newHarness(t, func(p *Proxy) { p.RequireSession = false; p.Idle = time.Minute })
+	for i := range h.p.MaxConns { // each holds its slot while the proxy waits 10 s for a ClientHello that never comes
+		auth := ""
+		if i%2 == 1 {
+			auth = basic(canary.Mint()) // a wrong key is no key
+		}
+		resp, c, _ := h.connect(t, "pub.example:443", auth)
+		t.Cleanup(func() { c.Close() })
+		if resp.StatusCode != 200 {
+			t.Fatalf("keyless CONNECT %d: %s", i, resp.Status)
+		}
+	}
+	resp, c, _ := h.connect(t, "pub.example:443", "")
+	c.Close()
+	if d := resp.Header.Get("Agent-Gateway-Denial"); resp.StatusCode != 503 || d != "code=too_many_conns" {
+		t.Fatalf("a keyless CONNECT past their %d slots: %s %s", h.p.MaxConns, resp.Status, d)
+	}
+	hello := record(sni("pub.example"))
+	resp, c, br := h.connect(t, "pub.example:443", basic(h.key), hello...)
+	defer c.Close()
+	t.Logf("%d keyless CONNECTs hold their slots, then a session's CONNECT: %s", h.p.MaxConns,
+		strings.TrimSpace(resp.Status+" "+resp.Header.Get("Agent-Gateway-Denial")))
+	if resp.StatusCode != 200 {
+		t.Fatalf("a session's CONNECT while keyless connections hold all their slots: %s", resp.Status)
+	}
+	if _, err := io.ReadFull(br, make([]byte, len(hello))); err != nil {
+		t.Fatalf("the session's tunnel: %v", err)
+	}
+}
+
+// TestProxyOneWayStream: a tunnel is idle only when no byte moves either way, so a download whose client sends nothing
+// after its request, and an upload whose server answers only at its end, each run past Idle to the end (#47).
+func TestProxyOneWayStream(t *testing.T) {
+	const n = 30 // bytes, one each 50 ms: 1.5 s, five times Idle
+	hello := record(sni("pub.example"))
+	up, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer up.Close()
+	go func() {
+		for {
+			c, err := up.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				b := make([]byte, len(hello)+1) // the ClientHello, then which way the stream goes
+				if _, err := io.ReadFull(c, b[:len(hello)]); err != nil {
+					return
+				}
+				c.Write([]byte{23, 3, 3, 0, n}) // the server's first record, which the proxy peeks before the tunnel opens
+				if _, err := io.ReadFull(c, b[len(hello):]); err != nil {
+					return
+				}
+				if b[len(hello)] == 'd' {
+					for range n {
+						time.Sleep(50 * time.Millisecond)
+						c.Write([]byte{'d'})
+					}
+					return
+				}
+				k, _ := io.ReadFull(c, make([]byte, n)) // nothing goes down until the whole upload is here
+				c.Write([]byte{byte(k)})
+			}()
+		}
+	}()
+	h := newHarness(t, func(p *Proxy) {
+		p.Idle = 300 * time.Millisecond
+		p.Dialer.dial = func(ctx context.Context, n, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, n, up.Addr().String())
+		}
+	})
+	for _, way := range []string{"down", "up"} {
+		resp, c, br := h.connect(t, "pub.example:443", basic(h.key), append(slices.Clone(hello), way[0])...)
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s: CONNECT %d", way, resp.StatusCode)
+		}
+		start := time.Now()
+		want := append([]byte{23, 3, 3, 0, n}, bytes.Repeat([]byte{'d'}, n)...)
+		if way == "up" {
+			for range n {
+				time.Sleep(50 * time.Millisecond)
+				if _, err := c.Write([]byte{'u'}); err != nil {
+					break
+				}
+			}
+			want = []byte{23, 3, 3, 0, n, n}
+		}
+		c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		got, err := io.ReadAll(br)
+		c.Close()
+		t.Logf("%s: %d of %d bytes in %v, then %v", way, len(got), len(want), time.Since(start).Round(time.Millisecond), err)
+		if !bytes.Equal(got, want) {
+			t.Errorf("%s: got %q, want %q", way, got, want)
+		}
+	}
+}
+
+// flaky is a listener whose first n Accepts fail as accept(2) does when the process is out of file descriptors.
+type flaky struct {
+	net.Listener
+	n atomic.Int32
+}
+
+func (l *flaky) Accept() (net.Conn, error) {
+	if l.n.Add(-1) >= 0 {
+		return nil, &net.OpError{Op: "accept", Net: "tcp", Addr: l.Addr(), Err: os.NewSyscallError("accept", syscall.EMFILE)}
+	}
+	return l.Listener.Accept()
+}
+
+// TestServeRetriesEMFILE: an accept error, such as EMFILE when the process is out of file descriptors, is retried
+// after a pause that doubles from 5 ms, as net/http's Serve does, so it never ends the proxy: only a closed listener
+// does (#48).
+func TestServeRetriesEMFILE(t *testing.T) {
+	h := newHarness(t, nil)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fl := &flaky{Listener: ln}
+	fl.n.Store(3) // pauses of 5, 10 and 20 ms
+	start := time.Now()
+	done := make(chan error, 1)
+	go func() { done <- h.p.Serve(fl) }()
+	defer func() {
+		select {
+		case err := <-done:
+			t.Logf("Serve ended: %v", err)
+		default:
+		}
+	}()
+	g := *h
+	g.addr = ln.Addr().String()
+	resp, c, br := g.connect(t, "pub.example:443", basic(h.key), record(sni("pub.example"))...)
+	took := time.Since(start)
+	defer c.Close()
+	echo := make([]byte, len(record(sni("pub.example"))))
+	if _, err := io.ReadFull(br, echo); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("after 3 EMFILEs: %s, echo %v", resp.Status, err)
+	}
+	if took < 35*time.Millisecond {
+		t.Errorf("served %v after Serve began, before its 35 ms of pauses", took)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("Serve ended: %v", err)
+	default:
+	}
+	ln.Close()
+	select {
+	case err := <-done:
+		if !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("Serve on a closed listener: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve went on after its listener closed")
+	}
 }
 
 // newEdge stands in for a CDN edge that picks the site by SNI: a TLS server on loopback that serves any name, records

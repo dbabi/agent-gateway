@@ -161,3 +161,40 @@ Each decision, and why. Newest last.
     search none: an operator-listed one would need a new field. Limit: a replayed `code_interpreter_call` names its
     `container_id`, and OpenAI's auto mode may reuse an active container named in the context, so an agent that
     knows another container's id can still reach it with `code_interpreter` allowed.
+29. **A proxy tunnel is idle only when no byte moves either way** (#47). Each direction set its own read deadline,
+    and either one running out closed both. So an HTTP/1.1 download, whose client sends nothing after its request,
+    was cut `caps.proxy_idle_s` in while bytes still came down, and an upload the same way. Both directions now share
+    the time of the last byte read or written. A read or write deadline that runs out before that time is
+    `proxy_idle_s` old is set again to `proxy_idle_s` past it, so each deadline fires about once per idle timeout,
+    and a tunnel closes `proxy_idle_s` after its last byte either way (results/egress/idle-one-way/).
+30. **An accept error never ends the proxy, and a listener that stops is no clean exit** (#48). `Proxy.Serve`
+    returned on any accept error but a timeout, such as EMFILE, and `serve` then shut every listener down, the
+    gateway's too, and returned nil, so the process exited 0. With a limit of 24 open files, 30 silent proxy
+    connections did exactly that (results/egress/accept-emfile/). `egress.Accept`, used by the proxy and by
+    `forward`, now tries any error but a closed listener again after a pause that doubles from 5 ms to 1 s, as
+    `net/http` does for the errors it calls temporary. A listener that still stops is logged and takes no other with
+    it: `serve` goes on until a signal or until the last listener stops, then returns the error, so the process exits
+    1 and a supervisor sees it.
+31. **A proxy connection takes a box-wide slot only once its session key checks out** (#49). It took one as it was
+    accepted, and had 30 s to send its head, so `max_conns` silent connections with no key starved every session
+    with 503 `too_many_conns`. The slot is now taken after the key check, and the head has 5 s: a client sends its
+    CONNECT at once. With `require_session: false`, a connection with no key, or a wrong one, takes its slot after
+    the head, from `max_conns` more that only such connections share: in the sessions' slots, `max_conns` CONNECT
+    heads with no key held every one through the dial and the wait of up to 10 s for a ClientHello they never sent.
+    Until its head comes, a connection is one of at most `max_conns` that wait for theirs, and past that a new one
+    closes the one that has waited longest. A cap that refused new connections once full would let silent ones
+    starve the sessions again, 5 s at a time; with this one, a session's CONNECT is lost only if `max_conns`
+    connections arrive while its head is on its way, and all but the last of them still wait for theirs. Only those
+    count: a ring of `max_conns` places, which closed whatever it found where a new one went, closed a connection
+    that waited alone once `max_conns` more had come and sent their heads. Silent connections no longer get a
+    refusal or an audit record each. Not done: the config does not refuse a `max_conns` below sessions times
+    `session_conns`, so two sessions at the defaults can still fill the 64 slots.
+32. **An IPv6 answer is public only in global unicast, or under NAT64 with a public IPv4 address in it** (#50). The
+    IPv6 check was a list of special-purpose ranges, so any address it did not list passed: `::169.254.169.254` and
+    `::127.0.0.1` (IPv4-compatible), `::ffff:0:127.0.0.1` (IPv4-translated), `1::1`, `e000::1`. An address outside
+    `2000::/3` is now refused as `not_global6`, after the named ranges, so their names stay. Under the well-known NAT64
+    prefix, or one in the new `proxy.nat64_prefixes`, an answer is judged by the IPv4 address it carries alone, even
+    when the prefix is unique-local: a network's own NAT64 prefix is no less a way to the internet. Without that
+    setting, an answer of `<prefix>::a9fe:a9fe` under a network-specific prefix in `2000::/3` still looks global:
+    only the network knows the prefix. Each prefix must be /32, /40, /48, /56, /64 or /96 (RFC 6052), the lengths
+    the check can read, and it applies to every pinned dial, the vendors' too (results/egress/ipv6-check/).

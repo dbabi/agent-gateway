@@ -1,0 +1,10 @@
+# go test -race -count=1 -v -run '^TestUnauthDoesNotStarve$' ./internal/egress/
+# branch issue-47-egress at aa6c244 (#47 and #48 fixed), with internal/egress/proxy.go as aa6c244 has it (go test
+# -overlay), so unfixed for #49, and this branch's test; MaxConns 8; go version go1.26.11 darwin/arm64
+=== RUN   TestUnauthDoesNotStarve
+    egress_test.go:435: 16 silent connections (8 of them closed by now), then a session's CONNECT: 503 Service Unavailable code=too_many_conns
+    egress_test.go:438: a session's CONNECT after 16 silent connections: 503 Service Unavailable
+--- FAIL: TestUnauthDoesNotStarve (0.07s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.292s
+FAIL
