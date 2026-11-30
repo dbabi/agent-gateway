@@ -620,6 +620,96 @@ func TestBodyTimeoutFromArrival(t *testing.T) {
 	}
 }
 
+// panicBody is a request body whose first read panics: a panic inside readBody.
+type panicBody struct{}
+
+func (panicBody) Read([]byte) (int, error) { panic("a panic in readBody") }
+func (panicBody) Close() error             { return nil }
+
+// A panic while a body is read or checked gives back its body slot and its session's share (#40). With MaxBodies 2,
+// a request of each of two sessions panics in readBody. Had they kept their slots, each session's one share and both
+// body slots would be gone, and every later request would wait out the slot wait for 503 body_slots.
+func TestBodySlotReleasedOnPanic(t *testing.T) {
+	other := canary.Mint()
+	e := newEnv(t, func(s *Server) {
+		s1 := s.Sessions.All()[0]
+		st, err := session.NewStore([]session.Session{{Name: "s1", Key: s1.Key, Canaries: s1.Canaries}, {Name: "s2", Key: other}}, 4, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Sessions = st
+		s.Audit.Forbid(other)
+		s.Caps.MaxBodies = 2
+	})
+	h := e.server.Handler()
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Panic") != "" {
+			r.Body = panicBody{}
+		}
+		h.ServeHTTP(w, r)
+	}))
+	defer gw.Close()
+	post := func(key string, panics bool) (*http.Response, error) {
+		r, _ := http.NewRequest("POST", gw.URL+"/anthropic/v1/messages", strings.NewReader(msg("hi")))
+		r.Header.Set("X-Api-Key", key)
+		if panics {
+			r.Header.Set("Panic", "1")
+		}
+		return http.DefaultClient.Do(r)
+	}
+	for _, k := range []string{e.key, other} {
+		if resp, err := post(k, true); err == nil { // net/http recovers the panic and drops the connection
+			resp.Body.Close()
+			t.Fatalf("a request that panics: %d", resp.StatusCode)
+		}
+	}
+	t.Logf("after the two panics: %d of %d body slots held, s1's share %d of 1, s2's %d of 1", len(e.server.bodies),
+		cap(e.server.bodies), len(e.server.shares[e.server.Sessions.Find(e.key)]), len(e.server.shares[e.server.Sessions.Find(other)]))
+	for i, k := range []string{e.key, other} {
+		t0 := time.Now()
+		resp, err := post(k, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, what, _ := denial(t, resp)
+		got := strings.TrimSpace(fmt.Sprintf("%d %s", status, what))
+		t.Logf("s%d's request after the two panics: %s in %v", i+1, got, time.Since(t0).Round(time.Millisecond))
+		if status != 200 {
+			t.Errorf("s%d's request after the two panics: %s, want 200", i+1, got)
+		}
+	}
+	t0 := time.Now()
+	gw.Close()
+	took := time.Since(t0)
+	t.Logf("Close: %v", took.Round(time.Millisecond))
+	if took > time.Second {
+		t.Errorf("Close took %v", took)
+	}
+}
+
+// Handler refuses a Server with no Policy, Sessions or Audit (#40): each would panic in every request, and a nil
+// Policy did so in schema.Validate, while the request held its body slots.
+func TestHandlerRefusesNil(t *testing.T) {
+	st, err := session.NewStore(nil, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, s := range map[string]*Server{
+		"Policy":   {Sessions: st, Audit: audit.New(io.Discard)},
+		"Sessions": {Policy: &schema.Policy{}, Audit: audit.New(io.Discard)},
+		"Audit":    {Policy: &schema.Policy{}, Sessions: st},
+	} {
+		func() {
+			defer func() {
+				if r := recover(); !strings.Contains(fmt.Sprint(r), name) {
+					t.Errorf("Handler with no %s: %v, want a panic that names it", name, r)
+				}
+			}()
+			s.Handler()
+		}()
+	}
+}
+
 // A request that carries one of the session's canaries, in any form the scanner covers, in the body or a forwarded
 // header, never reaches the vendor; the key in the client's own auth header is no hit.
 func TestRequestCanary(t *testing.T) {

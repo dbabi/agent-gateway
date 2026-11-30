@@ -84,8 +84,12 @@ type preAuth struct {
 	dropped int       // refusals given none, not yet in a suppressed record
 }
 
-// Handler serves every route. Sessions and Caps must not change after it is called.
+// Handler serves every route. Sessions and Caps must not change after it is called. It panics if Policy, Sessions
+// or Audit is nil, each of which would panic in every request.
 func (s *Server) Handler() http.Handler {
+	if s.Policy == nil || s.Sessions == nil || s.Audit == nil {
+		panic("gateway: a Server needs its Policy, Sessions and Audit")
+	}
 	s.once.Do(func() {
 		s.bodies = make(chan struct{}, max(s.Caps.MaxBodies, 1))
 		s.shares = map[*session.Session]chan struct{}{}
@@ -163,15 +167,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	body, err := s.readBody(w, r, q.start)
-	q.read = err == nil
 	var c schema.Checked
 	var rj *schema.Rejection
-	if err == nil {
-		c, rj = schema.Validate(ep, body, s.Policy)
-	}
-	<-s.bodies
-	<-share
+	err := func() error {
+		defer func() { <-s.bodies; <-share }() // on a panic too: a slot not given back is lost for good
+		body, err := s.readBody(w, r, q.start)
+		if err == nil {
+			c, rj = schema.Validate(ep, body, s.Policy)
+		}
+		return err
+	}()
+	q.read = err == nil
 	var capped *capError
 	switch {
 	case errors.As(err, &capped):

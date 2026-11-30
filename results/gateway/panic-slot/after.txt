@@ -1,0 +1,19 @@
+# go test -count=1 -run 'TestBodySlotReleasedOnPanic|TestHandlerRefusesNil' -v ./internal/gateway/
+# after the fix (#40): readBody and schema.Validate run in a func whose defer gives back the body slot and the
+# session's share, on a panic too; Handler panics at once on a nil Policy, Sessions or Audit
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 9.55 9.80 14.90
+=== RUN   TestBodySlotReleasedOnPanic
+    gateway_test.go:666: after the two panics: 0 of 2 body slots held, s1's share 0 of 1, s2's 0 of 1
+    gateway_test.go:676: s1's request after the two panics: 200 in 1ms
+    gateway_test.go:676: s2's request after the two panics: 200 in 0s
+    gateway_test.go:684: Close: 0s
+--- PASS: TestBodySlotReleasedOnPanic (0.00s)
+=== RUN   TestHandlerRefusesNil
+--- PASS: TestHandlerRefusesNil (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	0.514s
+
+# go test -race -count=30 -run 'TestBodySlotReleasedOnPanic|TestHandlerRefusesNil' ./internal/gateway/
+ok  	github.com/dbabi/agent-gateway/internal/gateway	1.725s
+# go test -race -count=10 -cpu 1 -run 'TestBodySlotReleasedOnPanic|TestHandlerRefusesNil' ./internal/gateway/
+ok  	github.com/dbabi/agent-gateway/internal/gateway	1.277s

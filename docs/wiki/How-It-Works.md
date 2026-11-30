@@ -180,12 +180,11 @@ Sessions live in the config file. Short-lived session keys over an admin socket 
 | Model requests in flight | `caps.session_requests` | 8 | One session. The slot is held until the reply ends. | 429 `session_requests`, with `X-Should-Retry: true` |
 | Bodies read and checked at once | `caps.max_bodies` | 6 | All sessions. One session holds at most half of them (at least 1). | The request waits up to 5 s, or half of `caps.body_timeout_s` if that is shorter, then gets 503 `body_slots`, with `X-Should-Retry: true`. |
 
-A request takes one of its session's share of the body slots, then a body slot, before `readBody`. It gives both back after `schema.Validate`.
+A request takes one of its session's share of the body slots, then a body slot, before `readBody`. It gives both back after `schema.Validate`, or when `readBody` or `schema.Validate` panics.
 So one session that stalls its bodies holds only its share, and the other sessions still get slots.
 
 | Known limit | Issue |
 |---|---|
-| A panic in `readBody` or `schema.Validate` never gives back its body slot or its session's share. After half of `caps.max_bodies` such panics in one session (at least 1), each later request of that session waits out the slot wait at this step, then gets 503 `body_slots`, with `X-Should-Retry: true`. After `caps.max_bodies` in all, every request does. | [#40](https://github.com/dbabi/agent-gateway/issues/40) |
 | The canary scan runs after the body slot is given back, so `max_bodies` does not bound it. | [#58](https://github.com/dbabi/agent-gateway/issues/58) |
 
 ### 5. Body caps
