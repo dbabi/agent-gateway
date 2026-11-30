@@ -170,6 +170,7 @@ func TestCheckRejectsUnservable(t *testing.T) {
 		{"socket_mode 0620", `"audit_log"`, `"socket_mode":"0620","audit_log"`, ""},
 		{"base_url https://1.2.3.4", `"key_env":"A_KEY"`, `"base_url":"https://1.2.3.4","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://1.2.3.4": the host is an IP address`},
 		{"base_url https://[::1]:8443", `"key_env":"A_KEY"`, `"base_url":"https://[::1]:8443","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://[::1]:8443": the host is an IP address`},
+		{"base_url https://:443, no host name", `"key_env":"A_KEY"`, `"base_url":"https://:443","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://:443": want scheme://host[:port][/path]`},
 		{"an overlong socket path", `"unix:/tmp/gw.sock"`, `"unix:` + path(most+1) + `"`, fmt.Sprintf(`a Unix socket path is at most %d bytes`, most)},
 		{"the longest socket path", `"unix:/tmp/gw.sock"`, `"unix:` + path(most) + `"`, ""},
 		{"models {}", `"policy":{`, `"policy":{"models":{},`, `policy.models: it names no model`},

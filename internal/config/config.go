@@ -184,7 +184,7 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 			base = u.BaseURL
 		}
 		bu, err := url.Parse(base)
-		if err != nil || bu.Host == "" || bu.User != nil || bu.RawQuery != "" || bu.Fragment != "" {
+		if err != nil || bu.Hostname() == "" || bu.User != nil || bu.RawQuery != "" || bu.Fragment != "" {
 			return nil, fmt.Errorf("config: upstreams.%s.base_url %q: want scheme://host[:port][/path]", v, base)
 		}
 		if _, err := netip.ParseAddr(bu.Hostname()); err == nil {

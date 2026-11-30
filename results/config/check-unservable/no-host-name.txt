@@ -1,0 +1,21 @@
+# go test -count=1 -run '^TestCheckRejectsUnservable$' -v ./internal/config/   (the no-host-name case's lines only)
+# A base_url with a port and no host name, https://:443, passed: Parse checked url.URL's Host, which is ":443" there,
+# not its Hostname(), which is empty. Every request then dialed an empty name, which the rooted lookup of #64 would ask
+# of DNS as ".". Parse now checks the Hostname().
+# Apple M5 Pro, go1.26.11 darwin/arm64
+
+## before: internal/config/config.go as at 0607d73 (#64, #65, #66 and #70), with this case added to the test
+=== RUN   TestCheckRejectsUnservable
+    config_test.go:185: base_url https://:443, no host name: <nil>
+    config_test.go:187: base_url https://:443, no host name: <nil>, want "upstreams.anthropic.base_url \"https://:443\": want scheme://host[:port][/path]"
+--- FAIL: TestCheckRejectsUnservable (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/config	0.699s
+FAIL
+
+## after
+=== RUN   TestCheckRejectsUnservable
+    config_test.go:185: base_url https://:443, no host name: config: upstreams.anthropic.base_url "https://:443": want scheme://host[:port][/path]
+--- PASS: TestCheckRejectsUnservable (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/config	0.208s
