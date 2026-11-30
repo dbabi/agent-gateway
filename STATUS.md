@@ -15,10 +15,11 @@ docker build) runs on every push, and the `main` ruleset requires `test` and `li
   search results), unknown fields and betas (with the vendor's wording), models, `max_tokens`, bad JSON, depth, value
   count, encodings, body and gunzipped-body caps, read timeout, reply caps (buffered and streamed), per-session request
   and tunnel caps, the box-wide connection cap, and listener limits. Canaries are tested raw, split, split across
-  numbered lines (`cat -n`, `nl`, `grep -n`), in `xxd` and `hexdump -C` dumps, base64, hex, JSON-escaped, in a
-  forwarded header, in a tool input, in a reply body, and in a stream. The real key is tested
-  reflected in a body, base64, a header, and split across SSE events. The audit log is checked for secret values, and
-  an audit failure fails closed. Run `scripts/check.sh` (`results/check-20261130.txt`).
+  numbered lines (`cat -n`, `nl`, `grep -n` with context lines), in `xxd` (`-e` too) and `hexdump -C` dumps (also
+  after a piped command), base64, hex, JSON-escaped, in a forwarded header, in a tool input, in a reply body, and in
+  a stream. The real key is tested reflected in a body, base64, a header, and split across SSE events. The audit
+  log is checked for secret values, and an audit failure fails closed. Run `scripts/check.sh`
+  (`results/check-20261130.txt`).
 - **The Docker quickstart from README.md, measured in a Lima VM**: Claude Code in a `--network none` container reached
   the stand-in only through the gateway's sockets, and the proxy and gateway probes all answered as expected.
   Evidence: `scripts/docker-quickstart.sh` and `results/docker-quickstart/`. The VM was deleted afterwards. To run it
@@ -30,6 +31,8 @@ docker build) runs on every push, and the `main` ruleset requires `test` and `li
 
 1. **Make the canary scanner faster.** At ~24 MB/s, a 1 MiB request costs 45 ms and the 32 MiB cap costs about 1.4 s.
    The fix is one pass over the bytes for every canary and view, instead of 4 scanners × 5 views, each byte by byte.
+   The line views from #39 cost most where every line starts with a number and holds a `|`, as the Read tool shows a
+   markdown table: such text scans at about 0.6 of its speed before them (`results/canary/separators/bench.txt`).
    About half a day.
 2. **Short-lived per-session keys**: a `session.mint` op on an admin socket, with a TTL, so sessions don't have to
    live in the config file (brief: later).

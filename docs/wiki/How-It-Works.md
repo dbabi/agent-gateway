@@ -275,13 +275,14 @@ A scanner in [internal/canary/canary.go](../../internal/canary/canary.go) reads 
 | View | Finds the canary |
 |---|---|
 | Raw | As written, or split by bytes outside the URL-safe alphabet, such as newlines, quotes, `+` or spaces |
-| Numbered | Split across lines that start with a line number: digits after any spaces or tabs, ended by a byte outside the alphabet. That is how `cat -n`, `nl`, `grep -n` on one file and Claude Code's Read tool print a file. |
-| Hex dump | In the text column of a hex dump, as `xxd` (in any grouping) and `hexdump -C` print it, with the offsets and hex between the pieces dropped. The column starts after a line's first pipe character, or after `: `, hex digits and two spaces. So the first line of a dump inside a JSON string counts too. |
+| Numbered | Split across lines that start with a line number: digits after any spaces or tabs, ended by a byte outside the alphabet or by a `-`. That is how `cat -n`, `nl`, `grep -n` on one file (with the lines that `-A`, `-B` or `-C` add) and Claude Code's Read tool print a file. |
+| Hex dump | In the text column of a hex dump, as `xxd` (in any grouping, `-e` too) and `hexdump -C` print it, with the offsets and hex between the pieces dropped. The column starts after a pipe character, or after `: `, hex digits and two spaces, and each of them starts it over. So the first line of a dump inside a JSON string counts too, even after a piped command earlier on that line. A short last group that `xxd -e` right-aligns is read as hex, not text. |
 | Base64 | In standard or URL-safe base64, at each of the 3 byte offsets, with whitespace and padding dropped. So the base64 of a whole file that holds the canary matches too, wrapped at any column. |
 | Hex | In hex of either case, with separators and `0x` or `\x` prefixes dropped |
 
 Each view drops the bytes outside its alphabet. From one write to the next, it keeps a tail of the bytes left.
 Each tail is one byte shorter than the scanner's longest pattern: the hex form, which is twice the canary's length.
+The hex dump view's tail also holds the digits it may still drop as an `xxd -e` group.
 So a canary split across two writes is still found.
 The scanner reads in 64 KiB pieces, so a large body costs about as much memory as a small one.
 Where no line starts with a number, the numbered view keeps what the raw view keeps, so it gets no pass of its own.
