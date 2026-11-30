@@ -86,6 +86,22 @@ func TestSSEText(t *testing.T) {
 			}
 		}
 	}
+	// each field is read alone and by its exact name, the last of two members with one name counting, as a JavaScript
+	// or Python client reads an event: a field of another type, or one named in another case, hides no other
+	for data, want := range map[string]string{
+		`{"delta":{"type":"text_delta","text":"a"},"choices":1}`:                           "a",
+		`{"delta":{"type":"text_delta","text":"a","thinking":5}}`:                          "a",
+		`{"delta":{"type":"text_delta","text":"a"},"Delta":{"text":"x"}}`:                  "a",
+		`{"delta":{"text":"a","Text":"x"}}`:                                                "a",
+		`{"delta":"x","delta":"a"}`:                                                        "a",
+		`{"choices":[{"delta":{"content":"a","tool_calls":1}},2,{"delta":"x"}]}`:           "a",
+		`{"choices":[{"delta":{"tool_calls":[{"function":{"name":1,"arguments":"a"}}]}}]}`: "a",
+		`[{"delta":"x"}]`: "",
+	} {
+		if got := string(deltaText([]byte(data))); got != want {
+			t.Errorf("%s: %q, want %q", data, got, want)
+		}
+	}
 	// an event ends at its empty line, the LF of a CRLF with it, even when the LF comes in the next read
 	var s sseText
 	s.feed([]byte("data: {}\r\n\r"))

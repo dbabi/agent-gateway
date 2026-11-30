@@ -1,0 +1,40 @@
+# #42 review, before the fix: a secret split across two delta events reaches the agent whole, with no cut, when the
+# last delta event has a field the view's decode did not expect: a number for choices, a number for the text delta's
+# thinking (either fails the decode of the whole event, so its delta is left out), or a member named Delta after
+# delta (encoding/json's structs fold case, so it replaced delta), while a JavaScript or Python client reads delta
+# command: go test -race -count=1 -v -run TestReplyChecks ./internal/gateway/
+# code: b7156ef internal/gateway/views.go, with the new TestReplyChecks cases of this commit
+# go: go1.26.11 darwin/arm64, file written 2026-11-30T21:24Z from a run minutes before
+# fake keys only; the test reports which half of a secret reached the agent, never the bytes
+
+=== RUN   TestReplyChecks
+    gateway_test.go:885: a stream that splits the key across two events: at each of 456 read boundaries, cut with no part of the key passed
+    gateway_test.go:885: a stream with no newline at its end that splits the key across two events: at each of 454 read boundaries, cut with no part of the key passed
+    gateway_test.go:930: a stream request's reply labelled application/json, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:930: lines that end in a bare CR, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:930: each event's data on two data lines, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:930: the last delta on a line past maxLine, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:928: the last delta with a sibling choices that is a number, the real key split across two events: cut false, its first half passed true, its second true
+    gateway_test.go:928: the last text delta with a thinking that is a number, the real key split across two events: cut false, its first half passed true, its second true
+    gateway_test.go:928: the last delta with a Delta after it, the real key split across two events: cut false, its first half passed true, its second true
+    gateway_test.go:930: a stream request's reply labelled application/json, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:930: lines that end in a bare CR, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:930: each event's data on two data lines, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:930: the last delta on a line past maxLine, a canary split across two events: cut, its first half passed true, its second false
+    gateway_test.go:928: the last delta with a sibling choices that is a number, a canary split across two events: cut false, its first half passed true, its second true
+    gateway_test.go:928: the last text delta with a thinking that is a number, a canary split across two events: cut false, its first half passed true, its second true
+    gateway_test.go:928: the last delta with a Delta after it, a canary split across two events: cut false, its first half passed true, its second true
+    gateway_test.go:962: a delta line inside a document with no delta, the real key on either side: cut, its first half passed false, its second false
+    gateway_test.go:962: a delta split over two data lines, between the halves, the real key on either side: cut, its first half passed false, its second false
+    gateway_test.go:962: a delta line inside a document with no delta, a canary on either side: cut, its first half passed false, its second false
+    gateway_test.go:962: a delta split over two data lines, between the halves, a canary on either side: cut, its first half passed false, its second false
+    gateway_test.go:1003: a decoy that starts with n, split across two text deltas after a backslash: cut
+    gateway_test.go:1003: a decoy that starts with n, split across two thinking deltas after a backslash: cut
+    gateway_test.go:1033: the real key \u-escaped in the error event: cut, with no part of it passed
+    gateway_test.go:1033: the real key \u-escaped in the message_start event: cut, with no part of it passed
+    gateway_test.go:1033: a canary \u-escaped in the error event: cut, with no part of it passed
+    gateway_test.go:1033: a canary \u-escaped in the message_start event: cut, with no part of it passed
+--- FAIL: TestReplyChecks (4.41s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	5.072s
+FAIL

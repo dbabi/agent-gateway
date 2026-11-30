@@ -195,57 +195,47 @@ func (s *sseText) dispatch() ([]byte, string) {
 	return each, ""
 }
 
-// deltaText is the delta text of one event's data.
+// deltaText is the delta text of one event's data. Each field is read alone, as a JavaScript or Python client reads
+// the fields it knows: one of another type adds nothing and hides none of the others. Names match exactly, and of two
+// members with one name the last counts, as JSON.parse and json.loads read them; encoding/json's structs fold case.
 func deltaText(data []byte) []byte {
-	var ev struct {
-		Delta   json.RawMessage `json:"delta"`
-		Choices []struct {
-			Delta struct {
-				Content      *string `json:"content"`
-				Refusal      *string `json:"refusal"` // the SDKs join it into message.refusal, as content into message.content
-				FunctionCall call    `json:"function_call"`
-				ToolCalls    []struct {
-					Function call `json:"function"`
-				} `json:"tool_calls"`
-			} `json:"delta"`
-		} `json:"choices"`
-	}
-	if json.Unmarshal(bytes.TrimSpace(data), &ev) != nil {
-		return nil
-	}
+	ev := object(data)
 	var out []byte
-	var s string
-	var d struct {
-		Text, PartialJSON, Thinking string
-	}
-	switch {
-	case json.Unmarshal(ev.Delta, &s) == nil:
-		out = append(out, s...)
-	case len(ev.Delta) > 0 && json.Unmarshal(ev.Delta, &struct {
-		Text        *string `json:"text"`
-		PartialJSON *string `json:"partial_json"`
-		Thinking    *string `json:"thinking"`
-	}{&d.Text, &d.PartialJSON, &d.Thinking}) == nil:
-		out = append(append(append(out, d.Text...), d.PartialJSON...), d.Thinking...)
-	}
-	for _, c := range ev.Choices {
-		if c.Delta.Content != nil {
-			out = append(out, *c.Delta.Content...)
+	add := func(o map[string]json.RawMessage, names ...string) {
+		for _, n := range names {
+			out = append(out, str(o[n])...)
 		}
-		if c.Delta.Refusal != nil {
-			out = append(out, *c.Delta.Refusal...)
-		}
-		out = append(append(out, c.Delta.FunctionCall.Name...), c.Delta.FunctionCall.Arguments...)
-		for _, t := range c.Delta.ToolCalls {
-			out = append(append(out, t.Function.Name...), t.Function.Arguments...)
+	}
+	out = append(out, str(ev["delta"])...)                       // OpenAI Responses
+	add(object(ev["delta"]), "text", "partial_json", "thinking") // Anthropic
+	for _, c := range array(ev["choices"]) {                     // Chat Completions
+		d := object(object(c)["delta"])
+		add(d, "content", "refusal") // the SDKs join refusal into message.refusal, as content into message.content
+		// a tool call's function, and the deprecated function_call: the SDKs join their arguments across deltas,
+		// and the Python SDK their names too
+		add(object(d["function_call"]), "name", "arguments")
+		for _, t := range array(d["tool_calls"]) {
+			add(object(object(t)["function"]), "name", "arguments")
 		}
 	}
 	return out
 }
 
-// call is a Chat Completions function call in a delta: a tool call's, or the deprecated function_call. The SDKs join
-// its arguments across deltas, and the Python SDK its name too.
-type call struct {
-	Name      string `json:"name"`
-	Arguments string `json:"arguments"`
+// object, array and str read b as a client that expects that type of value: anything else, or nothing, is empty.
+func object(b []byte) map[string]json.RawMessage {
+	var o map[string]json.RawMessage
+	json.Unmarshal(b, &o)
+	return o
+}
+
+func array(b []byte) []json.RawMessage {
+	var a []json.RawMessage
+	json.Unmarshal(b, &a)
+	return a
+}
+
+func str(b []byte) string {
+	var s string
+	json.Unmarshal(b, &s)
+	return s
 }

@@ -133,11 +133,15 @@ Each decision, and why. Newest last.
     view holds one text, and with either reading in it, a value that spans the event is whole for the other client and
     not for the view, so such an event cuts the stream (`event_lines`). Data that is not one JSON document fails an
     SDK's parse, and its stream, so only the line-by-line reading counts there; vendors send one `data:` line per event.
-    Since the view reads an event only at its end, only whole events go out: a client acts on an event only at its end
-    too. The view holds at most 4 MiB, the line it reads and the event's data so far, checked on every append; past it
-    the stream is cut (`event_bytes`), where before the line was left out of the view and a held key prefix went out at
-    the end. Limit: the view joins every delta in arrival order, as one text, while an SDK joins them per content block
-    or choice, and reads only the events it knows.
+    Each field of an event is read alone and by its exact name, the last of two members with one name counting, as
+    JSON.parse and json.loads read them: before, one field of a type the view did not expect, such as a number for
+    `choices` or for a text delta's `thinking`, failed the decode of the whole event and left its delta out, and a
+    member named `Delta` replaced `delta`, since encoding/json's structs fold case. Since the view reads an event only
+    at its end, only whole events go out: a client acts on an event only at its end too. The view holds at most 4 MiB,
+    the line it reads and the event's data so far, checked on every append; past it the stream is cut (`event_bytes`),
+    where before the line was left out of the view and a held key prefix went out at the end. Limit: the view joins
+    every delta in arrival order, as one text, while an SDK joins them per content block or choice, and reads only the
+    events it knows.
 28. **The joined stream text is checked as the client reads it, and decoded once more** (#43). Each event's JSON
     decodes its delta strings once. The view then decoded the joined text again, for `partial_json` and tool-call
     arguments, which are JSON that a tool decodes, and checked only that. In plain text, which is how a client reads

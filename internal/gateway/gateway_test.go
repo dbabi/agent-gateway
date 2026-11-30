@@ -905,6 +905,14 @@ func TestReplyChecks(t *testing.T) {
 				strings.ReplaceAll(events(secret[half:]), `"index":0,`, `"index":0,`+"\ndata: ")},
 			// longer than maxLine by more than a read, so it passes maxLine before its end arrives
 			{"the last delta on a line past maxLine", "text/event-stream", events(secret[half:] + strings.Repeat(" ", maxLine+64<<10))},
+			// each field is read alone and by its exact name, as a JavaScript or Python client reads it: a sibling of a
+			// type the view does not expect, or a member named delta in another case, hides no delta
+			{"the last delta with a sibling choices that is a number", "text/event-stream",
+				strings.TrimSuffix(events(secret[half:]), "}\n\n") + `,"choices":1}` + "\n\n"},
+			{"the last text delta with a thinking that is a number", "text/event-stream",
+				strings.TrimSuffix(events(secret[half:]), "}}\n\n") + `,"thinking":5}}` + "\n\n"},
+			{"the last delta with a Delta after it", "text/event-stream",
+				strings.TrimSuffix(events(secret[half:]), "}\n\n") + `,"Delta":{"type":"text_delta","text":"x"}}` + "\n\n"},
 		} {
 			framed <- &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {c.ct}}, Body: io.NopCloser(strings.NewReader(c.body))}
 			resp := g.post(t, "/anthropic/v1/messages", stream(msg("hi")), nil)
