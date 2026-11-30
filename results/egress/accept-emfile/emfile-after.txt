@@ -1,15 +1,20 @@
-# bash results/egress/accept-emfile/emfile.sh <agent-gateway built after the fix> <a fresh dir under /tmp>
+# bash results/egress/accept-emfile/emfile.sh <agent-gateway built after the fix, at bf017c1> <a fresh dir under /tmp>
 # go version go1.26.11 darwin/arm64, Darwin arm64
+== the gateway's own socket, GET /x with 1 s to answer:
+HTTP 404
 == the gateway runs with a limit of 24 open files; 30 proxy connections send nothing for 3 s
-after 2 s: the gateway is running
+== 1 s in, while they are open, the gateway's own socket:
+(no answer: the connection was dropped)
+then: the gateway is running
 == the 30 connections are closed; a CONNECT with no session key:
 HTTP/1.1 407 Proxy Authentication Required
 == the gateway's own socket:
-HTTP/1.1 404 Not Found
+HTTP 404
 == SIGTERM: the gateway exited with status 0
 == its stderr, with OUTDIR as $OUT and no timestamps:
 gateway on unix:$OUT/gw.sock
 proxy on unix:$OUT/px.sock, 1 entries
+DENY gw_3605bb9f27d4d882 status=404 what=endpoint ptr=
 accept unix $OUT/px.sock: accept: too many open files; retrying in 5ms
 accept unix $OUT/px.sock: accept: too many open files; retrying in 10ms
 accept unix $OUT/px.sock: accept: too many open files; retrying in 20ms
@@ -18,6 +23,7 @@ accept unix $OUT/px.sock: accept: too many open files; retrying in 80ms
 accept unix $OUT/px.sock: accept: too many open files; retrying in 160ms
 accept unix $OUT/px.sock: accept: too many open files; retrying in 320ms
 accept unix $OUT/px.sock: accept: too many open files; retrying in 640ms
+http: http: Accept error: accept unix $OUT/gw.sock: accept: too many open files; retrying in 5ms
 accept unix $OUT/px.sock: accept: too many open files; retrying in 1s
 accept unix $OUT/px.sock: accept: too many open files; retrying in 1s
-DENY gw_2560fadbb7ab46d3 status=404 what=endpoint ptr=
+DENY gw_1dbcbe7de4e33634 status=404 what=endpoint ptr=
