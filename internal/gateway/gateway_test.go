@@ -496,11 +496,14 @@ func TestCaps(t *testing.T) {
 	}
 }
 
-// A session holds at most its cap of requests in flight.
+// A session holds at most its cap of requests in flight. The test waits for the state it needs, never for a time
+// (#54): the handlers take their slots, and give them back, on their own time.
 func TestSessionRequests(t *testing.T) {
-	e := newEnv(t, nil)
+	e := newEnv(t, func(s *Server) { s.Caps.MaxBodies = 8 }) // a share of 4 body slots, one for each request below
 	var wg sync.WaitGroup
 	block := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(block) })
+	defer unblock()
 	for range 4 { // the session's cap: 4 bodies that never finish
 		pr, pw := io.Pipe()
 		wg.Add(1)
@@ -514,15 +517,29 @@ func TestSessionRequests(t *testing.T) {
 		}()
 		go func() { pw.Write([]byte("{")); <-block; pw.CloseWithError(errors.New("done")) }()
 	}
-	time.Sleep(200 * time.Millisecond)
+	// A request takes its session slot before its body slots, so once the 4 hold 4 body slots they hold the session's
+	// 4 slots. A TryLLM probe would hold a slot itself, and a request that tried for one then would get 429.
+	share := e.server.shares[e.server.Sessions.Find(e.key)]
+	for deadline := time.Now().Add(5 * time.Second); len(share) < 4; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("after 5 s, %d of the 4 requests hold a body slot", len(share))
+		}
+	}
 	status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("hi"), nil))
-	close(block)
+	unblock()
 	wg.Wait()
 	if status != 429 || what != "session_requests" {
 		t.Fatalf("the fifth request: %d %s", status, what)
 	}
-	if resp := e.post(t, "/anthropic/v1/messages", msg("hi"), nil); resp.StatusCode != 200 {
-		t.Fatalf("after the slots freed: %d", resp.StatusCode)
+	// wg.Wait saw the clients end; each handler gives its slot back once it sees its client gone, which can be later
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		status, what, _ = denial(t, e.post(t, "/anthropic/v1/messages", msg("hi"), nil))
+		if status == 200 || time.Now().After(deadline) {
+			break
+		}
+	}
+	if status != 200 {
+		t.Fatalf("after the slots freed: %d %s, for 2 s", status, what)
 	}
 }
 
@@ -617,6 +634,123 @@ func TestBodyTimeoutFromArrival(t *testing.T) {
 	}
 	if got := <-b; got != "408 read_timeout" {
 		t.Errorf("the request that waited 1 s for its slot, its body done 3.5 s after it arrived: %s, want 408 read_timeout", got)
+	}
+}
+
+// panicBody is a request body whose first read panics: a panic inside readBody.
+type panicBody struct{}
+
+func (panicBody) Read([]byte) (int, error) { panic("a panic in readBody") }
+func (panicBody) Close() error             { return nil }
+
+// A panic while a body is read or checked gives back its body slot and its session's share (#40). With MaxBodies 2,
+// a request of each of two sessions panics in readBody. Had they kept their slots, each session's one share and both
+// body slots would be gone, and every later request would wait out the slot wait for 503 body_slots. Then a request
+// of each panics in schema.Validate, as every POST did with a nil Policy before Handler refused one, and neither may
+// keep its slots.
+func TestBodySlotReleasedOnPanic(t *testing.T) {
+	other := canary.Mint()
+	e := newEnv(t, func(s *Server) {
+		s1 := s.Sessions.All()[0]
+		st, err := session.NewStore([]session.Session{{Name: "s1", Key: s1.Key, Canaries: s1.Canaries}, {Name: "s2", Key: other}}, 4, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Sessions = st
+		s.Audit.Forbid(other)
+		s.Caps.MaxBodies = 2
+	})
+	h := e.server.Handler()
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Panic") != "" {
+			r.Body = panicBody{}
+		}
+		h.ServeHTTP(w, r)
+	}))
+	defer gw.Close()
+	post := func(key string, panics bool) (*http.Response, error) {
+		r, _ := http.NewRequest("POST", gw.URL+"/anthropic/v1/messages", strings.NewReader(msg("hi")))
+		r.Header.Set("X-Api-Key", key)
+		if panics {
+			r.Header.Set("Panic", "1")
+		}
+		return http.DefaultClient.Do(r)
+	}
+	held := func() string {
+		return fmt.Sprintf("%d of %d body slots held, s1's share %d of 1, s2's %d of 1", len(e.server.bodies),
+			cap(e.server.bodies), len(e.server.shares[e.server.Sessions.Find(e.key)]), len(e.server.shares[e.server.Sessions.Find(other)]))
+	}
+	for _, k := range []string{e.key, other} {
+		if resp, err := post(k, true); err == nil { // net/http recovers the panic and drops the connection
+			resp.Body.Close()
+			t.Fatalf("a request that panics: %d", resp.StatusCode)
+		}
+	}
+	t.Logf("after the two panics: %s", held())
+	for i, k := range []string{e.key, other} {
+		t0 := time.Now()
+		resp, err := post(k, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, what, _ := denial(t, resp)
+		got := strings.TrimSpace(fmt.Sprintf("%d %s", status, what))
+		t.Logf("s%d's request after the two panics: %s in %v", i+1, got, time.Since(t0).Round(time.Millisecond))
+		if status != 200 {
+			t.Errorf("s%d's request after the two panics: %s, want 200", i+1, got)
+		}
+	}
+	// the requests above are done, so no handler reads the Policy while it changes
+	e.server.Policy = nil
+	for _, k := range []string{e.key, other} {
+		if resp, err := post(k, false); err == nil {
+			resp.Body.Close()
+			t.Fatalf("a request that panics in Validate: %d", resp.StatusCode)
+		}
+	}
+	// each handler gave its slots back before net/http dropped the connection
+	got := held()
+	t.Logf("after the two panics in Validate: %s", got)
+	if got != "0 of 2 body slots held, s1's share 0 of 1, s2's 0 of 1" {
+		t.Errorf("a panic in Validate kept its slots")
+	}
+	t0 := time.Now()
+	gw.Close()
+	took := time.Since(t0)
+	t.Logf("Close: %v", took.Round(time.Millisecond))
+	if took > time.Second {
+		t.Errorf("Close took %v", took)
+	}
+}
+
+// Handler refuses a Server with no Policy, Sessions, Audit or Transport, or an Upstream with no Base (#40): each
+// would panic in every request it reached. A nil Policy did so in schema.Validate, while the request held its body
+// slots; a nil Transport or Base did so after the request's allow record, which then stood for a request that never
+// went upstream.
+func TestHandlerRefusesNil(t *testing.T) {
+	st, err := session.NewStore(nil, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, unset := range map[string]func(*Server){
+		"":          func(*Server) {}, // the whole Server: no panic, so each case below lacks only what it names
+		"Policy":    func(s *Server) { s.Policy = nil },
+		"Sessions":  func(s *Server) { s.Sessions = nil },
+		"Audit":     func(s *Server) { s.Audit = nil },
+		"Transport": func(s *Server) { s.Transport = nil },
+		"Base":      func(s *Server) { s.Upstreams["openai"] = Upstream{Key: realOpenAI} },
+	} {
+		s := &Server{Policy: &schema.Policy{}, Sessions: st, Audit: audit.New(io.Discard), Transport: http.DefaultTransport,
+			Upstreams: map[string]Upstream{"anthropic": {Base: &url.URL{Scheme: "http", Host: "127.0.0.1"}, Key: realAnthropic}}}
+		unset(s)
+		func() {
+			defer func() {
+				if r := recover(); name == "" && r != nil || !strings.Contains(fmt.Sprint(r), name) {
+					t.Errorf("Handler with no %q: %v, want a panic that names it, or none for the whole Server", name, r)
+				}
+			}()
+			s.Handler()
+		}()
 	}
 }
 

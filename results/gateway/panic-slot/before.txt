@@ -1,0 +1,21 @@
+# go test -count=1 -run 'TestBodySlotReleasedOnPanic|TestHandlerRefusesNil' -v ./internal/gateway/
+# before the fix: internal/gateway/gateway.go as at 2acf6fc, with this branch's tests. MaxBodies 2, two sessions with a
+# share of 1 each, the default 60 s body timeout (so a 5 s slot wait). A request of each session panics in readBody.
+# Close is prompt here too: since #29 a wait for a slot ends at the slot wait, so it no longer hangs as at ab01d90.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 11.47 10.39 14.53
+=== RUN   TestBodySlotReleasedOnPanic
+    gateway_test.go:666: after the two panics: 2 of 2 body slots held, s1's share 1 of 1, s2's 1 of 1
+    gateway_test.go:676: s1's request after the two panics: 503 body_slots in 5.001s
+    gateway_test.go:678: s1's request after the two panics: 503 body_slots, want 200
+    gateway_test.go:676: s2's request after the two panics: 503 body_slots in 5.003s
+    gateway_test.go:678: s2's request after the two panics: 503 body_slots, want 200
+    gateway_test.go:684: Close: 0s
+--- FAIL: TestBodySlotReleasedOnPanic (10.01s)
+=== RUN   TestHandlerRefusesNil
+    gateway_test.go:705: Handler with no Policy: <nil>, want a panic that names it
+    gateway_test.go:705: Handler with no Sessions: runtime error: invalid memory address or nil pointer dereference, want a panic that names it
+    gateway_test.go:705: Handler with no Audit: <nil>, want a panic that names it
+--- FAIL: TestHandlerRefusesNil (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	11.198s
+FAIL

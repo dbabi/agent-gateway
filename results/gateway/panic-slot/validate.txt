@@ -1,0 +1,45 @@
+# go test -count=1 -run 'TestBodySlotReleasedOnPanic$' -v ./internal/gateway/
+# TestBodySlotReleasedOnPanic now also makes a request of each session panic in schema.Validate (a nil Policy,
+# set after Handler), and checks that no slot stays held. Apple M5 Pro, go1.26.11 darwin/arm64, load average about 18.
+#
+# 1. a mutant whose recover gives the slots back on a panic in readBody only, then gives them back after Validate
+#    by a plain receive. The test before this change passed on it; now it fails:
+=== RUN   TestBodySlotReleasedOnPanic
+    gateway_test.go:689: after the two panics: 0 of 2 body slots held, s1's share 0 of 1, s2's 0 of 1
+    gateway_test.go:698: s1's request after the two panics: 200 in 1ms
+    gateway_test.go:698: s2's request after the two panics: 200 in 0s
+    gateway_test.go:713: after the two panics in Validate: 2 of 2 body slots held, s1's share 1 of 1, s2's 1 of 1
+    gateway_test.go:715: a panic in Validate kept its slots
+    gateway_test.go:720: Close: 0s
+--- FAIL: TestBodySlotReleasedOnPanic (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway
+FAIL
+
+# 2. internal/gateway/gateway.go as at 2acf6fc, before the #40 fix:
+=== RUN   TestBodySlotReleasedOnPanic
+    gateway_test.go:689: after the two panics: 2 of 2 body slots held, s1's share 1 of 1, s2's 1 of 1
+    gateway_test.go:698: s1's request after the two panics: 503 body_slots in 5.002s
+    gateway_test.go:700: s1's request after the two panics: 503 body_slots, want 200
+    gateway_test.go:698: s2's request after the two panics: 503 body_slots in 5.002s
+    gateway_test.go:700: s2's request after the two panics: 503 body_slots, want 200
+    gateway_test.go:708: a request that panics in Validate: 503
+--- FAIL: TestBodySlotReleasedOnPanic (15.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway
+FAIL
+
+# 3. this branch:
+=== RUN   TestBodySlotReleasedOnPanic
+    gateway_test.go:689: after the two panics: 0 of 2 body slots held, s1's share 0 of 1, s2's 0 of 1
+    gateway_test.go:698: s1's request after the two panics: 200 in 2ms
+    gateway_test.go:698: s2's request after the two panics: 200 in 1ms
+    gateway_test.go:713: after the two panics in Validate: 0 of 2 body slots held, s1's share 0 of 1, s2's 0 of 1
+    gateway_test.go:720: Close: 0s
+--- PASS: TestBodySlotReleasedOnPanic (0.01s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway
+
+# go test -race -count=100 -cpu $c -run 'TestBodySlotReleasedOnPanic$' ./internal/gateway/, this branch
+# at load average 20 to 34: -cpu 1 ok (2.8s), -cpu 2 ok (1.8s), -cpu 4 ok (1.9s), so 300 of 300 passed. The mutant
+# under -race: 20 of 20 failed.

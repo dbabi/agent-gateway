@@ -1,0 +1,20 @@
+# TestSessionRequests after the fix (#54): it waits until the 4 requests hold 4 body slots of the session's share (so
+# their 4 session slots, which a request takes first), then retries the last request every 10 ms until it gets 200, for
+# at most 2 s. Counted as in before.txt.
+# Apple M5 Pro, go1.26.11 darwin/arm64
+
+# Load averages 46.48 32.06 29.62 at the start, 12.20 19.35 24.40 at the end.
+go test -count=100 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 100 pass, 0 fail
+go test -count=100 -cpu 2 -run 'TestSessionRequests$' ./internal/gateway/: 100 pass, 0 fail
+go test -count=100 -cpu 4 -run 'TestSessionRequests$' ./internal/gateway/: 100 pass, 0 fail
+go test -race -count=100 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 100 pass, 0 fail
+go test -race -count=100 -cpu 2 -run 'TestSessionRequests$' ./internal/gateway/: 100 pass, 0 fail
+go test -race -count=100 -cpu 4 -run 'TestSessionRequests$' ./internal/gateway/: 100 pass, 0 fail
+# 500 more at -race -cpu 1. Load averages 12.27 19.24 24.33 at the start, 11.27 16.20 21.73 at the end.
+go test -race -count=500 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 500 pass, 0 fail
+# 4 such processes at once, 100 runs each. Load averages 45.32 29.73 25.60 at the start, 36.88 30.18 26.03 at the end.
+go test -race -count=100 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 100 pass, 0 fail
+go test -race -count=100 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 100 pass, 0 fail
+go test -race -count=100 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 100 pass, 0 fail
+go test -race -count=100 -cpu 1 -run 'TestSessionRequests$' ./internal/gateway/: 100 pass, 0 fail
+total: 400 pass, 0 fail
