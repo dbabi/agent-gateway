@@ -1,0 +1,12 @@
+# go test -count=1 -run 'TestDenyFloodBounded' -v ./internal/gateway/
+# before the fix: internal/gateway/gateway.go as at 1810474, with this branch's test
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 40.89 40.33 36.07
+=== RUN   TestDenyFloodBounded
+    gateway_test.go:571: GET /x: 404, Connection: close false, then read tcp 127.0.0.1:55376->127.0.0.1:55375: i/o timeout: the connection stayed open
+    gateway_test.go:571: POST /anthropic/v1/messages: 401, Connection: close false, then read tcp 127.0.0.1:56343->127.0.0.1:55375: i/o timeout: the connection stayed open
+    gateway_test.go:605: 1 s of pipelined GET /x: 28695 refusals read on 1 connections; 4134265 audit bytes, 2153249 stderr bytes
+    gateway_test.go:607: 4134265 audit bytes and 2153249 stderr bytes in 1 s
+--- FAIL: TestDenyFloodBounded (5.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	5.648s
+FAIL

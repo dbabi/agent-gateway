@@ -1,0 +1,10 @@
+# go test -count=1 -run 'TestCrossSessionBodySlots' -v ./internal/gateway/
+# before the fix: internal/gateway/gateway.go as at c7f3b19, with this branch's test (BodyTimeout 3 s, MaxBodies 6)
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 16.64 25.43 30.34
+=== RUN   TestCrossSessionBodySlots
+    gateway_test.go:488: s2's request while s1 stalls 6 bodies: 200 in 2.703s
+    gateway_test.go:490: s2's request: 200 after 2.703265708s, while s1 stalls its bodies
+--- FAIL: TestCrossSessionBodySlots (3.50s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	4.174s
+FAIL

@@ -44,15 +44,16 @@ Each decision, and why. Newest last.
 12. **`unsafe_test_hosts`** maps names to loopback with no DNS and no check, so stand-in upstreams go through the same
     pinned-dial path. It is loopback-only, and every name logs a warning at start.
 13. **Denials use the vendor's error envelope**, with an `agent_gateway` member, an `Agent-Gateway-Denial` header and
-    `x-should-retry: false` (true only for 429). A beta or unknown field gets 400 with the vendor's wording, so Claude
-    Code retries without it (measured: 4 betas, 4 retries). Everything else gets 403. Unknown endpoints get 404.
+    `x-should-retry: false` (true only for 429 and 503 `body_slots`). A beta or unknown field gets 400 with the
+    vendor's wording, so Claude Code retries without it (measured: 4 betas, 4 retries). Everything else gets 403.
+    Unknown endpoints get 404.
 14. **Codex's client-run `tool_search` is admitted.** Codex 0.172 sends `{"type":"tool_search","execution":"client"}`
     and runs the search itself over its own deferred tools, so the vendor fetches nothing. Only that exact shape
     passes. A replayed `tool_search_output` has its tools checked like a tools list, so a server tool can't come back
     in a search result.
 15. **The audit log refuses secrets.** Every configured real key, session key and canary is forbidden. A record that
-    holds one (raw or JSON-escaped) is replaced with an `audit_redacted` line, and the write fails. The request path
-    treats any audit failure as "do not forward" (503).
+    holds one (raw, JSON-escaped, or as the canary scanner finds it: split, base64 or hex) is replaced with an
+    `audit_redacted` line, and the write fails. The request path treats any audit failure as "do not forward" (503).
 16. **The e2e runs the real CLIs on the host, with an empty HOME and `env -i`.** This means no login, no Bedrock, and
     no user config. A wrapper script that needs the real HOME is skipped by pointing `CODEX=` or `CLAUDE=` at the binary itself.
 17. **The Docker quickstart was measured in my own Lima VM** (vz, 2 vCPU, 4 GiB, Ubuntu 24.04, `docker.io`). colima was
@@ -83,3 +84,36 @@ Each decision, and why. Newest last.
     and fuzzed against crypto/tls's own server. Limits: a Host header for another site inside the TLS (domain fronting)
     stays invisible, and whether it works is the CDN's call. Every tunnel must now carry TLS, so a plain-HTTP entry such
     as `:80` (or SSH on `:22`) no longer works: making a plain-HTTP one work would need a Host-header check.
+
+## 2026-11-30: fixes from the first audit
+
+21. **A refusal made before a session is known has a bounded record** (#28). Any local process can make a 404 or a 401
+    as fast as it can connect: one connection that pipelined `GET /x` wrote 4.1 MB of audit log and 2.2 MB of stderr a
+    second. Such a refusal now closes its connection (`Connection: close`). Past 10 a second, it gets no record or `DENY`
+    line of its own, and one `llm` record a second counts the rest (`"suppressed": n`). A refusal of a known session is
+    never suppressed, so a flood can't hide a session's canary refusal.
+22. **A session holds at most half the body slots, and a wait for one is short** (#29). One session's 6 trickling
+    bodies held every slot, and another session's request waited 2.7 s of a 3 s body timeout. Each session now has a
+    share of `max_bodies / 2` (at least 1), taken before a body slot. The wait for both ends at 5 s, or half the body
+    timeout if that is shorter, with 503 `body_slots` and `x-should-retry: true`. The body timeout runs from the
+    request's arrival, so a body that waited still has at least half of it.
+23. **Canaries are scanned before a beta or schema refusal, and a refusal never logs a secret it would quote** (#30).
+    A refusal's `ptr` is built from the request's own key names, so a decoy used as a key reached stderr, and its
+    audit record became `audit_redacted`, with no session. The canary verdict now comes first, so a canary anywhere
+    in a request is 403 `canary`. Then `deny` asks the audit log (`Holds`, the check `Write` runs) about `ptr`, `name`
+    and the wording, and leaves out each that holds any configured secret, another session's included. The record is
+    then written whole, with its session.
+24. **The audit log's check reads the canary views** (#38). A `ptr` segment is at most 64 characters, so a session key
+    in nested key names comes split by a `/`, and with a sibling key between its parts the request scan misses it.
+    The check was a contiguous match, so the record and the `DENY` line held the key with a `/` in the middle. For
+    each secret that is a valid canary, the check now also runs that secret's scanner (built once, in `Forbid`) over
+    the line, and `deny` runs the same check before its `DENY` line. It costs about 12 µs per record with 4 secrets
+    (results/audit/ptr-split/bench.txt). A real key with bytes outside the canary alphabet is still found only whole.
+25. **A refusal before the body is read closes the connection at once, and the server has a read timeout** (#37).
+    `net/http` drains an unread body of up to 256 KiB before it reuses or closes a connection, even after a reply
+    with `Connection: close`, and with no read deadline it waited forever for a body the client held back. So a
+    keyless POST with a `Content-Length` and no body held its `max_conns` slot for good. Such a refusal (404, 401,
+    429, 503 `body_slots`, a body cap) now also ends the connection's read deadline, so the drain fails at once and
+    the connection closes. `HEAD /anthropic/api/hello` with a body is a 404, not the probe. The server's
+    `ReadTimeout` is `body_timeout_s`, a last bound for any body no handler reads; `readBody` lifts its own deadline
+    for the reply, so a stream outlives it. There is no `WriteTimeout`: it would cut a long stream.

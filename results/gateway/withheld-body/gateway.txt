@@ -1,0 +1,21 @@
+# go test -count=1 -run 'TestDenyFloodBounded' -v ./internal/gateway/   (before: with -race)
+# The gateway's own refusals before a session, on an httptest server, which has no ReadTimeout: so only the
+# refusal can free the connection. Its last two requests send Content-Length 100 and hold the body back.
+
+## before the fix: internal/gateway/gateway.go as at 7d23e5d, with this branch's test
+=== RUN   TestDenyFloodBounded
+    gateway_test.go:706: POST /anthropic/v1/messages HTTP/1.1: 401, then read tcp 127.0.0.1:52779->127.0.0.1:52776: i/o timeout: the connection stayed open
+    gateway_test.go:702: HEAD /anthropic/api/hello HTTP/1.1: no reply: read tcp 127.0.0.1:52792->127.0.0.1:52776: i/o timeout
+    gateway_test.go:740: 1 s of pipelined GET /x: 1904 refusals read on 1905 connections; 1922 audit bytes, 973 stderr bytes
+    gateway_test.go:761: the audit log counts 1907 refusals before a session, want 1908 or 1909
+--- FAIL: TestDenyFloodBounded (8.02s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	8.542s
+FAIL
+
+## after the fix (#37)
+=== RUN   TestDenyFloodBounded
+    gateway_test.go:740: 1 s of pipelined GET /x: 2504 refusals read on 2505 connections; 2149 audit bytes, 1133 stderr bytes
+--- PASS: TestDenyFloodBounded (1.05s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	1.607s

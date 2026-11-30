@@ -150,15 +150,12 @@ The path of the audit log. It is required: `config: audit_log is required`.
 
 - The log is one JSON object per line, and the gateway only appends to it.
 - `serve` creates the file with mode 0600 if it is missing. The directory must exist, or `serve` stops with `agent-gateway: audit log: open /var/lib/agent-gateway/audit.jsonl: no such file or directory`.
-- The log checks each record for the real keys, the session keys and the canaries. A record that holds one whole, raw or JSON-escaped, is written as an `audit_redacted` line instead. A real key shorter than 8 bytes is not checked.
+- The log checks each record for the real keys, the session keys and the canaries. A record that holds one, raw or JSON-escaped, is written as an `audit_redacted` line instead. So is a record that holds a session key or canary in a form the canary scan finds: split by other bytes, such as the `/` of a JSON pointer, in base64 or in hex. A real key gets that check too if all its bytes are in `A-Z a-z 0-9 _ -`. A real key shorter than 8 bytes is not checked.
+- A refusal's `ptr` or `name` that the same check finds a value in is left out, of the record, of the `DENY` line and of the reply. So the refusal keeps its record, with its session.
 - If the gateway cannot write the record of a request it would forward, it refuses the request with 503 `audit_unavailable`. The proxy does the same for a tunnel.
+- A refusal made before a session is known, 404 `endpoint` or 401 `session`, closes its connection. The first 10 each second get a record each. Past that, one record a second counts the rest: `{"decision":"deny","suppressed":n,"type":"llm"}`. A refusal of a known session always gets its own record.
 - Keep the log where agents cannot read or write it. The README's Docker quickstart keeps it in a volume that only the gateway mounts.
 - The gateway does not rotate the log. Reopening it on `SIGHUP`, for rotation, is planned ([#19](https://github.com/dbabi/agent-gateway/issues/19)).
-
-Open bugs:
-
-- Every refusal adds a line, even one before any session check. So any client that can reach a listener can grow the log with no limit. Put the log on a disk that can fill up without harming anything else. Fix planned: [#28](https://github.com/dbabi/agent-gateway/issues/28).
-- The log's check misses a session key or canary split by a `/`. A refused field's JSON pointer is built from the request's own key names, so an agent can put a value in two of them. The audit record, and the `DENY` line on stderr, then hold the whole value with a `/` in the middle. Fix planned: [#38](https://github.com/dbabi/agent-gateway/issues/38) and [#30](https://github.com/dbabi/agent-gateway/issues/30).
 
 ## `upstreams`
 
@@ -234,7 +231,7 @@ So keep the config file readable by the gateway's user alone, and give each agen
 ### Canaries
 
 - The session key is always the session's first canary.
-- The gateway refuses a request with 403 `canary` if its body or a forwarded header carries one of the session's canaries. It scans a request only after the beta and schema checks pass.
+- The gateway refuses a request with 403 `canary` if its body or a forwarded header carries one of the session's canaries. This refusal comes before any beta or schema refusal.
 - A reply that carries one is refused with 502 `canary_reply`, or its stream is cut.
 - The audit record names the canary by its slot (`key` or `canaries[0]`), never by its value.
 - The gateway does not plant canaries. Put each one where the agent might look for credentials, such as a fake `GITHUB_TOKEN` variable or a password in `~/.netrc`.
@@ -243,7 +240,7 @@ So keep the config file readable by the gateway's user alone, and give each agen
 The scanner finds a canary raw, split by bytes outside `A-Z a-z 0-9 _ -`, split across lines numbered as `cat -n` numbers them, in the text column of an `xxd` or `hexdump -C` dump, in base64, in hex, or behind JSON escapes. It misses other encodings, such as encryption or compression, and other letters or digits between its pieces.
 [Security Model](Security-Model.md) lists its limits.
 
-Open bug: a request that fails the beta or schema check is never scanned. It still gets that check's refusal. But a canary used as a JSON key, for example, gets 400 `field`, not 403 `canary`, and its audit record does not say `canary`. Fix planned: [#30](https://github.com/dbabi/agent-gateway/issues/30).
+A request is scanned before its beta and schema refusals. So a canary anywhere in it, even as a JSON key name or a beta, gets 403 `canary`, and the audit record says `canary`.
 
 ## `policy`
 
@@ -361,21 +358,22 @@ A negative cap is refused: `config: caps: no cap may be negative`.
 |---|---|---|---|
 | `max_body_bytes` | 33554432 (32 MiB) | A request body as sent, and again after gunzip | 413 `body_bytes`, or 413 `decoded_bytes` |
 | `max_reply_bytes` | 67108864 (64 MiB) | A reply, buffered or streamed | 502 `reply_bytes`, or the stream is cut |
-| `max_bodies` | 6 | Request bodies read and checked at once, across all sessions | The request waits for a free slot |
-| `body_timeout_s` | 60 | Seconds for a request body to arrive in full, once the gateway starts to read it | 408 `read_timeout` |
+| `max_bodies` | 6 | Request bodies read and checked at once, across all sessions. One session holds at most half of them (at least 1). | The request waits up to 5 s, or half of `body_timeout_s` if that is shorter, then gets 503 `body_slots` |
+| `body_timeout_s` | 60 | Seconds for a request body to arrive in full, from the end of its headers. The headers have 30 s of their own. On the model API it is also the HTTP server's read timeout, from the start of a request: a last bound for a body that no handler reads. | 408 `read_timeout`, or the connection closes |
 | `max_conns` | 64 | On the model API: connections at once, on each listener. On the proxy: connections at once, across all proxy listeners. | On the model API, a new connection waits. On the proxy, it gets 503 `too_many_conns`. |
 | `session_requests` | 8 | Model requests in flight, per session | 429 `session_requests` |
 | `session_conns` | 32 | Proxy tunnels open, per session | 429 `session_conns` |
 | `proxy_idle_s` | 300 (5 minutes) | Seconds either direction of a tunnel may go without a byte | The tunnel closes |
 
 The first four defaults are `DefaultCaps` in [internal/gateway/gateway.go](../../internal/gateway/gateway.go). The other four are set in [internal/config/config.go](../../internal/config/config.go).
-On the model API, a 429 refusal carries `x-should-retry: true`, and every other refusal carries `false`.
+On the model API, a 429 refusal and a 503 `body_slots` carry `x-should-retry: true`, and every other refusal carries `false`.
+A refusal sent before the request's body is read whole closes the connection, without waiting for the rest of the body. So a client that holds back its body does not keep its `max_conns` slot.
 
 Open bugs:
 
 - `check` accepts values so large that they overflow. At `max_reply_bytes` 9223372036854775807, every buffered reply reaches the agent with its status and an empty body, and the cap never cuts a stream. A `body_timeout_s` above 9223372036 wraps around to some other timeout, or to none. Keep caps near their defaults. Fix planned: [#51](https://github.com/dbabi/agent-gateway/issues/51).
-- `max_bodies`: one session with slow request bodies can hold every slot and stall the other sessions ([#29](https://github.com/dbabi/agent-gateway/issues/29)). The canary scans run after the slot is freed, so the cap does not bound them ([#58](https://github.com/dbabi/agent-gateway/issues/58)).
-- `max_conns` on the model API: a client that sends its headers and then holds back the body keeps its slot. It needs no session key to do this. Fix planned: [#37](https://github.com/dbabi/agent-gateway/issues/37).
+- `max_bodies`: the canary scans run after the slot is freed, so the cap does not bound them ([#58](https://github.com/dbabi/agent-gateway/issues/58)).
+- `max_conns` on the model API: a connection takes a slot before its request headers are read, and they have 30 seconds. So connections with no key can hold every slot, 30 seconds at a time, with headers they never finish.
 - `max_conns` on the proxy: a connection takes a slot before its session key is checked. So connections with no key can hold every slot, 30 seconds at a time. Two sessions at the default `session_conns` also fill the default 64. Fix planned: [#49](https://github.com/dbabi/agent-gateway/issues/49).
 - `proxy_idle_s` times each direction alone. A download where the client sends nothing for longer than `proxy_idle_s` is cut while bytes still flow down. A long upload is cut the same way. Fix planned: [#47](https://github.com/dbabi/agent-gateway/issues/47).
 

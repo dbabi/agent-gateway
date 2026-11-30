@@ -1,0 +1,18 @@
+# sed -i '' 's/if q.session != nil || s.quota() {/if s.quota() {/' internal/gateway/gateway.go
+# go test -count=1 -run 'TestSessionDenyNotSuppressed' -v ./internal/gateway/
+# with deny's rule broken, so that a refusal of a known session counts toward the 10 a second (#28): the test fails.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 48.29 67.02 81.72
+=== RUN   TestSessionDenyNotSuppressed
+    gateway_test.go:779: 20 refusals with no session, then 3 canary refusals of s1: 0 records and 0 DENY lines of s1
+    gateway_test.go:781: s1's 3 canary refusals in a flood: 0 records and 0 DENY lines
+--- FAIL: TestSessionDenyNotSuppressed (0.02s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.292s
+FAIL
+
+# the same test, deny as in this branch
+=== RUN   TestSessionDenyNotSuppressed
+    gateway_test.go:779: 20 refusals with no session, then 3 canary refusals of s1: 3 records and 3 DENY lines of s1
+--- PASS: TestSessionDenyNotSuppressed (0.01s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	0.325s

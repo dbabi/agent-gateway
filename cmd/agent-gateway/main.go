@@ -148,8 +148,10 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 		if err != nil {
 			return err
 		}
-		srv := &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10,
-			ErrorLog: log.New(os.Stderr, "http: ", log.LstdFlags|log.LUTC)}
+		// ReadTimeout bounds a body no handler reads; readBody sets its own deadline and lifts it for the reply. No
+		// WriteTimeout: it would cut a long stream, and a refusal is a few hundred bytes the kernel buffers.
+		srv := &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second, ReadTimeout: c.Caps.BodyTimeout,
+			IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10, ErrorLog: log.New(os.Stderr, "http: ", log.LstdFlags|log.LUTC)}
 		srvs = append(srvs, srv)
 		go func() { errs <- srv.Serve(limit(ln, c.MaxConns)) }()
 		log.Printf("gateway on %s:%s", l.Network, ln.Addr())
@@ -178,6 +180,7 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 		s.Shutdown(sctx)
 	}
 	closeAll()
+	gw.Flush() // the last second's count of suppressed refusals, before the stop record
 	al.Write(map[string]any{"type": "stop"})
 	return nil
 }

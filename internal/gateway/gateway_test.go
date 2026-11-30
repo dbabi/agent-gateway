@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
@@ -8,6 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -61,17 +65,21 @@ func (l *lockedBuf) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l
 type env struct {
 	gw     *httptest.Server
 	up     *seen
-	log    *lockedBuf
-	key    string // session s1's placeholder key
+	log    *lockedBuf // the audit log
+	stderr *lockedBuf // the process log
+	key    string     // session s1's placeholder key
 	decoy  string
 	server *Server
 }
 
 // newEnv is a gateway in front of a stand-in vendor that checks the injected key and answers by a MODE: marker in
-// the request body.
+// the request body. The process log goes to e.stderr while it runs.
 func newEnv(t *testing.T, mod func(*Server)) *env {
 	t.Helper()
-	e := &env{up: &seen{}, log: &lockedBuf{}, key: canary.Mint(), decoy: "ghp_" + strings.Repeat("Dc0y", 9)}
+	e := &env{up: &seen{}, log: &lockedBuf{}, stderr: &lockedBuf{}, key: canary.Mint(), decoy: "ghp_" + strings.Repeat("Dc0y", 9)}
+	prev := log.Writer()
+	log.SetOutput(e.stderr)
+	t.Cleanup(func() { log.SetOutput(prev) })
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		e.up.mu.Lock()
@@ -115,6 +123,9 @@ func newEnv(t *testing.T, mod func(*Server)) *env {
 		for _, s := range []string{realAnthropic, realOpenAI, e.key, e.decoy} {
 			if strings.Contains(e.log.String(), s) {
 				t.Errorf("the audit log holds a secret value")
+			}
+			if strings.Contains(e.stderr.String(), s) {
+				t.Errorf("stderr holds a secret value")
 			}
 		}
 	})
@@ -515,6 +526,100 @@ func TestSessionRequests(t *testing.T) {
 	}
 }
 
+// A session that stalls its bodies holds only its share of the body slots (#29). Another session's request gets a
+// slot at once, and a request that waits for one gets 503 body_slots, retryable, once its wait is up.
+func TestCrossSessionBodySlots(t *testing.T) {
+	other := canary.Mint()
+	e := newEnv(t, func(s *Server) {
+		s1 := s.Sessions.All()[0]
+		st, err := session.NewStore([]session.Session{{Name: "s1", Key: s1.Key, Canaries: s1.Canaries}, {Name: "s2", Key: other}}, 8, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Sessions = st
+		s.Audit.Forbid(other)
+		s.Caps.BodyTimeout = 3 * time.Second
+	})
+	start := time.Now()
+	results := make(chan string, DefaultCaps.MaxBodies)
+	block := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(block) })
+	defer unblock()
+	for range DefaultCaps.MaxBodies { // s1: as many bodies as there are slots, each stalled after its first bytes
+		pr, pw := io.Pipe()
+		go func() { pw.Write([]byte(`{"model":`)); <-block; pw.Close() }()
+		go func() {
+			r, _ := http.NewRequest("POST", e.gw.URL+"/anthropic/v1/messages", pr)
+			r.Header.Set("X-Api-Key", e.key)
+			resp, err := http.DefaultClient.Do(r)
+			if err != nil {
+				results <- err.Error()
+				return
+			}
+			status, what, _ := denial(t, resp)
+			results <- fmt.Sprintf("%d %s retry=%s", status, what, resp.Header.Get("X-Should-Retry"))
+		}()
+	}
+	time.Sleep(300 * time.Millisecond)
+	t0 := time.Now()
+	resp := e.post(t, "/anthropic/v1/messages", msg("hi"), map[string]string{"X-Api-Key": other})
+	took := time.Since(t0)
+	resp.Body.Close()
+	t.Logf("s2's request while s1 stalls %d bodies: %d in %v", DefaultCaps.MaxBodies, resp.StatusCode, took.Round(time.Millisecond))
+	if resp.StatusCode != 200 || took > time.Second {
+		t.Fatalf("s2's request: %d after %v, while s1 stalls its bodies", resp.StatusCode, took)
+	}
+	time.Sleep(time.Until(start.Add(2 * time.Second))) // s1's waiters give up at 1.5 s; its bodies time out at 3 s
+	unblock()
+	got := map[string]int{}
+	for range DefaultCaps.MaxBodies {
+		got[<-results]++
+	}
+	if want := map[string]int{"503 body_slots retry=true": 3, "400 field retry=false": 3}; !maps.Equal(got, want) {
+		t.Errorf("s1's requests: %v, want %v", got, want)
+	}
+}
+
+// The body timeout runs from the request's arrival, not from when it gets a body slot (#29): a request that waited
+// for one gets 408 read_timeout, though its body ends within the timeout of getting the slot.
+func TestBodyTimeoutFromArrival(t *testing.T) {
+	// s1's share is 1 slot, and a wait for it ends at 1.5 s
+	e := newEnv(t, func(s *Server) { s.Caps.MaxBodies, s.Caps.BodyTimeout = 2, 3*time.Second })
+	// post sends msg("hi") with its last byte after last
+	post := func(last time.Duration) <-chan string {
+		b := msg("hi")
+		pr, pw := io.Pipe()
+		go func() {
+			pw.Write([]byte(b[:len(b)-1]))
+			time.Sleep(last)
+			pw.Write([]byte(b[len(b)-1:]))
+			pw.Close()
+		}()
+		got := make(chan string, 1)
+		go func() {
+			r, _ := http.NewRequest("POST", e.gw.URL+"/anthropic/v1/messages", pr)
+			r.Header.Set("X-Api-Key", e.key)
+			resp, err := http.DefaultClient.Do(r)
+			if err != nil {
+				got <- err.Error()
+				return
+			}
+			status, what, _ := denial(t, resp)
+			got <- strings.TrimSpace(fmt.Sprintf("%d %s", status, what))
+		}()
+		return got
+	}
+	a := post(1200 * time.Millisecond) // holds s1's share for 1.2 s
+	time.Sleep(200 * time.Millisecond)
+	b := post(3500 * time.Millisecond) // waits 1 s for it: its body ends 3.5 s after it arrived, 2.5 s after its slot
+	if got := <-a; got != "200" {
+		t.Errorf("the request that held the slot: %s", got)
+	}
+	if got := <-b; got != "408 read_timeout" {
+		t.Errorf("the request that waited 1 s for its slot, its body done 3.5 s after it arrived: %s, want 408 read_timeout", got)
+	}
+}
+
 // A request that carries one of the session's canaries, in any form the scanner covers, in the body or a forwarded
 // header, never reaches the vendor; the key in the client's own auth header is no hit.
 func TestRequestCanary(t *testing.T) {
@@ -582,6 +687,76 @@ func TestRequestCanaryDump(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A JSON key name that holds a secret never reaches the audit log, stderr or the refusal (#30). A canary as a key is
+// a canary hit, found before any schema refusal could quote it; any other secret is dropped from the refusal's ptr.
+// Each refusal keeps its own record, with its session.
+func TestPtrNoCanaryLeak(t *testing.T) {
+	e := newEnv(t, nil)
+	i := 44 // split the session key in two pointer segments of at most 64, the second one starting with a letter
+	for !(e.key[i] >= 'a' && e.key[i] <= 'z' || e.key[i] >= 'A' && e.key[i] <= 'Z') {
+		i++
+	}
+	a, b := e.key[:i], e.key[i:]
+	redact := strings.NewReplacer(e.key, "<session key>", a, "<session key part 1>", b, "<session key part 2>", e.decoy, "<decoy>",
+		realOpenAI, "<real openai key>")
+	top := `{"model":"claude-opus-5-5","max_tokens":1,"messages":[],`
+	for _, c := range []struct {
+		name, body string
+		status     int
+		what       string
+	}{
+		{"a decoy as a key", top + `"` + e.decoy + `":1}`, 403, "canary"},
+		{"the session key split by / in nested keys", top + `"` + a + `":{"` + b + `":{"url":"https://x"}}}`, 403, "canary"},
+		{"a real key as a key", top + `"` + realOpenAI + `":1}`, 400, "field"},
+	} {
+		resp := e.post(t, "/anthropic/v1/messages", c.body, nil)
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		var d struct {
+			AgentGateway struct{ What string } `json:"agent_gateway"`
+		}
+		json.Unmarshal(raw, &d)
+		if resp.StatusCode != c.status || d.AgentGateway.What != c.what || redact.Replace(string(raw)) != string(raw) {
+			t.Errorf("%s: %d %s, want %d %s: %s", c.name, resp.StatusCode, d.AgentGateway.What, c.status, c.what, redact.Replace(string(raw)))
+		}
+	}
+	audit, stderr := e.log.String(), e.stderr.String()
+	t.Logf("audit:\n%s\nstderr:\n%s", redact.Replace(audit), redact.Replace(stderr))
+	if redact.Replace(audit) != audit || redact.Replace(stderr) != stderr {
+		t.Error("a secret, or a part of the session key, reached the audit log or stderr")
+	}
+	if strings.Contains(audit, "audit_redacted") || strings.Count(audit, `"session":"s1"`) != 3 {
+		t.Error("a refusal lost its record, or its session")
+	}
+}
+
+// A session key split by '/' across nested JSON keys, with a sibling key between its parts so the request scan
+// misses it, reaches neither the audit log nor stderr (#38): the refusal's ptr would join the parts, and the audit
+// log's check finds a value split like that.
+func TestSplitSecretNotLogged(t *testing.T) {
+	e := newEnv(t, nil)
+	i := 44 // two pointer segments of at most 64, the second starting with a letter
+	for !(e.key[i] >= 'a' && e.key[i] <= 'z' || e.key[i] >= 'A' && e.key[i] <= 'Z') {
+		i++
+	}
+	a, b := e.key[:i], e.key[i:]
+	redact := strings.NewReplacer(e.key, "<session key>", a, "<session key part 1>", b, "<session key part 2>")
+	resp := e.post(t, "/anthropic/v1/messages", `{"model":"claude-opus-5-5","max_tokens":1,"messages":[],"`+a+`":{"x":1,"`+b+`":{"url":"https://x"}}}`, nil)
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	audit, stderr := e.log.String(), e.stderr.String()
+	t.Logf("reply: %d %s\naudit:\n%s\nstderr:\n%s", resp.StatusCode, redact.Replace(string(raw)), redact.Replace(audit), redact.Replace(stderr))
+	if resp.StatusCode != 403 || !strings.Contains(string(raw), `"what":"url_field"`) {
+		t.Errorf("%d %s, want 403 url_field", resp.StatusCode, redact.Replace(string(raw)))
+	}
+	if redact.Replace(audit) != audit || redact.Replace(stderr) != stderr || redact.Replace(string(raw)) != string(raw) {
+		t.Error("a part of the session key reached the audit log, stderr or the reply")
+	}
+	if strings.Contains(audit, "audit_redacted") || !strings.Contains(audit, `"session":"s1"`) {
+		t.Error("the refusal lost its record, or its session")
 	}
 }
 
@@ -760,5 +935,111 @@ func TestAuditDown(t *testing.T) {
 	status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("hi"), nil))
 	if status != 503 || what != "audit_unavailable" || e.up.n() != 0 {
 		t.Fatalf("%d %s, upstream calls %d", status, what, e.up.n())
+	}
+}
+
+// A client with no key can't fill the disk (#28). A refusal made before a session is known closes its connection, so
+// one connection can't pipeline refusals, even one whose body is held back (#37). Past preAuthPerSec a second, such
+// refusals get no record or log line of their own, only a count in one record a second.
+func TestDenyFloodBounded(t *testing.T) {
+	e := newEnv(t, nil)
+	addr := e.gw.Listener.Addr().String()
+	pre := []string{
+		"GET /x HTTP/1.1\r\nHost: gw\r\n\r\n",
+		"POST /anthropic/v1/messages HTTP/1.1\r\nHost: gw\r\nContent-Length: 0\r\n\r\n",
+		"POST /anthropic/v1/messages HTTP/1.1\r\nHost: gw\r\nContent-Length: 100\r\n\r\n", // and no body
+		"HEAD /anthropic/api/hello HTTP/1.1\r\nHost: gw\r\nContent-Length: 100\r\n\r\n",   // a probe has none
+	}
+	for _, raw := range pre {
+		head, _, _ := strings.Cut(raw, "\r\n")
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.SetDeadline(time.Now().Add(2 * time.Second))
+		io.WriteString(conn, raw)
+		br := bufio.NewReader(conn)
+		resp, err := http.ReadResponse(br, &http.Request{Method: strings.Fields(head)[0]})
+		if err != nil {
+			t.Errorf("%s: no reply: %v", head, err)
+		} else if io.Copy(io.Discard, resp.Body); !resp.Close { // resp.Close: the reply said Connection: close
+			t.Errorf("%s: %d without Connection: close", head, resp.StatusCode)
+		} else if _, err := br.ReadByte(); err != io.EOF {
+			t.Errorf("%s: %d, then %v: the connection stayed open", head, resp.StatusCode, err)
+		}
+		conn.Close()
+	}
+	// 1 s of GET /x, pipelined, on as many connections as it takes
+	pipe := bytes.Repeat([]byte("GET /x HTTP/1.1\r\nHost: gw\r\n\r\n"), 64)
+	end := time.Now().Add(time.Second)
+	conns, replies := 0, 0
+	for ; time.Now().Before(end) && conns < 5000; conns++ {
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.SetDeadline(end)
+		go func() {
+			for {
+				if _, err := conn.Write(pipe); err != nil {
+					return
+				}
+			}
+		}()
+		br := bufio.NewReader(conn)
+		for {
+			resp, err := http.ReadResponse(br, nil)
+			if err != nil {
+				break
+			}
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			replies++
+		}
+		conn.Close()
+	}
+	audit, stderr := len(e.log.String()), len(e.stderr.String())
+	t.Logf("1 s of pipelined GET /x: %d refusals read on %d connections; %d audit bytes, %d stderr bytes", replies, conns, audit, stderr)
+	if audit > 16<<10 || stderr > 16<<10 {
+		t.Fatalf("%d audit bytes and %d stderr bytes in 1 s", audit, stderr)
+	}
+	// every refusal is counted, alone or in a suppressed record: those above, and one a connection (the last may be cut)
+	want := len(pre) + conns
+	total := 0
+	for wait := time.Now().Add(3 * time.Second); total < want-1 && time.Now().Before(wait); time.Sleep(50 * time.Millisecond) {
+		total = 0
+		for _, ln := range strings.Split(strings.TrimSpace(e.log.String()), "\n") {
+			var r struct {
+				Decision, Session string
+				Suppressed        int
+			}
+			json.Unmarshal([]byte(ln), &r)
+			if r.Decision == "deny" && r.Session == "" {
+				total += max(r.Suppressed, 1)
+			}
+		}
+	}
+	if total < want-1 || total > want {
+		t.Errorf("the audit log counts %d refusals before a session, want %d or %d", total, want-1, want)
+	}
+}
+
+// A refusal of a known session always gets its own record and DENY line (#28), even once refusals with no session
+// have used up the second's: a flood can't hide a session's canary refusal.
+func TestSessionDenyNotSuppressed(t *testing.T) {
+	e := newEnv(t, nil)
+	for range 2 * preAuthPerSec {
+		denial(t, e.post(t, "/x", `{}`, nil))
+	}
+	for range 3 {
+		if status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("my key is "+e.key), nil)); status != 403 || what != "canary" {
+			t.Fatalf("a canary: %d %s", status, what)
+		}
+	}
+	e.server.Flush()
+	records, lines := strings.Count(e.log.String(), `"session":"s1"`), strings.Count(e.stderr.String(), "what=canary")
+	t.Logf("%d refusals with no session, then 3 canary refusals of s1: %d records and %d DENY lines of s1", 2*preAuthPerSec, records, lines)
+	if records != 3 || lines != 3 {
+		t.Errorf("s1's 3 canary refusals in a flood: %d records and %d DENY lines", records, lines)
 	}
 }

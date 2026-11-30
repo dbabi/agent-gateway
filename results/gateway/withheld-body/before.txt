@@ -1,0 +1,14 @@
+# go test -count=1 -run 'TestWithheldBodyFreesSlot' -v ./cmd/agent-gateway/
+# before the fix: internal/gateway/gateway.go and cmd/agent-gateway/main.go as at 7d23e5d, with this branch's test.
+# max_conns 2: two keyless POSTs with Content-Length 100 and no body got 401 with Connection: close (#28), yet still
+# held both slots, so the valid request never got one.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 29.06 24.50 26.40
+=== RUN   TestWithheldBodyFreesSlot
+2026/11/30 08:54:06 gateway on tcp:127.0.0.1:51622
+2026/11/30 08:54:06 DENY gw_232105dbf155ed68 status=401 what=session ptr=
+2026/11/30 08:54:06 DENY gw_dba22a5307e1c47b status=401 what=session ptr=
+    main_test.go:201: a valid request while withheld bodies held the slots: Post "http://127.0.0.1:51622/anthropic/v1/messages": context deadline exceeded (Client.Timeout exceeded while awaiting headers)
+--- FAIL: TestWithheldBodyFreesSlot (10.51s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	11.855s
+FAIL

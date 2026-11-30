@@ -57,31 +57,31 @@ Status: **next**. [Milestone 2 on GitHub](https://github.com/dbabi/agent-gateway
 The first code audit found 44 problems in v0: 12 high priority, 18 medium and 14 low. Until they are fixed, expect these limits:
 
 - Some splits and encodings of a secret get past the canary and real-key checks, for example [#56](https://github.com/dbabi/agent-gateway/issues/56).
-- Any client that can reach a listener can fill the audit disk or stall other sessions, even with no session key ([#28](https://github.com/dbabi/agent-gateway/issues/28), [#37](https://github.com/dbabi/agent-gateway/issues/37), [#49](https://github.com/dbabi/agent-gateway/issues/49)).
+- Any client that can reach a listener can stall other sessions, even with no session key. It can hold the proxy's connections ([#49](https://github.com/dbabi/agent-gateway/issues/49)), or the gateway's, 30 seconds at a time, with request headers it never finishes.
 - An HTTP/1.1 download or upload through the proxy that takes longer than 5 minutes is cut ([#47](https://github.com/dbabi/agent-gateway/issues/47)). Raise `caps.proxy_idle_s` for longer ones.
 
 ### High priority
 
 | Issue | Part | Problem |
 |---|---|---|
-| [#28](https://github.com/dbabi/agent-gateway/issues/28) | Gateway | Refusals that need no valid session key, such as the 404 for an unknown endpoint and the 401 for a missing or wrong key, each write an audit record, with no limit. Any client can fill the disk. |
-| [#29](https://github.com/dbabi/agent-gateway/issues/29) | Gateway | One session's slow request bodies can hold every body slot and stall all other sessions. |
-| [#30](https://github.com/dbabi/agent-gateway/issues/30) | Gateway | A refusal logs JSON key names that the agent chose. A canary used as a key name reaches stderr. In the audit log, it turns the refusal's record into an `audit_redacted` line, with no session, `what` or status. |
+| [#28](https://github.com/dbabi/agent-gateway/issues/28) | Gateway | **Fixed.** Refusals that need no valid session key, such as the 404 for an unknown endpoint and the 401 for a missing or wrong key, each wrote an audit record, with no limit. Now such a refusal closes its connection, and past 10 a second it is only counted, in one record a second. |
+| [#29](https://github.com/dbabi/agent-gateway/issues/29) | Gateway | **Fixed.** One session's slow request bodies could hold every body slot and stall all other sessions. Now a session holds at most half the slots, and a wait for one ends in a retryable 503 `body_slots`. |
+| [#30](https://github.com/dbabi/agent-gateway/issues/30) | Gateway | **Fixed.** A refusal logged JSON key names that the agent chose, so a canary used as a key name reached stderr, and its record became `audit_redacted`. Now the canary scan comes before the schema refusals, and a refusal leaves out any part that holds a secret. |
 | [#31](https://github.com/dbabi/agent-gateway/issues/31) | Gateway | **Fixed.** When a read ended mid-line, the stream check could pass on part of an SSE line, so the first half of a real key split across two events reached the agent. Now a stream passes only whole lines, and a last line with no newline is checked before it goes out. |
 | [#32](https://github.com/dbabi/agent-gateway/issues/32) | Gateway | **Fixed.** Non-streamed replies were checked with one level of JSON escapes decoded. OpenAI tool-call arguments need two, so a secret escaped inside them was missed. Now replies and requests are decoded a second time while an escape is left, and every form is checked. |
 | [#33](https://github.com/dbabi/agent-gateway/issues/33) | Gateway | **Fixed.** The reply check read only the first `Content-Encoding` value, but forwarded all of them, so a gzipped reply could pass unchecked. Now a reply with more than one `Content-Encoding` or `Content-Type` value is refused. |
 | [#34](https://github.com/dbabi/agent-gateway/issues/34) | Gateway | **Fixed.** Chat Completions `delta.refusal` text was not in the joined stream view, so a secret split across refusal deltas was missed. Now it is joined like `content`, and so are tool-call names and the deprecated `function_call`. |
 | [#35](https://github.com/dbabi/agent-gateway/issues/35) | Schemas | **Fixed.** Allowing `mcp_servers` also opened OpenAI's hosted `mcp` tool, with its config, including `server_url`, unchecked. Now `mcp_servers` opens MCP for Anthropic only, and `server_tools` can't name `mcp`. |
 | [#36](https://github.com/dbabi/agent-gateway/issues/36) | Proxy | **Fixed.** The proxy did not check the TLS SNI, so a tunnel to an allowlisted CDN host could reach any other name on that CDN. Now a tunnel must open with a TLS ClientHello that names the CONNECT host, and so must a second ClientHello after a HelloRetryRequest. |
-| [#37](https://github.com/dbabi/agent-gateway/issues/37) | Binary | A client that sends its headers but holds back the body keeps its connection forever. Enough of them fill the listener's connection cap, with no session key. |
-| [#38](https://github.com/dbabi/agent-gateway/issues/38) | Audit log | A session key or canary split across the parts of the JSON path that a refusal logs reaches the audit log and stderr. |
+| [#37](https://github.com/dbabi/agent-gateway/issues/37) | Binary | **Fixed.** A client that sent its headers but held back the body kept its connection forever. Now a refusal before the body is read closes the connection at once, and the server has a read timeout. |
+| [#38](https://github.com/dbabi/agent-gateway/issues/38) | Audit log | **Fixed.** A session key or canary split across the parts of the JSON path that a refusal logs reached the audit log and stderr. Now the audit log's check, and the one before the `DENY` line, find it split. |
 | [#39](https://github.com/dbabi/agent-gateway/issues/39) | Canary scanner | **Fixed.** A canary split by `cat -n` line numbers, or shown through `xxd` or `hexdump -C`, was not caught. Two views now drop line numbers and read a hex dump's text column. |
 
 ### Medium priority
 
 | Issue | Part | Problem |
 |---|---|---|
-| [#40](https://github.com/dbabi/agent-gateway/issues/40) | Gateway | A panic while a body is read or checked never gives back its body slot. Once every slot is lost, the gateway hangs. |
+| [#40](https://github.com/dbabi/agent-gateway/issues/40) | Gateway | A panic while a body is read or checked never gives back its body slot. A session that has lost its share of the slots gets 503 `body_slots` for every later request, and once every slot is lost, so does every session. |
 | [#41](https://github.com/dbabi/agent-gateway/issues/41) | Gateway | When the upstream breaks mid-stream, the agent sees a clean end. It can take a cut-off reply as complete. |
 | [#42](https://github.com/dbabi/agent-gateway/issues/42) | Gateway | The joined stream view trusts the upstream's SSE framing. Four framings that a broken or hostile upstream could send let a split secret through. |
 | [#43](https://github.com/dbabi/agent-gateway/issues/43) | Gateway | The stream check decodes JSON escapes a second time, even in plain text. A backslash just before a decoy that starts with n, t, r, b or f hides it. |

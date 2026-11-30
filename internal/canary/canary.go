@@ -411,6 +411,15 @@ func (s *Scanner) write(p []byte) {
 // Hit reports whether anything written so far holds the canary.
 func (s *Scanner) Hit() bool { return s != nil && s.hit }
 
+// Reset forgets what was written, so s can scan new data without building its views again.
+func (s *Scanner) Reset() {
+	for i := range s.tails {
+		s.tails[i] = s.tails[i][:0]
+	}
+	clear(s.lines) // the line views' places: a line number's digits held back are no longer in the tails
+	s.prev, s.hit = 0, false
+}
+
 // Scan reports whether data holds canary c in any form the views cover. An invalid c matches nothing.
 func Scan(data []byte, c string) bool {
 	s := New(c)

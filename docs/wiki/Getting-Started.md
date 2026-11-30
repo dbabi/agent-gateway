@@ -100,7 +100,7 @@ The shell fills in `$PWD` and the session key. The file then holds the session k
 - An unknown field is refused. [Configuration](Configuration.md) has every field.
 - The gateway reads the config only when it starts. To add a session, edit the file and restart `serve`. Reload on `SIGHUP` ([#17](https://github.com/dbabi/agent-gateway/issues/17)) and short-lived session keys over an admin socket ([#15](https://github.com/dbabi/agent-gateway/issues/15)) are planned.
 
-Any process on this machine can connect to a loopback port, including another user's. Without the session key it gets only refusals, but it can still fill the audit log or hold connections ([#28](https://github.com/dbabi/agent-gateway/issues/28), [#37](https://github.com/dbabi/agent-gateway/issues/37), [#49](https://github.com/dbabi/agent-gateway/issues/49)). On a shared machine, use [Part 2](#part-2-the-docker-quickstart).
+Any process on this machine can connect to a loopback port, including another user's. Without the session key it gets only refusals, but it can still hold connections: the proxy's ([#49](https://github.com/dbabi/agent-gateway/issues/49)), and the gateway's, 30 seconds at a time, with request headers it never finishes. On a shared machine, use [Part 2](#part-2-the-docker-quickstart).
 
 ### Step 4: check the config
 
@@ -139,7 +139,7 @@ It runs in the foreground and logs to stderr, with times in UTC:
 2026/11/30 06:06:35 proxy on tcp:127.0.0.1:18121, 3 entries
 ```
 
-- Each refused model request adds a `DENY` line.
+- Each refused model request adds a `DENY` line. Past 10 a second, refusals with no known session key share one `DENY suppressed=` line a second.
 - Ctrl-C stops the gateway. It writes a `stop` record to the audit log.
 - Run one `serve` per socket path. A second `serve` on the same Unix socket path removes the first one's socket ([#52](https://github.com/dbabi/agent-gateway/issues/52)).
 
@@ -280,8 +280,8 @@ After step 7, the last two records are Codex's last request, which passed, and i
 ```
 
 - The records of one request share its `id`.
-- A record holds names, sizes and hashes. The log refuses to write a line that holds a real key, a session key or a canary whole, and writes an `audit_redacted` line instead ([How It Works](How-It-Works.md#the-audit-log)).
-- Open bug: that check finds a value only whole. A session key or canary split across the JSON key names of a refused request lands in the record's `ptr`, the path of the refused field, with a `/` between the parts ([#38](https://github.com/dbabi/agent-gateway/issues/38)). The `DENY` line on stderr has no such check ([#30](https://github.com/dbabi/agent-gateway/issues/30)).
+- A record holds names, sizes and hashes. The log refuses to write a line that holds a real key, a session key or a canary, and writes an `audit_redacted` line instead. It finds a session key or canary split by other bytes, or in base64 or hex, too ([How It Works](How-It-Works.md#the-audit-log)).
+- A refused request's `ptr`, the path of the refused field, is built from its own JSON key names. A `ptr` that holds a key or canary, even split across its parts, is left out of the record and the `DENY` line.
 - The log grows without limit. Reopening it on `SIGHUP`, for rotation, is planned ([#19](https://github.com/dbabi/agent-gateway/issues/19)).
 
 ## Part 2: the Docker quickstart
@@ -500,7 +500,7 @@ Date: Mon, 30 Nov 2026 06:07:04 GMT
 |---|---|
 | Status | `400` for a beta, and for a `field` refusal with the vendor's own wording: an unknown field, a wrong type or value, JSON that is malformed or nested too deep, or a bad `Content-Encoding`. `403` for most other refusals, including the fields refused at any value, such as `mcp_servers` and `container`. [How It Works](How-It-Works.md#refusals) lists every status. |
 | `Agent-Gateway-Denial` | What was refused (`what`), and the request's `id`. |
-| `X-Should-Retry` | `false`, except on a 429. |
+| `X-Should-Retry` | `false`, except on a 429 and a 503 `body_slots`. |
 | `error` | The vendor's own error envelope, so the client raises its usual error. A refusal on an OpenAI route uses OpenAI's envelope. |
 | `agent_gateway.ptr` | A JSON pointer: the path to the refused field in the request body. |
 

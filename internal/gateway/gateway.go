@@ -45,9 +45,13 @@ type Upstream struct {
 type Caps struct {
 	MaxBody     int64         // a request body as sent, and decoded
 	MaxReply    int64         // a reply's bytes, buffered or streamed
-	MaxBodies   int           // request bodies read and checked at once, across every session
-	BodyTimeout time.Duration // a request body must arrive within this
+	MaxBodies   int           // request bodies read and checked at once, across every session; half (at least 1) per session
+	BodyTimeout time.Duration // a request body must arrive within this of the request's own arrival
 }
+
+// slotWait bounds the wait for a body slot, and so does half of BodyTimeout, so a body that got one late still has
+// at least half its time to arrive. Past it, the request gets 503 body_slots, which the client may retry.
+const slotWait = 5 * time.Second
 
 // DefaultCaps are agentbox's: Anthropic's own 32 MiB request limit, 64 MiB of reply, 6 bodies at once.
 var DefaultCaps = Caps{MaxBody: 32 << 20, MaxReply: 64 << 20, MaxBodies: 6, BodyTimeout: 60 * time.Second}
@@ -62,12 +66,33 @@ type Server struct {
 	Caps      Caps
 
 	once   sync.Once
-	bodies chan struct{}
+	bodies chan struct{}                      // the body slots
+	shares map[*session.Session]chan struct{} // each session's share of them
+	pre    preAuth
 }
 
-// Handler serves every route.
+// preAuthPerSec bounds the audit records and log lines of refusals made before a session is known (404 endpoint, 401
+// session): any local process can make those as fast as it can connect. Past it, such a refusal is only counted, and
+// one record a second says how many there were.
+const preAuthPerSec = 10
+
+// preAuth counts the refusals made before a session is known, in the current second.
+type preAuth struct {
+	mu      sync.Mutex
+	since   time.Time // the start of the current second
+	n       int       // refusals given their own record in it
+	dropped int       // refusals given none, not yet in a suppressed record
+}
+
+// Handler serves every route. Sessions and Caps must not change after it is called.
 func (s *Server) Handler() http.Handler {
-	s.once.Do(func() { s.bodies = make(chan struct{}, max(s.Caps.MaxBodies, 1)) })
+	s.once.Do(func() {
+		s.bodies = make(chan struct{}, max(s.Caps.MaxBodies, 1))
+		s.shares = map[*session.Session]chan struct{}{}
+		for _, ss := range s.Sessions.All() {
+			s.shares[ss] = make(chan struct{}, max(s.Caps.MaxBodies/2, 1))
+		}
+	})
 	return http.HandlerFunc(s.serve)
 }
 
@@ -78,6 +103,7 @@ type req struct {
 	path    string
 	session *session.Session
 	start   time.Time
+	read    bool // the body was read whole: only then may the connection serve another request
 }
 
 func newID() string {
@@ -95,9 +121,9 @@ func vendorOf(p string) string {
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	q := &req{id: newID(), vendor: vendorOf(r.URL.Path), path: r.URL.Path, start: time.Now()}
-	if r.Method == http.MethodHead && r.URL.Path == schema.Hello && r.URL.RawQuery == "" {
+	if r.Method == http.MethodHead && r.URL.Path == schema.Hello && r.URL.RawQuery == "" && r.ContentLength == 0 {
 		w.Header().Set("Content-Length", "0")
-		return
+		return // a probe with a body is no probe: it gets the 404 below, which closes the connection
 	}
 	ep, ok := schema.Endpoints[r.URL.Path]
 	if !ok || r.Method != ep.Method || !(r.URL.RawQuery == "" || ep.BetaQuery && r.URL.RawQuery == "beta=true") {
@@ -117,18 +143,35 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	select {
-	case s.bodies <- struct{}{}:
-	case <-r.Context().Done():
+	// one of the session's share of the body slots, then a body slot: a session that stalls its bodies holds only
+	// its share
+	wait := slotWait
+	if s.Caps.BodyTimeout > 0 {
+		wait = min(wait, s.Caps.BodyTimeout/2)
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	share := s.shares[q.session]
+	ok = take(r.Context(), share, timer.C)
+	if ok && !take(r.Context(), s.bodies, timer.C) {
+		<-share
+		ok = false
+	}
+	if !ok {
+		if r.Context().Err() == nil {
+			s.deny(w, q, http.StatusServiceUnavailable, "body_slots", "", "", "")
+		}
 		return
 	}
-	body, err := s.readBody(w, r)
+	body, err := s.readBody(w, r, q.start)
+	q.read = err == nil
 	var c schema.Checked
 	var rj *schema.Rejection
 	if err == nil {
 		c, rj = schema.Validate(ep, body, s.Policy)
 	}
 	<-s.bodies
+	<-share
 	var capped *capError
 	switch {
 	case errors.As(err, &capped):
@@ -140,6 +183,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		return // the client went away
 	}
+	// the canaries first: a refusal of the betas or the schema would quote a canary used as a beta or a key name
+	if slot := s.requestCanary(r, q.session, c.Body); slot != "" {
+		s.deny(w, q, http.StatusForbidden, "canary", "", "", slot)
+		return
+	}
 	hdr := "anthropic-beta"
 	if ep.Vendor == "openai" {
 		hdr = "openai-beta"
@@ -150,10 +198,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if rj != nil {
 		s.reject(w, q, rj)
-		return
-	}
-	if slot := s.requestCanary(r, q.session, c.Body); slot != "" {
-		s.deny(w, q, http.StatusForbidden, "canary", "", "", slot)
 		return
 	}
 	up, ok := s.Upstreams[ep.Vendor]
@@ -186,6 +230,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	n, outcome := s.relay(w, q, up.Key, resp)
 	s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "status": resp.StatusCode,
 		"outcome": outcome, "bytes": n, "ms": time.Since(q.start).Milliseconds()})
+}
+
+// take takes a slot of sem, unless wait fires or ctx ends first.
+func take(ctx context.Context, sem chan struct{}, wait <-chan time.Time) bool {
+	select {
+	case sem <- struct{}{}:
+		return true
+	case <-wait:
+	case <-ctx.Done():
+	}
+	return false
 }
 
 // clientKey is the placeholder key an agent sent: x-api-key, or a Bearer token (OpenAI's SDKs, and
@@ -235,14 +290,14 @@ func (e *capError) Error() string { return "cap " + e.what }
 var errEncoding = errors.New("unsupported Content-Encoding")
 
 // readBody reads r's body within the caps: at most MaxBody bytes as sent and, for a gzip body, at most MaxBody
-// decoded, so a zip bomb stops at the cap; all within BodyTimeout. It then lifts the read deadline, so a long
-// streamed answer is not cut off.
+// decoded, so a zip bomb stops at the cap; all within BodyTimeout of start, when the request arrived. It then lifts
+// the read deadline, so a long streamed answer is not cut off.
 //
 // From agentbox internal/broker.ReadBody (Apache-2.0, same owner), with a plain deadline for its pacing.
-func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+func (s *Server) readBody(w http.ResponseWriter, r *http.Request, start time.Time) ([]byte, error) {
 	rc := http.NewResponseController(w)
 	if s.Caps.BodyTimeout > 0 {
-		rc.SetReadDeadline(time.Now().Add(s.Caps.BodyTimeout))
+		rc.SetReadDeadline(start.Add(s.Caps.BodyTimeout))
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.Caps.MaxBody))
 	var mb *http.MaxBytesError
@@ -320,10 +375,17 @@ var rePtr = regexp.MustCompile(`^(?:/(?:[A-Za-z_$][A-Za-z0-9_$.-]{0,63}|[0-9]{1,
 
 // deny writes a refusal in the vendor's error envelope, with an Agent-Gateway-Denial header, and audits it. what,
 // ptr, wording and name come from closed vocabularies or grammar-checked request bytes: never a value. name is a
-// closed-vocabulary name (a model, a type, a beta) or a canary's slot.
+// closed-vocabulary name (a model, a type, a beta) or a canary's slot. Request bytes that hold a key or a canary
+// (audit.Log.Holds) are dropped. A refusal made before the body is read whole closes the connection, and one made
+// before a session is known is only counted past preAuthPerSec a second (quota).
 func (s *Server) deny(w http.ResponseWriter, q *req, status int, what, ptr, wording, name string) {
 	if !rePtr.MatchString(ptr) {
 		ptr = ""
+	}
+	for _, p := range []*string{&ptr, &wording, &name} { // key names the client chose, in any of them
+		if s.Audit.Holds(*p) {
+			*p = ""
+		}
 	}
 	rec := map[string]any{"type": "llm", "id": q.id, "decision": "deny", "status": status, "what": what, "vendor": q.vendor}
 	if q.path != "" {
@@ -338,10 +400,12 @@ func (s *Server) deny(w http.ResponseWriter, q *req, status int, what, ptr, word
 	if name != "" {
 		rec["name"] = name
 	}
-	if err := s.Audit.Write(rec); err != nil {
-		log.Printf("%s: audit: %v", q.id, err)
+	if q.session != nil || s.quota() {
+		if err := s.Audit.Write(rec); err != nil {
+			log.Printf("%s: audit: %v", q.id, err)
+		}
+		log.Printf("DENY %s status=%d what=%s ptr=%s", q.id, status, what, ptr)
 	}
-	log.Printf("DENY %s status=%d what=%s ptr=%s", q.id, status, what, ptr)
 	msg := "agent-gateway " + what
 	if wording != "" {
 		msg += ": " + wording
@@ -363,11 +427,59 @@ func (s *Server) deny(w http.ResponseWriter, q *req, status int, what, ptr, word
 	h := w.Header()
 	h.Set("Agent-Gateway-Denial", "what="+what+" id="+q.id)
 	h.Set("Content-Type", "application/json")
-	h.Set("X-Should-Retry", strconv.FormatBool(status == http.StatusTooManyRequests))
+	h.Set("X-Should-Retry", strconv.FormatBool(status == http.StatusTooManyRequests || what == "body_slots"))
 	h.Set("Content-Length", strconv.Itoa(len(body)))
+	if !q.read {
+		// one connection can't pipeline refusals, and net/http, which drains an unread body before it reuses or
+		// closes a connection, must not wait for one the client holds back
+		h.Set("Connection", "close")
+		http.NewResponseController(w).SetReadDeadline(time.Now())
+	}
 	w.WriteHeader(status)
 	w.Write(body)
 }
+
+// quota reports whether a refusal made before a session is known may have its own record and log line. One that
+// may not is counted, and a timer writes the count once its second is up.
+func (s *Server) quota() bool {
+	p := &s.pre
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	if now.Sub(p.since) >= time.Second {
+		p.since, p.n = now, 0
+	}
+	if p.n < preAuthPerSec {
+		p.n++
+		return true
+	}
+	if p.dropped == 0 {
+		time.AfterFunc(time.Second-now.Sub(p.since), s.suppressed)
+	}
+	p.dropped++
+	return false
+}
+
+// suppressed writes how many refusals made before a session was known had no record of their own, unless Flush
+// already did.
+func (s *Server) suppressed() {
+	p := &s.pre
+	p.mu.Lock()
+	n := p.dropped
+	p.dropped = 0
+	p.mu.Unlock()
+	if n == 0 {
+		return
+	}
+	if err := s.Audit.Write(map[string]any{"type": "llm", "decision": "deny", "suppressed": n}); err != nil {
+		log.Printf("audit: %v", err)
+	}
+	log.Printf("DENY suppressed=%d refusals before a session, past %d a second", n, preAuthPerSec)
+}
+
+// Flush writes the count of suppressed refusals now, not when its second is up. Call it once no request is left and
+// before the audit log closes: the process may exit before the timer fires.
+func (s *Server) Flush() { s.suppressed() }
 
 func nilIfEmpty(s string) any {
 	if s == "" {

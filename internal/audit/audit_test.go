@@ -2,13 +2,18 @@ package audit
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/dbabi/agent-gateway/internal/canary"
 )
 
 func TestWrite(t *testing.T) {
@@ -41,6 +46,51 @@ func TestForbid(t *testing.T) {
 	b.Reset()
 	if err := l.Write(map[string]any{"type": "llm", "detail": "short"}); err != nil || !strings.Contains(b.String(), "short") {
 		t.Fatalf("a value under 8 bytes was forbidden: %v %q", err, b.String())
+	}
+	if !l.Holds("/x/"+secret) || l.Holds("/x/short") {
+		t.Fatal("Holds disagrees with Write")
+	}
+}
+
+// A secret split by separators or encoded, as the canary scanner finds it, is held too (#38): a JSON pointer built
+// from request key names can hold a session key cut in two by a '/'.
+func TestSplitSecretNotLogged(t *testing.T) {
+	var b bytes.Buffer
+	l := New(&b)
+	key := canary.Mint()
+	other := "sk-test/not+url=safe/0123456789" // not URL-safe, so only checked whole
+	l.Forbid(key, other)
+	for name, v := range map[string]string{
+		"split by /":    "/" + key[:50] + "/" + key[50:] + "/url",
+		"split by .":    key[:20] + "." + key[20:],
+		"base64":        base64.StdEncoding.EncodeToString([]byte(key)),
+		"hex":           hex.EncodeToString([]byte(key)),
+		"whole, unsafe": "x " + other,
+	} {
+		b.Reset()
+		if !l.Holds(v) {
+			t.Errorf("%s: Holds is false", name)
+		}
+		if err := l.Write(map[string]any{"type": "llm", "ptr": v}); !errors.Is(err, ErrSecret) || !strings.Contains(b.String(), `"type":"audit_redacted"`) {
+			t.Errorf("%s: written, err %v", name, err)
+		}
+	}
+	b.Reset()
+	rec := map[string]any{"type": "llm", "ptr": "/messages/0/content/0/source/url", "name": "claude-opus-5-5", "id": "gw_0123456789abcdef"}
+	if err := l.Write(rec); err != nil || strings.Contains(b.String(), "audit_redacted") {
+		t.Errorf("a clean record was redacted: %v", err)
+	}
+}
+
+// BenchmarkWrite is one allow record, as the gateway writes it, checked for 4 secrets.
+func BenchmarkWrite(b *testing.B) {
+	l := New(io.Discard)
+	l.Forbid(canary.Mint(), canary.Mint(), canary.Mint(), "ghp_"+strings.Repeat("Dc0y", 9))
+	rec := map[string]any{"type": "llm", "id": "gw_5a01d9b13eeccfe0", "decision": "allow", "session": "agent-1", "vendor": "openai",
+		"endpoint": "/v1/responses", "model": "gpt-5.5", "stream": true, "server_tools": nil,
+		"body": map[string]any{"sha256": "0a450c0d28588bfe2e655b2c9130279d22eee086869a7a586c51bed3b3b9e034", "len": 40032}}
+	for b.Loop() {
+		l.Write(rec)
 	}
 }
 

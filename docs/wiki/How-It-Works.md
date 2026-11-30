@@ -62,7 +62,7 @@ The first step that fails answers the agent, and the vendor gets nothing.
 | 1 | [Connection cap](#1-connection-cap) | `limit` in `cmd/agent-gateway/main.go` | none: the connection waits |
 | 2 | [Route](#2-route) | `Server.serve`, `schema.Endpoints` | 404 `endpoint` |
 | 3 | [Session](#3-session) | `clientKey`, `session.Store.Find` | 401 `session` |
-| 4 | [Slots](#4-slots) | `Session.TryLLM`, then a body slot | 429 `session_requests` |
+| 4 | [Slots](#4-slots) | `Session.TryLLM`, then a body slot | 429 `session_requests`, 503 `body_slots` |
 | 5 | [Body caps](#5-body-caps) | `Server.readBody` | 413 `body_bytes` or `decoded_bytes`, 408 `read_timeout`, 400 `field` |
 | 6 | [Schema](#6-schema) | `schema.Validate` | 400 or 403, with a `what` for each check |
 | 7 | [Betas](#7-betas) | `schema.CheckBetas` | 400 `beta_header` |
@@ -72,7 +72,8 @@ The first step that fails answers the agent, and the vendor gets nothing.
 | 11 | [Key injection](#11-key-injection) | `Server.send` | none |
 | 12 | [Pinned dial](#12-pinned-dial) | `egress.Dialer.Transport` | 502 `upstream` |
 
-`schema.Validate` runs before the beta check. When a request fails both, the agent gets the beta refusal.
+Steps 6 to 8 answer in the reverse order. `schema.Validate` runs first, while the request holds its body slot, but a canary gets its refusal first, then a beta, then the schema.
+So a canary used as a JSON key name or a beta gets 403 `canary`, never a refusal that would quote it.
 
 ### Refusals
 
@@ -82,8 +83,10 @@ It uses the vendor's own error envelope, so the agent's SDK raises its usual err
 - `agent_gateway.what` and the `Agent-Gateway-Denial` header say what was refused.
 - `agent_gateway.id` is the request's id. The request's audit records carry the same `id`.
 - `ptr` is a JSON pointer to the refused field, such as `/messages/0/content/0/source/url`.
-- `X-Should-Retry` is `false`, except on a 429.
-- A refusal quotes the request only in the vendors' grammar: a beta name, a type name or `ptr`. `ptr` is built from the request's own key names.
+- `X-Should-Retry` is `false`, except on a 429 and a 503 `body_slots`.
+- A refusal quotes the request only in the vendors' grammar: a beta name, a type name or `ptr`. `ptr` is built from the request's own key names. A `ptr`, name or wording that holds a real key, a session key or a canary, as `audit.Log.Holds` finds it, is left out.
+- A refusal sent before the body is read whole, such as a 404, 401, 429, 503 `body_slots` or a body cap, carries `Connection: close`. The gateway also ends the connection's read deadline, so `net/http` does not wait for the rest of a body that the client holds back. So one connection can't pipeline refusals, or keep its slot with a body it never sends.
+- Past 10 a second, a refusal made before the session check, 404 `endpoint` or 401 `session`, gets no record or `DENY` line of its own: one `llm` record a second counts them in `suppressed`, with one `DENY suppressed=` line.
 
 For an Anthropic request with an image URL, the agent gets:
 
@@ -112,7 +115,7 @@ For an OpenAI request with the `web_search` server tool, the body is:
 | 413 | `request_too_large` | `body_bytes`, `decoded_bytes` |
 | 429 | `rate_limit_error` | `session_requests` |
 | 502 | `api_error` | `upstream`, `upstream_key`, `canary_reply`, `reply_bytes` |
-| 503 | `overloaded_error` | `audit_unavailable` |
+| 503 | `overloaded_error` | `body_slots`, `audit_unavailable` |
 
 ### 1. Connection cap
 
@@ -120,6 +123,8 @@ For an OpenAI request with the `web_search` server tool, the body is:
 A listener serves at most `caps.max_conns` connections at once (default 64).
 Past that, the next connection waits until one closes.
 The HTTP server allows 30 s and 64 KiB for the request headers. It closes a keep-alive connection after 2 minutes idle.
+Its read timeout, `caps.body_timeout_s` from the start of a request, is a last bound for a body that no handler reads. For a body it reads, `readBody` sets its own deadline instead: `caps.body_timeout_s` from the end of the headers ([5. Body caps](#5-body-caps)). So such a request can take up to 30 s plus `caps.body_timeout_s` to arrive.
+The server has no write timeout, which would cut a long stream. `readBody` lifts its read deadline once the body is in, so a reply that outlasts the read timeout is not cut either.
 
 A listener is a Unix socket, or a loopback IP literal with a port.
 `config.Parse` refuses any other address, even `localhost`, and `bind` checks again.
@@ -131,7 +136,7 @@ The [Docker quickstart](../../README.md#quickstart-next-to-docker) uses it.
 
 | Known limit | Issue |
 |---|---|
-| A connection that sends its headers and then holds back the body keeps its place. Enough of them stall a listener, with no session key needed. | [#37](https://github.com/dbabi/agent-gateway/issues/37) |
+| A connection takes its place before its request headers are read, and they have 30 s. So clients with no session key can hold every place, 30 s at a time, with headers they never finish. | — |
 | `bind` removes any socket file already at its path, even a live one. So a second `serve` with the same config, or a failed bind, removes the socket of a gateway that is still running. | [#52](https://github.com/dbabi/agent-gateway/issues/52) |
 
 ### 2. Route
@@ -151,6 +156,7 @@ That refusal's record leaves the path out, so the audit log never holds text the
 
 `HEAD /anthropic/api/hello` is Claude Code's connection-warming probe.
 The gateway answers it before the session check, with an empty body, and writes no record.
+A probe that has a body gets 404 `endpoint`.
 
 ### 3. Session
 
@@ -172,14 +178,14 @@ Sessions live in the config file. Short-lived session keys over an admin socket 
 | Slot | Config field | Default | Scope | When no slot is free |
 |---|---|---|---|---|
 | Model requests in flight | `caps.session_requests` | 8 | One session. The slot is held until the reply ends. | 429 `session_requests`, with `X-Should-Retry: true` |
-| Bodies read and checked at once | `caps.max_bodies` | 6 | All sessions | The request waits for a free slot. |
+| Bodies read and checked at once | `caps.max_bodies` | 6 | All sessions. One session holds at most half of them (at least 1). | The request waits up to 5 s, or half of `caps.body_timeout_s` if that is shorter, then gets 503 `body_slots`, with `X-Should-Retry: true`. |
 
-A request takes its body slot before `readBody`, and gives it back after `schema.Validate`.
+A request takes one of its session's share of the body slots, then a body slot, before `readBody`. It gives both back after `schema.Validate`.
+So one session that stalls its bodies holds only its share, and the other sessions still get slots.
 
 | Known limit | Issue |
 |---|---|
-| One session's slow bodies can hold every body slot, and stall all other sessions. | [#29](https://github.com/dbabi/agent-gateway/issues/29) |
-| A panic in `readBody` or `schema.Validate` never gives back its body slot. After `caps.max_bodies` such panics, every request waits at this step for a slot that never comes back. | [#40](https://github.com/dbabi/agent-gateway/issues/40) |
+| A panic in `readBody` or `schema.Validate` never gives back its body slot or its session's share. After half of `caps.max_bodies` such panics in one session (at least 1), each later request of that session waits out the slot wait at this step, then gets 503 `body_slots`, with `X-Should-Retry: true`. After `caps.max_bodies` in all, every request does. | [#40](https://github.com/dbabi/agent-gateway/issues/40) |
 | The canary scan runs after the body slot is given back, so `max_bodies` does not bound it. | [#58](https://github.com/dbabi/agent-gateway/issues/58) |
 
 ### 5. Body caps
@@ -190,7 +196,7 @@ A request takes its body slot before `readBody`, and gives it back after `schema
 |---|---|---|---|
 | Body bytes as sent | `caps.max_body_bytes` | 32 MiB | 413 `body_bytes` |
 | Body bytes after gunzip | `caps.max_body_bytes` | 32 MiB | 413 `decoded_bytes` |
-| Time to send the whole body | `caps.body_timeout_s` | 60 s | 408 `read_timeout` |
+| Time to send the whole body, from the request's arrival | `caps.body_timeout_s` | 60 s | 408 `read_timeout` |
 
 `Content-Encoding` may be absent, `identity`, or `gzip` once.
 Anything else, or a broken gzip stream, gets 400 `field`: `Content-Encoding: only identity and gzip are accepted`.
@@ -291,7 +297,6 @@ The scan is a detection aid, not a guarantee: a cipher, compression or a reverse
 | Known limit | Issue |
 |---|---|
 | Other letters or digits between the pieces hide a split canary, such as the file name that `grep -n` prints before each line when it reads several files. So do line numbers or a hex dump around the canary's base64 or hex: only the raw canary is read through them. | — |
-| A canary used as a JSON key name fails the schema first. It then counts as a field refusal, and the name lands in `ptr`. | [#30](https://github.com/dbabi/agent-gateway/issues/30) |
 | The scan is the slowest check. One pass for every canary and view is planned. | [#10](https://github.com/dbabi/agent-gateway/issues/10) |
 
 ### 9. Vendor key
@@ -597,7 +602,8 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 
 - `audit.Open` opens the file for append, and creates it with mode `0600`.
 - `Write` adds `ts`, the time in UTC to the millisecond, and writes the line under a lock.
-- At start, `serve` passes every real key, session key and decoy to `Forbid`. A record that holds one, raw or JSON-escaped, becomes an `audit_redacted` line, and `Write` returns an error.
+- At start, `serve` passes every real key, session key and decoy to `Forbid`. A record that holds one, raw or JSON-escaped, becomes an `audit_redacted` line, and `Write` returns an error. For a value that is a valid canary (every session key and decoy), the check also runs its canary scanner over the line, so a value split by other bytes, such as the `/` between `ptr` segments, or in base64 or hex, is found too.
+- `Holds` runs the same check on any text. `Server.deny` uses it to leave out a `ptr`, name or wording that holds a value, before it writes the record and the `DENY` line.
 - The gateway writes its `llm` allow record before it connects to the vendor. If that write fails, the request gets 503 `audit_unavailable`, and the vendor gets nothing.
 - The proxy writes its `connect` allow record after the pinned dial, so its TCP connection to the registry is already open. If that write fails, the proxy answers 503 `audit_unavailable` and closes that connection. No tunnel byte flows.
 - A failure to write any other record does not stop the request.
@@ -607,7 +613,7 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 |---|---|---|
 | `start` | `serve` starts | `version`, `listeners`, `proxy_listeners` |
 | `stop` | `serve` stops | none |
-| `llm` | The gateway allows or refuses a request. | `id`, `decision`. Allow: `session`, `vendor`, `endpoint`, `model`, `stream`, `server_tools`, `body.sha256`, `body.len`. Refusal: `status`, `what`, `vendor`, and when known `endpoint`, `session`, `ptr`, `name`. |
+| `llm` | The gateway allows or refuses a request. | `id`, `decision`. Allow: `session`, `vendor`, `endpoint`, `model`, `stream`, `server_tools`, `body.sha256`, `body.len`. Refusal: `status`, `what`, `vendor`, and when known `endpoint`, `session`, `ptr`, `name`. Refusals before the session check past 10 a second: only `decision` and `suppressed`, their count, with no `id`. |
 | `llm_end` | The vendor's reply ends. | `id`, `session`, `status` (the vendor's), `outcome`, `bytes` (what reached the agent), `ms` |
 | `alert` | A reply is refused or cut for the real key or a canary, or a stream for its size. | `id`, `session`, `reason` (`reflect`, `canary_reply` or `reply_bytes`), `where` (`header`, `body` or `stream`) |
 | `connect` | The proxy allows or refuses a CONNECT. A tunnel refused at a ClientHello gets a second one, a refusal with `code` `sni_mismatch`, after its allow record. | `decision`, `session` (empty with no session key). Allow: `entry`, `addr`. Refusal: `code`, and when known `entry`, `what`. |
@@ -627,14 +633,12 @@ These lines come from the [Docker quickstart run](../../results/docker-quickstar
 ```
 
 The process log on stderr is a separate stream.
-It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway, and an `ALERT` line for each `alert` record.
+It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway (past 10 a second, refusals before the session check share one `DENY suppressed=` line a second), and an `ALERT` line for each `alert` record.
 
 | Known limit | Issue |
 |---|---|
 | The file grows with no end. Reopening it on SIGHUP, for log rotation, is planned. | [#19](https://github.com/dbabi/agent-gateway/issues/19) |
 | Nothing shows an edited or truncated log. A hash chain over the records is planned. | [#20](https://github.com/dbabi/agent-gateway/issues/20) |
-| A refusal before the session check, such as a 404, writes one record each time, with no limit. So any process that reaches a listener can fill the disk. | [#28](https://github.com/dbabi/agent-gateway/issues/28) |
-| `ptr` comes from the request's key names. A decoy used as a key name reaches the stderr log, and a session key split across two segments gets past `Forbid`. | [#30](https://github.com/dbabi/agent-gateway/issues/30), [#38](https://github.com/dbabi/agent-gateway/issues/38) |
 | A body read error that is not a cap gets an empty 200 and no record. A vendor call that fails after the agent left leaves an allow record with no outcome. | [#60](https://github.com/dbabi/agent-gateway/issues/60) |
 
 ## Package map

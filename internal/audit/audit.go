@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/dbabi/agent-gateway/internal/canary"
 )
 
 // Log appends records. Its zero value is not usable; use Open or New.
@@ -20,6 +22,7 @@ type Log struct {
 	w      io.Writer
 	c      io.Closer
 	secret []string
+	scans  []*canary.Scanner // one for each secret that is a valid canary, used under mu
 	now    func() time.Time
 }
 
@@ -36,13 +39,17 @@ func Open(path string) (*Log, error) {
 func New(w io.Writer) *Log { return &Log{w: w, now: time.Now} }
 
 // Forbid adds values no line may ever hold: the real keys, the session keys and canaries. Values shorter than 8 bytes
-// are ignored, since they would match ordinary text.
+// are ignored, since they would match ordinary text. A value that is a valid canary is also found in the forms the
+// canary scanner finds: split by other bytes, in base64 and in hex.
 func (l *Log) Forbid(values ...string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, v := range values {
 		if len(v) >= 8 {
 			l.secret = append(l.secret, v)
+		}
+		if sc := canary.New(v); sc != nil {
+			l.scans = append(l.scans, sc)
 		}
 	}
 }
@@ -65,18 +72,41 @@ func (l *Log) Write(rec map[string]any) error {
 		return err
 	}
 	var leak error
-	for _, s := range l.secret {
-		if strings.Contains(string(b), s) || strings.Contains(string(b), jsonEscaped(s)) {
-			leak = ErrSecret
-			b, _ = json.Marshal(map[string]any{"ts": out["ts"], "type": "audit_redacted", "of": out["type"]})
-			log.Printf("audit: a %v record held a secret value; wrote a redacted line", out["type"])
-			break
-		}
+	if l.holds(string(b)) {
+		leak = ErrSecret
+		b, _ = json.Marshal(map[string]any{"ts": out["ts"], "type": "audit_redacted", "of": out["type"]})
+		log.Printf("audit: a %v record held a secret value; wrote a redacted line", out["type"])
 	}
 	if _, err := l.w.Write(append(b, '\n')); err != nil {
 		return err
 	}
 	return leak
+}
+
+// Holds reports whether s holds a forbidden value, as Write checks a line. A caller about to log text the client
+// chose drops what Holds, so its record is written whole and its log line stays clean.
+func (l *Log) Holds(s string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.holds(s)
+}
+
+// holds checks s for each secret raw and JSON-escaped, and, for a secret that is a valid canary, in the canary
+// scanner's views too: split by bytes outside its alphabet (a '/' between JSON pointer segments), base64 and hex.
+func (l *Log) holds(s string) bool {
+	for _, v := range l.secret {
+		if strings.Contains(s, v) || strings.Contains(s, jsonEscaped(v)) {
+			return true
+		}
+	}
+	b := []byte(s)
+	for _, sc := range l.scans {
+		sc.Reset()
+		if sc.Write(b); sc.Hit() {
+			return true
+		}
+	}
+	return false
 }
 
 func jsonEscaped(s string) string {

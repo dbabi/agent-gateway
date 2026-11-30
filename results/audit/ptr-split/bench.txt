@@ -1,0 +1,32 @@
+# go test -run '^$' -bench BenchmarkWrite -benchmem -count 5 ./internal/audit/
+# The cost of the canary views in the audit log's check: one allow record, 4 secrets.
+# Apple M5 Pro, go1.26.11 darwin/arm64, a shared host (load averages 18.84 22.61 26.91, then 18.61 22.44 26.80)
+
+## before (internal/audit/audit.go as at 48ca05f: the secret raw and JSON-escaped only)
+goos: darwin
+goarch: arm64
+pkg: github.com/dbabi/agent-gateway/internal/audit
+cpu: Apple M5 Pro
+BenchmarkWrite-18    	  342528	      3007 ns/op	    3122 B/op	      48 allocs/op
+BenchmarkWrite-18    	  421390	      3170 ns/op	    3122 B/op	      48 allocs/op
+BenchmarkWrite-18    	  423537	      2869 ns/op	    3122 B/op	      48 allocs/op
+BenchmarkWrite-18    	  428516	      3142 ns/op	    3122 B/op	      48 allocs/op
+BenchmarkWrite-18    	  296142	      3471 ns/op	    3122 B/op	      48 allocs/op
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/audit	6.464s
+
+## after (#38: also the canary views, with each secret's scanner built once in Forbid)
+goos: darwin
+goarch: arm64
+pkg: github.com/dbabi/agent-gateway/internal/audit
+cpu: Apple M5 Pro
+BenchmarkWrite-18    	   87093	     13589 ns/op	    8520 B/op	      68 allocs/op
+BenchmarkWrite-18    	   84049	     15003 ns/op	    8520 B/op	      68 allocs/op
+BenchmarkWrite-18    	   75867	     15767 ns/op	    8520 B/op	      68 allocs/op
+BenchmarkWrite-18    	   96969	     13373 ns/op	    8520 B/op	      68 allocs/op
+BenchmarkWrite-18    	   67516	     15671 ns/op	    8520 B/op	      68 allocs/op
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/audit	6.232s
+
+About 11 to 12 µs more per record with 4 secrets, so about 25 µs more per allowed request (an allow and an llm_end
+record). It grows with the number of secrets: each one's scanner reads every line in 3 views.

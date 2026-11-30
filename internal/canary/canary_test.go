@@ -341,6 +341,32 @@ func TestScanStream(t *testing.T) {
 	}
 }
 
+// Reset forgets the hit, the tails and the place in the line: after it, a canary's second half alone is no hit, and
+// a whole one is.
+func TestScanReset(t *testing.T) {
+	c := Mint()
+	s := New(c)
+	s.Write([]byte(c))
+	s.Reset()
+	s.Write([]byte(c[:50]))
+	s.Reset()
+	if s.Write([]byte(c[50:])); s.Hit() {
+		t.Fatal("a hit, or the first half, outlived Reset")
+	}
+	s.Reset()
+	if s.Write([]byte("0x" + hex.EncodeToString([]byte(c)))); !s.Hit() {
+		t.Fatal("missed after Reset")
+	}
+	// digits at a line's start could be a line number, which the numbered view would drop from its tail: after Reset
+	// that tail is empty, so the digits must be forgotten too
+	s.Reset()
+	s.Write([]byte("\n12"))
+	s.Reset()
+	if s.Write([]byte(":" + c)); !s.Hit() {
+		t.Fatal("missed after Reset in a line number")
+	}
+}
+
 // One large write is scanned in pieces (a model request body is up to 32 MiB): a canary across a piece boundary, in
 // each form, is still found.
 func TestScanLarge(t *testing.T) {
