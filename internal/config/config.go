@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/dbabi/agent-gateway/internal/egress"
@@ -151,6 +152,9 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 		if err != nil || m&^0o777 != 0 || m&0o007 != 0 {
 			return nil, fmt.Errorf("config: socket_mode %q: want octal like 0600 or 0660, never open to others", f.SocketMode)
 		}
+		if m&0o200 == 0 || m&0o070 != 0 && m&0o020 == 0 { // a connect needs write permission on the socket
+			return nil, fmt.Errorf("config: socket_mode %q: a client needs write permission to connect: the owner's, and the group's with any group bit", f.SocketMode)
+		}
 		c.SocketMode = os.FileMode(m)
 	}
 	if f.AuditLog == "" {
@@ -182,6 +186,9 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 		bu, err := url.Parse(base)
 		if err != nil || bu.Host == "" || bu.User != nil || bu.RawQuery != "" || bu.Fragment != "" {
 			return nil, fmt.Errorf("config: upstreams.%s.base_url %q: want scheme://host[:port][/path]", v, base)
+		}
+		if _, err := netip.ParseAddr(bu.Hostname()); err == nil {
+			return nil, fmt.Errorf("config: upstreams.%s.base_url %q: the host is an IP address; the gateway dials only names, whose every answer it checks", v, base)
 		}
 		_, test := c.TestHosts[bu.Hostname()]
 		if bu.Scheme != "https" && !(bu.Scheme == "http" && test) {
@@ -252,6 +259,7 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 			return nil, fmt.Errorf("config: policy.server_tools: %q: want one of %s", t, strings.Join(schema.Families, ", "))
 		}
 	}
+	named := 0
 	for v, ms := range f.Policy.Models {
 		if _, ok := DefaultBase[v]; !ok {
 			return nil, fmt.Errorf("config: policy.models: %q: only anthropic and openai", v)
@@ -261,6 +269,10 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 				return nil, fmt.Errorf("config: policy.models.%s.%s: max output tokens must be at least 1", v, m)
 			}
 		}
+		named += len(ms)
+	}
+	if f.Policy.Models != nil && named == 0 { // {} replaces the built-in list with nothing: every request is refused
+		return nil, errors.New("config: policy.models: it names no model, so every request would be refused; leave it out for the built-in list")
 	}
 	c.Policy = &schema.Policy{ServerTools: f.Policy.ServerTools, URLImages: f.Policy.URLImages, URLDocuments: f.Policy.URLDocuments,
 		MCPServers: f.Policy.MCPServers, Models: f.Policy.Models, ExtraBetas: f.Policy.ExtraBetas}
@@ -339,6 +351,10 @@ func listeners(field string, as []string, seen map[Listener]bool) ([]Listener, e
 				return nil, fmt.Errorf("config: %s: %q: a Unix socket needs an absolute path", field, a)
 			}
 			l = Listener{"unix", filepath.Clean(p)}
+			// a bind puts the path and a NUL in sun_path: 104 bytes on macOS, 108 on Linux
+			if most := len(syscall.RawSockaddrUnix{}.Path) - 1; len(l.Addr) > most {
+				return nil, fmt.Errorf("config: %s: %q: a Unix socket path is at most %d bytes here, and this one is %d", field, a, most, len(l.Addr))
+			}
 		} else {
 			ap, err := netip.ParseAddrPort(a)
 			if err != nil || !ap.Addr().IsLoopback() {

@@ -1,0 +1,114 @@
+# bash results/config/check-unservable/run.sh ./agent-gateway   (after go build ./cmd/agent-gateway)
+# agent-gateway check, then serve with HEAD /anthropic/api/hello and one model request on its socket, for each config
+# that check passed but that cannot serve, and for the longest socket path, which serves. The upstream is
+# upstream.test:9 on loopback, where nothing listens, so a request that passes every check gets 502 upstream, and the
+# IP literal is 127.0.0.1:9: nothing left this machine. "connect" is a Unix connect(2) to the socket as its owner.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 33.39 47.57 39.40
+
+## before the fix: cmd/agent-gateway built at 73f52c8 (main, #64 and #65). check says "config ok" for all five.
+### socket_mode 0400
+$ agent-gateway check -config gw.json
+WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway serve -config gw.json
+connect: Permission denied
+HEAD /anthropic/api/hello: curl exit 7, HTTP 000
+POST /anthropic/v1/messages: curl exit 7, HTTP 000
+serve exit 0, its stderr:
+  WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production
+  gateway on unix:DIR/gw.sock
+### base_url https://127.0.0.1:9, an IP literal
+$ agent-gateway check -config gw.json
+WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway serve -config gw.json
+connect: ok
+HEAD /anthropic/api/hello: curl exit 0, HTTP 200
+POST /anthropic/v1/messages: curl exit 0, HTTP 502 Agent-Gateway-Denial: what=upstream id=gw_9d68f8619b2640b0
+serve exit 0, its stderr:
+  WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production
+  gateway on unix:DIR/gw.sock
+  gw_9d68f8619b2640b0: anthropic /v1/messages: resolve non_public: an IP literal is no name
+  DENY gw_9d68f8619b2640b0 status=502 what=upstream ptr=
+### a socket path of 104 bytes
+$ agent-gateway check -config gw.json
+WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway serve -config gw.json
+serve exit 1, its stderr:
+  WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production
+  agent-gateway: listen unix DIR/sss...: bind: invalid argument
+### policy.models {}
+$ agent-gateway check -config gw.json
+WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway serve -config gw.json
+connect: ok
+HEAD /anthropic/api/hello: curl exit 0, HTTP 200
+POST /anthropic/v1/messages: curl exit 0, HTTP 403 Agent-Gateway-Denial: what=model id=gw_e8ff04306ab36989
+serve exit 0, its stderr:
+  WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production
+  gateway on unix:DIR/gw.sock
+  DENY gw_e8ff04306ab36989 status=403 what=model ptr=/model
+### the longest socket path, 103 bytes
+$ agent-gateway check -config gw.json
+WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway serve -config gw.json
+connect: ok
+HEAD /anthropic/api/hello: curl exit 0, HTTP 200
+POST /anthropic/v1/messages: curl exit 0, HTTP 502 Agent-Gateway-Denial: what=upstream id=gw_9c854cefbc27569c
+serve exit 0, its stderr:
+  WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production
+  gateway on unix:DIR/sss...
+  gw_9c854cefbc27569c: anthropic /v1/messages: dial refused: dial tcp 127.0.0.1:9: connect: connection refused
+  DENY gw_9c854cefbc27569c status=502 what=upstream ptr=
+
+## after the fix (#66): check and serve refuse the four with the reason; the longest path still serves
+### socket_mode 0400
+$ agent-gateway check -config gw.json
+agent-gateway: config: socket_mode "0400": a client needs write permission to connect: the owner's, and the group's with any group bit
+exit 1
+$ agent-gateway serve -config gw.json
+serve exit 1, its stderr:
+  agent-gateway: config: socket_mode "0400": a client needs write permission to connect: the owner's, and the group's with any group bit
+### base_url https://127.0.0.1:9, an IP literal
+$ agent-gateway check -config gw.json
+agent-gateway: config: upstreams.anthropic.base_url "https://127.0.0.1:9": the host is an IP address; the gateway dials only names, whose every answer it checks
+exit 1
+$ agent-gateway serve -config gw.json
+serve exit 1, its stderr:
+  agent-gateway: config: upstreams.anthropic.base_url "https://127.0.0.1:9": the host is an IP address; the gateway dials only names, whose every answer it checks
+### a socket path of 104 bytes
+$ agent-gateway check -config gw.json
+agent-gateway: config: listen: "unix:DIR/sss...": a Unix socket path is at most 103 bytes here, and this one is 104
+exit 1
+$ agent-gateway serve -config gw.json
+serve exit 1, its stderr:
+  agent-gateway: config: listen: "unix:DIR/sss...": a Unix socket path is at most 103 bytes here, and this one is 104
+### policy.models {}
+$ agent-gateway check -config gw.json
+agent-gateway: config: policy.models: it names no model, so every request would be refused; leave it out for the built-in list
+exit 1
+$ agent-gateway serve -config gw.json
+serve exit 1, its stderr:
+  agent-gateway: config: policy.models: it names no model, so every request would be refused; leave it out for the built-in list
+### the longest socket path, 103 bytes
+$ agent-gateway check -config gw.json
+WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway serve -config gw.json
+connect: ok
+HEAD /anthropic/api/hello: curl exit 0, HTTP 200
+POST /anthropic/v1/messages: curl exit 0, HTTP 502 Agent-Gateway-Denial: what=upstream id=gw_c90b7cdd6b5aaa58
+serve exit 0, its stderr:
+  WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production
+  gateway on unix:DIR/sss...
+  gw_c90b7cdd6b5aaa58: anthropic /v1/messages: dial refused: dial tcp 127.0.0.1:9: connect: connection refused
+  DENY gw_c90b7cdd6b5aaa58 status=502 what=upstream ptr=

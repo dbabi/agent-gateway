@@ -130,7 +130,8 @@ A listener is a Unix socket, or a loopback IP literal with a port.
 `config.Parse` refuses any other address, even `localhost`, and `bind` checks again.
 `config.Parse` also refuses a listener named twice, in one list or across both. It compares each in the form it binds: a path cleaned, an address unmapped and with no zone. Port 0 is never a repeat.
 `bind` creates a socket that only its owner can use, then sets `socket_mode` (default `0600`).
-`socket_mode` may open the socket to its group, never to others.
+`socket_mode` may open the socket to its group, never to others. It must give the owner write permission, and the group too if it has any group bit, since a connect needs it.
+`config.Parse` also refuses a socket path too long to bind: one that, with its NUL, does not fit the socket address (104 bytes on macOS, 108 on Linux).
 A socket file already at the path is replaced only if a dial to it is refused, so no process serves it. If a listener answers, `bind` fails with `is in use`, and the running gateway keeps its socket.
 `serve` binds every listener before it serves any, so a `serve` that fails to bind one serves nothing and removes only the sockets it made.
 
@@ -335,7 +336,7 @@ The session key, the agent's `Authorization` header, cookies and every other hea
 - TLS checks the vendor's host name.
 - It waits up to 10 minutes for the reply's headers, and takes at most 64 KiB of them.
 
-`base_url` must use `https`.
+`base_url` must use `https`, and its host must be a name: the dialer refuses an IP literal, so `config.Parse` does too.
 Plain `http` is allowed only for a name in `unsafe_test_hosts`.
 That field maps names to loopback for a stand-in upstream in tests, with no DNS and no check. Never use it in production.
 

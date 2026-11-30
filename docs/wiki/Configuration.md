@@ -18,7 +18,6 @@ This page lists every field, with its type, its default and the check that refus
 | Changing the config while the gateway runs | Not built. A change takes effect at the next start. Reload on `SIGHUP` is planned ([#17](https://github.com/dbabi/agent-gateway/issues/17)). |
 | A policy per session | Not built. One policy applies to every session. Planned ([#16](https://github.com/dbabi/agent-gateway/issues/16)). |
 | Sessions added while the gateway runs, with a time limit | Not built. Sessions live in the config file. Planned ([#15](https://github.com/dbabi/agent-gateway/issues/15)). |
-| Configs that pass `check` but cannot serve | Open bugs ([#66](https://github.com/dbabi/agent-gateway/issues/66)). Each case is listed under its field below. |
 
 ## Write and check a config
 
@@ -111,6 +110,7 @@ The check refuses every other entry:
 | `localhost:18120` | A host name. What a name resolves to is not the config's to decide. | The same error |
 | `127.0.0.1` | No port | The same error |
 | `unix:gw.sock` | A relative path | `config: listen: "unix:gw.sock": a Unix socket needs an absolute path` |
+| `unix:` and a path of more than 103 bytes on macOS, or more than 107 on Linux | Too long to bind: a bind puts the path and a NUL in the socket address, 104 bytes on macOS and 108 on Linux | `config: listen: "unix:/run/agent-gateway/...": a Unix socket path is at most 103 bytes here, and this one is 120` |
 | `127.0.0.1:18120` in `listen`, and `[::ffff:127.0.0.1]:18120` in `proxy_listen` | One listener named twice, in one list or across both. Two listeners can't bind one socket. | `config: proxy_listen: "[::ffff:127.0.0.1]:18120": 127.0.0.1:18120 is already a listener` |
 
 For an entry in `proxy_listen`, the error names `proxy_listen`.
@@ -127,10 +127,7 @@ At `serve`:
 - If any other kind of file is at the path, `serve` stops: `agent-gateway: /run/agent-gateway/gw.sock exists and is not a socket`.
 - `serve` binds every listener before it serves any. If one fails to bind, `serve` stops, and it removes only the sockets it made.
 
-Open bugs:
-
-- `check` accepts a socket path too long to bind: more than 103 bytes on macOS, or more than 107 on Linux. `serve` then stops with `bind: invalid argument`. Fix planned: [#66](https://github.com/dbabi/agent-gateway/issues/66).
-- Two `serve`s started at the same moment on one stale socket can both find it stale. The second then replaces the first one's new socket. On macOS, a running gateway whose connection backlog is full refuses the dial, so its socket looks stale.
+Open bug: two `serve`s started at the same moment on one stale socket can both find it stale. The second then replaces the first one's new socket. On macOS, a running gateway whose connection backlog is full refuses the dial, so its socket looks stale.
 
 ## `socket_mode`
 
@@ -140,14 +137,13 @@ The default, `"0600"`, lets only the gateway's own user connect.
 - Write the mode as a JSON string of octal digits, such as `"0660"`. `"660"` works too.
 - A JSON number, or a `0o` prefix, is refused.
 - Any bit for others is refused, as in `"0666"` or `"0602"`. So is any bit above `0777`, such as setuid in `"04660"`. The error is `config: socket_mode "0666": want octal like 0600 or 0660, never open to others`.
+- The owner's write bit is required, and so is the group's if the mode has any group bit, since a connect needs write permission. `"0400"` would let no one connect, and `"0640"` would lock out the group. The error is `config: socket_mode "0640": a client needs write permission to connect: the owner's, and the group's with any group bit`.
 - `serve` creates each socket open to its owner alone, then sets it to `socket_mode`.
 
 To connect to a Unix socket, a process needs write permission on it, and search permission on its directory.
 Use `"0660"` to let one group connect.
 The Docker quickstart does this: the gateway runs as uid and gid 10001, and the agent container joins group 10001 with `--group-add 10001`.
 The gateway image makes the socket directory, `/run/agent-gateway`, mode 0750.
-
-Open bug: `check` accepts modes that lock out the users you meant to allow. With `"0400"` the owner cannot connect, and with `"0640"` the group cannot. Fix planned: [#66](https://github.com/dbabi/agent-gateway/issues/66).
 
 ## `audit_log`
 
@@ -192,14 +188,13 @@ The names are `anthropic` and `openai`. Any other name is refused: `config: upst
 | Rule | Error |
 |---|---|
 | The form is `scheme://host[:port][/path]`, with no user info, query or fragment | `config: upstreams.anthropic.base_url "https://user:pw@api.example.com": want scheme://host[:port][/path]` |
+| The host is a name, not an IP address. The gateway connects only to names, whose every answer it checks. | `config: upstreams.anthropic.base_url "https://1.2.3.4": the host is an IP address; the gateway dials only names, whose every answer it checks` |
 | The scheme is `https`. Plain `http` is allowed only for a host in `unsafe_test_hosts`. | `config: upstreams.anthropic.base_url: https only (plain http only for an unsafe_test_hosts name)` |
 
 - The gateway adds the vendor's own path to `base_url`: `/v1/messages`, `/v1/messages/count_tokens`, `/v1/responses`, `/v1/chat/completions` or `/v1/models`.
 - So leave `/v1` out of `base_url`. With `https://api.openai.com/v1`, a request for `/v1/models` goes to `/v1/v1/models`.
 - Each time the gateway opens a new connection to the host, it resolves the host itself, with a final dot, so the system's DNS search domains never answer for it. Every answer must be a public address, and the gateway connects only to those addresses. A request on a connection that is already open does no new lookup.
 - A host on a private network therefore fails: each request gets 502 `upstream`.
-
-Open bug: `check` accepts an IP address as the host. The gateway connects only to host names, so every request fails with 502 `upstream`, and stderr shows `resolve non_public: an IP literal is no name`. Fix planned: [#66](https://github.com/dbabi/agent-gateway/issues/66).
 
 ## `sessions`
 
@@ -329,8 +324,7 @@ How the list is used:
 |---|---|
 | The vendor names are `anthropic` and `openai` | `config: policy.models: "gemini": only anthropic and openai` |
 | Each maximum is at least 1 | `config: policy.models.anthropic.claude-opus-5-5: max output tokens must be at least 1` |
-
-Open bug: `check` accepts `"models": {}`, which refuses every model. Fix planned: [#66](https://github.com/dbabi/agent-gateway/issues/66).
+| At least one model is named. `{}`, or only empty lists such as `{"anthropic": {}}`, would refuse every request. An empty list for one vendor is fine while another names a model. | `config: policy.models: it names no model, so every request would be refused; leave it out for the built-in list` |
 
 ### `extra_betas`
 

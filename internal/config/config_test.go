@@ -1,9 +1,11 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -140,6 +142,40 @@ func TestDuplicateListeners(t *testing.T) {
 	t.Logf("listen [unix:/tmp/gw.sock 127.0.0.1:18120 127.0.0.1:18120]: %v", err)
 	if err == nil || !strings.Contains(err.Error(), `config: listen: "127.0.0.1:18120": 127.0.0.1:18120 is already a listener`) {
 		t.Errorf("a repeat within listen: %v", err)
+	}
+}
+
+// TestCheckRejectsUnservable: a config that check passed but that cannot serve is refused (#66). A socket mode with no
+// owner write, or group bits with no group write, locks out the clients it names: a connect needs write permission. An
+// IP literal in base_url fails every request, since the dialer dials only names. A socket path as long as sun_path
+// (104 bytes on macOS, 108 on Linux) fails its bind, which needs a NUL after the path. A models list with no model in
+// it refuses every request.
+func TestCheckRejectsUnservable(t *testing.T) {
+	most := len(syscall.RawSockaddrUnix{}.Path) - 1 // the longest path a bind takes, before its NUL
+	path := func(n int) string { return "/tmp/" + strings.Repeat("s", n-len("/tmp/")) }
+	for _, k := range []struct{ name, old, new, want string }{
+		{"socket_mode 0400", `"audit_log"`, `"socket_mode":"0400","audit_log"`, `socket_mode "0400": a client needs write`},
+		{"socket_mode 0000", `"audit_log"`, `"socket_mode":"0000","audit_log"`, `socket_mode "0000": a client needs write`},
+		{"socket_mode 0640", `"audit_log"`, `"socket_mode":"0640","audit_log"`, `socket_mode "0640": a client needs write`},
+		{"socket_mode 0060", `"audit_log"`, `"socket_mode":"0060","audit_log"`, `socket_mode "0060": a client needs write`},
+		{"socket_mode 0620", `"audit_log"`, `"socket_mode":"0620","audit_log"`, ""},
+		{"base_url https://1.2.3.4", `"key_env":"A_KEY"`, `"base_url":"https://1.2.3.4","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://1.2.3.4": the host is an IP address`},
+		{"base_url https://[::1]:8443", `"key_env":"A_KEY"`, `"base_url":"https://[::1]:8443","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://[::1]:8443": the host is an IP address`},
+		{"an overlong socket path", `"unix:/tmp/gw.sock"`, `"unix:` + path(most+1) + `"`, fmt.Sprintf(`a Unix socket path is at most %d bytes`, most)},
+		{"the longest socket path", `"unix:/tmp/gw.sock"`, `"unix:` + path(most) + `"`, ""},
+		{"models {}", `"policy":{`, `"policy":{"models":{},`, `policy.models: it names no model`},
+		{"models with an empty vendor only", `"policy":{`, `"policy":{"models":{"anthropic":{}},`, `policy.models: it names no model`},
+		{"models with one vendor shut out", `"policy":{`, `"policy":{"models":{"anthropic":{},"openai":{"gpt-5.5":128000}},`, ""},
+	} {
+		b := strings.Replace(base(), k.old, k.new, 1)
+		if b == base() {
+			t.Fatalf("%s: the edit changed nothing", k.name)
+		}
+		_, err := Parse([]byte(b), env)
+		t.Logf("%s: %v", k.name, err)
+		if k.want == "" && err != nil || k.want != "" && (err == nil || !strings.Contains(err.Error(), k.want)) {
+			t.Errorf("%s: %v, want %q", k.name, err, k.want)
+		}
 	}
 }
 

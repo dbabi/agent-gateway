@@ -291,3 +291,12 @@ Each decision, and why. Newest last.
     The canonical form is the one bound. Port 0 is never a repeat: each such listener gets a port of its own. Limit:
     two names of one file through a symlink pass, and the second bind stops `serve` with `is in use`
     (`results/config/dup-listeners/`).
+43. **`check` refuses a config that cannot serve** (#66). Four configs passed `check`, then failed every client. A
+    `socket_mode` with no owner write, such as `0400`, or with group bits but no group write, such as `0640`, locked
+    out the clients it named: a connect to a Unix socket needs write permission on it. An IP literal as `base_url` got
+    502 for every request, since the pinned dialer dials only names (9). A socket path as long as `sun_path` failed its
+    bind, which puts a NUL after the path: past 103 bytes on macOS, 107 on Linux, the size `syscall` gives less one. A
+    `policy.models` that named no model, such as `{}`, replaced the built-in list with nothing and refused every
+    request. Each is now refused, with its reason. `{}` is not read as the built-in list: a list that names nothing
+    is more likely a mistake than a choice. A vendor may still be shut out with an empty list, while another names a
+    model (`results/config/check-unservable/`).
