@@ -2,7 +2,7 @@
 
 agent-gateway is early alpha (v0). It has been tested only with fake keys and stand-in upstreams. Do not use it to protect anything that matters yet.
 
-Milestone 1, v0, is built. Claude Code and Codex run through the gateway against a stand-in upstream, and the Docker quickstart ran in a Lima VM. The first code audit then found 44 problems in v0. Milestone 2 fixes them, and it is next. Milestones 3 to 6 are planned. Status is as of 2026-11-29.
+Milestone 1, v0, is built. Claude Code and Codex run through the gateway against a stand-in upstream, and the Docker quickstart ran in a Lima VM. The first code audit then found 44 problems in v0. Milestone 2 fixes them, and it is next. Milestones 3 to 6 are planned. Status is as of 2026-11-29. Issues marked **Fixed.** were fixed after that.
 
 ## Milestones
 

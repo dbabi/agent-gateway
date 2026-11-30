@@ -5,7 +5,7 @@
 > The first code audit found 44 problems, 12 of them high priority. [Open problems](#open-problems-from-the-first-code-audit) lists those still open.
 
 This page says what agent-gateway protects, who it defends against, where its trust boundaries are, what each check stops, and what it does not stop yet.
-It describes the `main` branch on 2026-11-29.
+It describes the `main` branch on 2026-11-29, and the fixes made since then: [Open problems](#open-problems-from-the-first-code-audit) names each fix.
 [How It Works](How-It-Works.md) walks through the same checks step by step. [Configuration](Configuration.md) has every field and its default.
 A threat model in `docs/THREAT-MODEL.md` is planned ([#23]).
 
@@ -94,7 +94,7 @@ Neither should hold a secret value, but two open problems break that ([#30], [#3
 
 | Attacker | What it tries | What stops it today | Open problems |
 |---|---|---|---|
-| The agent, steered by a prompt injection. This is the most likely attacker. Every tool and package the agent runs counts as the agent. | To read or send out the real key. To send its session key or a canary out. To make the vendor fetch a URL or reach an MCP server. To reach the LAN or the cloud metadata address. | It never holds a real key. Closed schemas refuse URL sources, MCP servers and server tools. The canary scan refuses its session key and canaries. The proxy opens tunnels only to allowlisted hosts, at public addresses. | [#30], [#31], [#35], [#36], [#39], [#45] |
+| The agent, steered by a prompt injection. This is the most likely attacker. Every tool and package the agent runs counts as the agent. | To read or send out the real key. To send its session key or a canary out. To make the vendor fetch a URL or reach an MCP server. To reach the LAN or the cloud metadata address. | It never holds a real key. Closed schemas refuse URL sources, MCP servers and server tools. The canary scan refuses its session key and canaries. The proxy opens tunnels only to allowlisted hosts, at public addresses. | [#30], [#31], [#36], [#39], [#45] |
 | A broken or hostile upstream, or something between it and the gateway | To put the real key or a canary in front of the agent | Reply checks on headers, buffered replies and streams. Replies must not be compressed. | [#33], [#41], [#42], [#55], [#56] |
 | Another process or user on the box | To use the gateway or the proxy without a session key, or to stall them | Unix socket modes. A session key on both the gateway and the proxy. Caps per session and per listener. | [#28], [#29], [#37], [#49] |
 | Someone on the network | To reach the gateway, or to answer its DNS lookups | It listens only on Unix sockets and loopback. Every DNS answer must be a public address. TLS checks the vendor's host name. | [#50], [#64] |
