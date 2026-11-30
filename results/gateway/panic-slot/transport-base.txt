@@ -1,0 +1,61 @@
+# Handler also refuses a nil Transport and an Upstream with no Base (#40). Apple M5 Pro, go1.26.11 darwin/arm64,
+# load average about 22.
+#
+# 1. before, at 3d462df: a throwaway test (not committed) builds newEnv with s.Transport = nil and sends 3 POSTs of
+#    msg("hi") to /anthropic/v1/messages, then newEnv with s.Upstreams["anthropic"] = Upstream{Key: realAnthropic}
+#    (no Base) and sends 1. It counts the panic traces in stderr and the audit records. Each request panicked after
+#    its allow record (s.Transport.RoundTrip, or u := *up.Base), and no llm_end or deny record followed.
+# go test -count=1 -run 'TestZZ' -v ./internal/gateway/
+=== RUN   TestZZNilTransport
+    zz_probe_test.go:28: error: Post "http://127.0.0.1:PORT/anthropic/v1/messages": EOF
+    zz_probe_test.go:28: error: Post "http://127.0.0.1:PORT/anthropic/v1/messages": EOF
+    zz_probe_test.go:28: error: Post "http://127.0.0.1:PORT/anthropic/v1/messages": EOF
+    zz_probe_test.go:21: panics in stderr: 3
+    zz_probe_test.go:22: audit allow: 3, llm_end: 0
+--- PASS: TestZZNilTransport (0.00s)
+=== RUN   TestZZNilBase
+    zz_probe_test.go:35: error: Post "http://127.0.0.1:PORT/anthropic/v1/messages": EOF
+    zz_probe_test.go:21: panics in stderr: 1
+    zz_probe_test.go:22: audit allow: 1, llm_end: 0
+--- PASS: TestZZNilBase (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway
+
+# 2. go test -count=1 -run 'TestHandlerRefusesNil$' -v ./internal/gateway/
+#    with this change's test, on gateway.go as at 3d462df:
+=== RUN   TestHandlerRefusesNil
+    gateway_test.go:749: Handler with no "Transport": <nil>, want a panic that names it, or none for the whole Server
+    gateway_test.go:749: Handler with no "Base": <nil>, want a panic that names it, or none for the whole Server
+--- FAIL: TestHandlerRefusesNil (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway
+FAIL
+
+#    on this branch:
+=== RUN   TestHandlerRefusesNil
+--- PASS: TestHandlerRefusesNil (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway
+
+# 3. go test -count=1 -run 'TestHandlerRefusesNil$' ./internal/gateway/, with one check of Handler dropped at a time
+#    (the Base check made `up.Base == nil && v == ""`, so the loop still compiles). Each fails on the case that names
+#    the dropped check, so no case passes on a panic meant for another:
+== drop: s.Policy == nil ||
+    gateway_test.go:749: Handler with no "Policy": <nil>, want a panic that names it, or none for the whole Server
+FAIL	github.com/dbabi/agent-gateway/internal/gateway
+== drop: s.Sessions == nil ||
+    gateway_test.go:749: Handler with no "Sessions": runtime error: invalid memory address or nil pointer dereference, want a panic that names it, or none for the whole Server
+FAIL	github.com/dbabi/agent-gateway/internal/gateway
+== drop: s.Audit == nil ||
+    gateway_test.go:749: Handler with no "Audit": <nil>, want a panic that names it, or none for the whole Server
+FAIL	github.com/dbabi/agent-gateway/internal/gateway
+== drop: || s.Transport == nil
+    gateway_test.go:749: Handler with no "Transport": <nil>, want a panic that names it, or none for the whole Server
+FAIL	github.com/dbabi/agent-gateway/internal/gateway
+== drop: up.Base == nil (made up.Base == nil && v == "")
+    gateway_test.go:749: Handler with no "Base": <nil>, want a panic that names it, or none for the whole Server
+FAIL	github.com/dbabi/agent-gateway/internal/gateway
+
+# 4. go test -race -count=50 -cpu $c -run 'TestHandlerRefusesNil$|TestBodySlotReleasedOnPanic$' ./internal/gateway/
+#    -cpu 1: ok  	github.com/dbabi/agent-gateway/internal/gateway
+#    -cpu 4: ok  	github.com/dbabi/agent-gateway/internal/gateway

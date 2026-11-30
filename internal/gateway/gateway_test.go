@@ -723,22 +723,30 @@ func TestBodySlotReleasedOnPanic(t *testing.T) {
 	}
 }
 
-// Handler refuses a Server with no Policy, Sessions or Audit (#40): each would panic in every request, and a nil
-// Policy did so in schema.Validate, while the request held its body slots.
+// Handler refuses a Server with no Policy, Sessions, Audit or Transport, or an Upstream with no Base (#40): each
+// would panic in every request it reached. A nil Policy did so in schema.Validate, while the request held its body
+// slots; a nil Transport or Base did so after the request's allow record, which then stood for a request that never
+// went upstream.
 func TestHandlerRefusesNil(t *testing.T) {
 	st, err := session.NewStore(nil, 1, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, s := range map[string]*Server{
-		"Policy":   {Sessions: st, Audit: audit.New(io.Discard)},
-		"Sessions": {Policy: &schema.Policy{}, Audit: audit.New(io.Discard)},
-		"Audit":    {Policy: &schema.Policy{}, Sessions: st},
+	for name, unset := range map[string]func(*Server){
+		"":          func(*Server) {}, // the whole Server: no panic, so each case below lacks only what it names
+		"Policy":    func(s *Server) { s.Policy = nil },
+		"Sessions":  func(s *Server) { s.Sessions = nil },
+		"Audit":     func(s *Server) { s.Audit = nil },
+		"Transport": func(s *Server) { s.Transport = nil },
+		"Base":      func(s *Server) { s.Upstreams["openai"] = Upstream{Key: realOpenAI} },
 	} {
+		s := &Server{Policy: &schema.Policy{}, Sessions: st, Audit: audit.New(io.Discard), Transport: http.DefaultTransport,
+			Upstreams: map[string]Upstream{"anthropic": {Base: &url.URL{Scheme: "http", Host: "127.0.0.1"}, Key: realAnthropic}}}
+		unset(s)
 		func() {
 			defer func() {
-				if r := recover(); !strings.Contains(fmt.Sprint(r), name) {
-					t.Errorf("Handler with no %s: %v, want a panic that names it", name, r)
+				if r := recover(); name == "" && r != nil || !strings.Contains(fmt.Sprint(r), name) {
+					t.Errorf("Handler with no %q: %v, want a panic that names it, or none for the whole Server", name, r)
 				}
 			}()
 			s.Handler()

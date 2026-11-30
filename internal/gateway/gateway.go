@@ -84,11 +84,16 @@ type preAuth struct {
 	dropped int       // refusals given none, not yet in a suppressed record
 }
 
-// Handler serves every route. Sessions and Caps must not change after it is called. It panics if Policy, Sessions
-// or Audit is nil, each of which would panic in every request.
+// Handler serves every route. Sessions and Caps must not change after it is called. It panics if Policy, Sessions,
+// Audit or Transport is nil, or an Upstream has no Base, each of which would panic in every request it reached.
 func (s *Server) Handler() http.Handler {
-	if s.Policy == nil || s.Sessions == nil || s.Audit == nil {
-		panic("gateway: a Server needs its Policy, Sessions and Audit")
+	if s.Policy == nil || s.Sessions == nil || s.Audit == nil || s.Transport == nil {
+		panic("gateway: a Server needs its Policy, Sessions, Audit and Transport")
+	}
+	for v, up := range s.Upstreams {
+		if up.Base == nil {
+			panic("gateway: upstream " + v + " has no Base")
+		}
 	}
 	s.once.Do(func() {
 		s.bodies = make(chan struct{}, max(s.Caps.MaxBodies, 1))
