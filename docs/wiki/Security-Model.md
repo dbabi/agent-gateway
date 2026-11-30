@@ -152,7 +152,7 @@ Cap and policy fields are under `caps` and `policy` in the config ([Configuratio
 | The session key, in `x-api-key` or `Authorization: Bearer`, matches a session. The lookup is by SHA-256, and the match is confirmed in constant time. | Callers with no key, a wrong key, or a real key | `401 session` | — |
 | At most `caps.session_requests` (default 8) requests in flight per session | One session using every request slot | `429 session_requests` | — |
 | At most `caps.max_bodies` (default 6) bodies read and checked at once, across all sessions, and half of them (at least 1) per session. A request waits for a slot at most 5 s, or half of `caps.body_timeout_s` if that is shorter. | Too many large bodies in memory at once. One session's stalled bodies holding every slot. | `503 body_slots` | [#40], [#58] |
-| At most `caps.max_body_bytes` (default 32 MiB) as sent, and again after gunzip. The body must arrive within `caps.body_timeout_s` (default 60). `Content-Encoding` is `identity` or `gzip`, one value. | Large bodies, zip bombs and slow bodies | `413 body_bytes`, `413 decoded_bytes`, `408 read_timeout`, `400 field` | [#51], [#60] |
+| At most `caps.max_body_bytes` (default 32 MiB) as sent, and again after gunzip. The body must arrive within `caps.body_timeout_s` (default 60). `Content-Encoding` is `identity` or `gzip`, one value. | Large bodies, zip bombs and slow bodies | `413 body_bytes`, `413 decoded_bytes`, `408 read_timeout`, `400 field` | [#60] |
 | `anthropic-beta` values must be on a fixed list, plus those of the allowed server tools and `policy.extra_betas`. `openai-beta` may only be `responses=experimental`. | Beta features that fetch or keep state, such as files, MCP and code execution | `400 beta_header` | [#59] |
 | The body is valid UTF-8 and one JSON object: no repeated key, nothing after it, at most 64 levels deep and 262,144 values | A body the vendor would read differently from the gateway, or one too costly to check | `400 field` | [#68] |
 | Fields refused whatever their value: `container`, `previous_response_id`, `conversation`, `background`, `prompt`, and `mcp_servers` unless `policy.mcp_servers` opens it | Vendor-side state that a later request could name, and vendor connections to MCP servers | `403 field` | — |
@@ -208,7 +208,7 @@ The idle timeout, `caps.proxy_idle_s` (default 300), closes a quiet tunnel. Toda
 | Each listener is `unix:/path` or a loopback IP literal with a port. The config refuses `0.0.0.0`, LAN addresses and even `localhost`, and the bind checks again. | The gateway or the proxy listening on the network | [#65] |
 | Unix sockets are made under umask `0177`, then set to `socket_mode` (default `0600`). Group bits are allowed, other bits never. | Other users connecting | [#52], [#66] |
 | At most `caps.max_conns` (default 64) connections at once on each model-API listener. Request headers must come within 30 s, at most 64 KiB, and a body within `caps.body_timeout_s` after them. A refusal sent before the body is read closes the connection, without waiting for the body. | One client holding a connection for good | [#53]. With no key, a client can still hold every connection, 30 s at a time, with request headers it never finishes. |
-| Unknown config fields are refused. Real keys come only from `key_env` or `key_file`. | A misspelled field that is silently ignored. A real key in the config file. | [#51], [#66], [#70] |
+| Unknown config fields are refused. Real keys come only from `key_env` or `key_file`. A cap below 0 or past its most is refused before it is used. | A misspelled field that is silently ignored. A real key in the config file. A cap so large that it overflows and turns itself off. | [#66], [#70] |
 | The audit log is one JSON-lines file, mode `0600`, opened for append. Records hold names, codes, sizes and SHA-256 hashes. A line that holds a real key, session key or canary, raw or JSON-escaped, is written as `audit_redacted` instead, and so is one that holds a session key or canary split by other bytes, in base64 or in hex. Past 10 a second, refusals made before a session is known are only counted. | Secret values in the audit log, and a client with no key filling its disk | [#20] |
 
 ## What was measured
@@ -267,7 +267,7 @@ These limits come from [DECISIONS.md](../../DECISIONS.md), [STATUS.md](../../STA
 The first code audit of v0 found 44 problems: 12 high priority, 18 medium and 14 low.
 The ones below are still open, in [milestone 2](https://github.com/dbabi/agent-gateway/milestone/2), which comes next on the [Roadmap](Roadmap.md).
 Until they are fixed, some checks above are weaker than [README.md](../../README.md) says.
-Fixed so far: [#28] (a client with no key could fill the audit log's disk, since each `404` or `401` wrote an audit line and a stderr line, with no limit), [#29] (one session's slow request bodies could hold every body slot and stall the other sessions), [#30] (a refusal logged the request's own JSON key names, so a canary used as a key name reached stderr), [#31] (a stream could pass part of an SSE line, so the first half of a real key split across two events reached the agent), [#32] (buffered replies and requests decoded one level of JSON escapes, so one `\u` escape hid a secret in OpenAI tool-call `arguments`), [#33] (the reply check read only the first `Content-Encoding` value), [#34] (Chat Completions `delta.refusal` text was not in the joined view), [#35] (`policy.mcp_servers` also opened OpenAI's hosted `mcp` tool), [#36] (the proxy did not check the TLS SNI), [#37] (a client with no key that sent its headers and held back the body kept its connection forever), [#38] (a session key or canary split by `/` across nested JSON key names reached the audit log and stderr) and [#39] (the canary scan missed a value split by line numbers or shown in an `xxd` or `hexdump -C` dump).
+Fixed so far: [#28] (a client with no key could fill the audit log's disk, since each `404` or `401` wrote an audit line and a stderr line, with no limit), [#29] (one session's slow request bodies could hold every body slot and stall the other sessions), [#30] (a refusal logged the request's own JSON key names, so a canary used as a key name reached stderr), [#31] (a stream could pass part of an SSE line, so the first half of a real key split across two events reached the agent), [#32] (buffered replies and requests decoded one level of JSON escapes, so one `\u` escape hid a secret in OpenAI tool-call `arguments`), [#33] (the reply check read only the first `Content-Encoding` value), [#34] (Chat Completions `delta.refusal` text was not in the joined view), [#35] (`policy.mcp_servers` also opened OpenAI's hosted `mcp` tool), [#36] (the proxy did not check the TLS SNI), [#37] (a client with no key that sent its headers and held back the body kept its connection forever), [#38] (a session key or canary split by `/` across nested JSON key names reached the audit log and stderr), [#39] (the canary scan missed a value split by line numbers or shown in an `xxd` or `hexdump -C` dump) and [#51] (a cap large enough to overflow turned off the reply cap or the body timeout, and `check` still passed the config).
 
 #### High priority
 
@@ -291,7 +291,6 @@ All 12 are fixed.
 | [#41] | Wrong result | When the upstream breaks mid-stream, the agent sees a clean end. It can take a cut-off tool call as complete. |
 | [#44] | Breaks use | Allowing `tool_search` breaks every Codex turn after a client search. Other server tools, once allowed, fail on their second turn. |
 | [#47] | Breaks use | The proxy's idle timeout runs per direction. It cuts a one-way download or upload after `caps.proxy_idle_s`, 5 minutes by default. |
-| [#51] | Config | A cap value large enough to overflow turns off the reply cap and the body timeout. `check` still says the config is ok. |
 | [#53] | Operations | Shutdown can take minutes, not 10 s, while every connection slot is in use. |
 | [#54] | Test gap | `TestSessionRequests` fails at random, most often on one CPU. |
 | [#57] | Test gap | `scripts/e2e-cli.sh -record` rewrites the replay corpus before it knows whether the run passed. |
@@ -329,7 +328,7 @@ Before you start:
 
 While it runs:
 
-8. Run `agent-gateway check -config gw.json` after every config change. It does not catch every bad config yet ([#51], [#65], [#66]).
+8. Run `agent-gateway check -config gw.json` after every config change. It does not catch every bad config yet ([#65], [#66]).
 9. Watch the audit log's size. Nothing rotates it, so it grows without limit ([#19]).
 10. Read the refusals and alerts. This counts the audit records by type, decision, `what` or `code`, and outcome. Replace `audit.jsonl` with the path that `audit_log` names:
 

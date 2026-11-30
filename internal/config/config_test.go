@@ -107,6 +107,34 @@ func TestParseRefuses(t *testing.T) {
 	}
 }
 
+// A cap past its most is refused before it is converted (#51). Unchecked, max_reply_bytes 2^63-1 wrapped the reply
+// cap's +1 negative, so every buffered reply went out empty, and body_timeout_s 9300000000 overflowed time.Duration to
+// a negative timeout, which turned the body timeout off. Each cap's most is still taken, and converts exactly.
+func TestCapOverflowRejected(t *testing.T) {
+	caps := `"caps":{"max_body_bytes":1024,"session_requests":2,"proxy_idle_s":9}`
+	for _, edit := range []string{`"max_reply_bytes":9223372036854775807`, `"body_timeout_s":9300000000`,
+		`"max_body_bytes":9223372036854775807`, `"proxy_idle_s":9300000000`, `"max_bodies":9223372036854775807`,
+		`"max_conns":9223372036854775807`, `"session_requests":9223372036854775807`, `"session_conns":9223372036854775807`} {
+		b := strings.Replace(base(), caps, `"caps":{`+edit+`}`, 1)
+		if b == base() {
+			t.Fatal("the edit changed nothing")
+		}
+		if c, err := Parse([]byte(b), env); err == nil {
+			t.Errorf("%s: accepted, as %+v, max_conns %d, proxy_idle %v", edit, c.Caps, c.MaxConns, c.ProxyIdle)
+		}
+	}
+	most := `"caps":{"max_body_bytes":1073741824,"max_reply_bytes":1073741824,"max_bodies":1048576,"body_timeout_s":86400,
+		"max_conns":1048576,"session_requests":1048576,"session_conns":1048576,"proxy_idle_s":86400}`
+	c, err := Parse([]byte(strings.Replace(base(), caps, most, 1)), env)
+	if err != nil {
+		t.Fatalf("each cap at its most: %v", err)
+	}
+	if c.Caps.MaxBody != 1<<30 || c.Caps.MaxReply != 1<<30 || c.Caps.MaxBodies != 1<<20 || c.Caps.BodyTimeout != 24*time.Hour ||
+		c.MaxConns != 1<<20 || c.ProxyIdle != 24*time.Hour {
+		t.Errorf("each cap at its most: %+v, max_conns %d, proxy_idle %v", c.Caps, c.MaxConns, c.ProxyIdle)
+	}
+}
+
 func TestLoad(t *testing.T) {
 	dir := t.TempDir()
 	kf := filepath.Join(dir, "key")

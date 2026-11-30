@@ -92,7 +92,7 @@ The first code audit found 44 problems in v0: 12 high priority, 18 medium and 14
 | [#48](https://github.com/dbabi/agent-gateway/issues/48) | Proxy | An accept error such as EMFILE (too many open files) stops the whole gateway, with exit code 0. |
 | [#49](https://github.com/dbabi/agent-gateway/issues/49) | Proxy | Connections that never send a session key can fill the proxy's connection cap for 30 s at a time and starve every session. |
 | [#50](https://github.com/dbabi/agent-gateway/issues/50) | Proxy | The address check passes some IPv6 forms of private IPv4 addresses: `::/96`, `::ffff:0:0:0/96`, and NAT64 prefixes other than `64:ff9b::/96`. |
-| [#51](https://github.com/dbabi/agent-gateway/issues/51) | Config | A very large cap value overflows and turns off the reply cap and the body timeout. `check` still says the config is ok. |
+| [#51](https://github.com/dbabi/agent-gateway/issues/51) | Config | **Fixed.** A very large cap value overflowed and turned off the reply cap and the body timeout, and `check` still said the config was ok. Now each cap has a most (1 GiB for bytes, a day for seconds), and `check` refuses a value past it. |
 | [#52](https://github.com/dbabi/agent-gateway/issues/52) | Binary | A second `serve` with the same config, or a failed bind, removes the running instance's Unix socket. |
 | [#53](https://github.com/dbabi/agent-gateway/issues/53) | Binary | Shutdown takes longer than its 10 s budget when the connection cap is full. |
 | [#54](https://github.com/dbabi/agent-gateway/issues/54) | Tests | `TestSessionRequests` races and fails at random (429 instead of 200), most often on one CPU. |

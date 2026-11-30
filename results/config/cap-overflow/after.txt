@@ -1,0 +1,7 @@
+# go test -count=1 -run 'TestCapOverflowRejected' -v ./internal/config/
+# after the fix (#51): each cap is checked against its most before it is converted, and each most is taken exactly.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 9.79 10.45 18.20
+=== RUN   TestCapOverflowRejected
+--- PASS: TestCapOverflowRejected (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/config	0.464s

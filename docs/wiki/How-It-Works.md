@@ -198,14 +198,11 @@ So one session that stalls its bodies holds only its share, and the other sessio
 | Body bytes after gunzip | `caps.max_body_bytes` | 32 MiB | 413 `decoded_bytes` |
 | Time to send the whole body, from the request's arrival | `caps.body_timeout_s` | 60 s | 408 `read_timeout` |
 
+`config.Parse` refuses a cap below 0 or past its most (1 GiB for bytes, a day for seconds) before it uses it, so no cap can overflow and turn itself off.
 `Content-Encoding` may be absent, `identity`, or `gzip` once.
 Anything else, or a broken gzip stream, gets 400 `field`: `Content-Encoding: only identity and gzip are accepted`.
 The gateway checks and forwards the decoded body.
 Once the body is in, `readBody` lifts the read deadline, so a long reply is not cut.
-
-| Known limit | Issue |
-|---|---|
-| A cap so large that it overflows turns off the body timeout or the reply cap. `agent-gateway check` still accepts the config. | [#51](https://github.com/dbabi/agent-gateway/issues/51) |
 
 ### 6. Schema
 

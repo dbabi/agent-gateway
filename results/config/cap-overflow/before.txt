@@ -1,0 +1,18 @@
+# go test -count=1 -run 'TestCapOverflowRejected' -v ./internal/config/
+# before the fix: internal/config/config.go as at 2acf6fc, with this branch's test. Every cap past its most is
+# accepted: max_reply_bytes 2^63-1 is kept (the gateway's MaxReply+1 then wraps negative, so a buffered reply goes
+# out empty), and body_timeout_s and proxy_idle_s 9300000000 overflow time.Duration to a negative duration (no timeout).
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 9.79 10.45 18.20
+=== RUN   TestCapOverflowRejected
+    config_test.go:123: "max_reply_bytes":9223372036854775807: accepted, as {MaxBody:33554432 MaxReply:9223372036854775807 MaxBodies:6 BodyTimeout:1m0s}, max_conns 64, proxy_idle 5m0s
+    config_test.go:123: "body_timeout_s":9300000000: accepted, as {MaxBody:33554432 MaxReply:67108864 MaxBodies:6 BodyTimeout:-2540762h14m33.709551616s}, max_conns 64, proxy_idle 5m0s
+    config_test.go:123: "max_body_bytes":9223372036854775807: accepted, as {MaxBody:9223372036854775807 MaxReply:67108864 MaxBodies:6 BodyTimeout:1m0s}, max_conns 64, proxy_idle 5m0s
+    config_test.go:123: "proxy_idle_s":9300000000: accepted, as {MaxBody:33554432 MaxReply:67108864 MaxBodies:6 BodyTimeout:1m0s}, max_conns 64, proxy_idle -2540762h14m33.709551616s
+    config_test.go:123: "max_bodies":9223372036854775807: accepted, as {MaxBody:33554432 MaxReply:67108864 MaxBodies:9223372036854775807 BodyTimeout:1m0s}, max_conns 64, proxy_idle 5m0s
+    config_test.go:123: "max_conns":9223372036854775807: accepted, as {MaxBody:33554432 MaxReply:67108864 MaxBodies:6 BodyTimeout:1m0s}, max_conns 9223372036854775807, proxy_idle 5m0s
+    config_test.go:123: "session_requests":9223372036854775807: accepted, as {MaxBody:33554432 MaxReply:67108864 MaxBodies:6 BodyTimeout:1m0s}, max_conns 64, proxy_idle 5m0s
+    config_test.go:123: "session_conns":9223372036854775807: accepted, as {MaxBody:33554432 MaxReply:67108864 MaxBodies:6 BodyTimeout:1m0s}, max_conns 64, proxy_idle 5m0s
+--- FAIL: TestCapOverflowRejected (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/config	0.184s
+FAIL

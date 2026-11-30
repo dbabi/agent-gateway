@@ -117,3 +117,8 @@ Each decision, and why. Newest last.
     the connection closes. `HEAD /anthropic/api/hello` with a body is a 404, not the probe. The server's
     `ReadTimeout` is `body_timeout_s`, a last bound for any body no handler reads; `readBody` lifts its own deadline
     for the reply, so a stream outlives it. There is no `WriteTimeout`: it would cut a long stream.
+26. **Each cap has a most, checked before it is used** (#51). `max_reply_bytes` 2^63-1 passed `check`, and the
+    gateway's `MaxReply+1` wrapped negative, so every buffered reply went out with an empty body and no stream was
+    cut. `body_timeout_s` 9300000000 overflowed `time.Duration` to a negative timeout, which is none. Now a cap below 0
+    or past its most is refused before it is converted: 1 GiB for the byte caps, a day for the seconds, and 1<<20 for
+    the counts, more files than Linux lets a process hold open by default. 0 still takes the default.
