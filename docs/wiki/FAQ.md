@@ -118,9 +118,8 @@ grep -E '"what":"canary|"type":"alert"' audit.jsonl
 
 You can plant more canaries in the session's `canaries`, such as a fake `GITHUB_TOKEN` or a `.netrc` password. Each must be 24 to 512 URL-safe characters. Each is checked like the session key.
 
-The canary scan is a detection aid, not a guarantee. It misses encodings it does not model, such as a cipher, compression or a reversed string. Open bugs leave more gaps. Two of them:
+The canary scan is a detection aid, not a guarantee. It misses encodings it does not model, such as a cipher, compression or a reversed string. It finds a canary split across lines numbered as `cat -n` numbers them, or shown through `xxd` or `hexdump -C`. Other letters or digits between the pieces hide it, such as the file name that `grep -n` prints before each line of several files. Open bugs leave more gaps. One of them:
 
-- A canary shown through `xxd` or `hexdump -C` is missed. So is one split across lines and shown through `cat -n` ([#39](https://github.com/dbabi/agent-gateway/issues/39)).
 - A canary used as a JSON field name reaches the gateway's stderr ([#30](https://github.com/dbabi/agent-gateway/issues/30)).
 
 [Security Model](Security-Model.md) lists the rest.

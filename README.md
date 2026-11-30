@@ -15,8 +15,9 @@ gateway over a Unix socket or loopback. The gateway:
 - **caps sizes and connections.** It caps body bytes (as sent and gunzipped), JSON depth and value count, reply bytes,
   body read time, bodies checked at once, connections per listener, and in-flight requests and tunnels per session.
 - **blocks per-session canaries in both directions.** A session's placeholder key is its first canary. You can add
-  decoys (a fake `GITHUB_TOKEN`, a `.netrc` password). A request that carries one (raw, split, base64, hex or behind
-  JSON escapes) never reaches the vendor. A reply that carries one is refused or cut.
+  decoys (a fake `GITHUB_TOKEN`, a `.netrc` password). A request that carries one never reaches the vendor: raw, split
+  by bytes outside `A-Za-z0-9_-`, split across lines numbered as `cat -n` numbers them, in the text column of an `xxd`
+  or `hexdump -C` dump, in base64 or hex, or behind JSON escapes. A reply that carries one is refused or cut.
 - **runs a CONNECT proxy for package registries.** It has a host:port allowlist and resolves DNS in-process. Every
   answer must be a public address, or the whole name is refused. It dials only the checked addresses (no rebinding),
   never forwards to LLM vendors, and never terminates TLS. A tunnel must open with a TLS ClientHello whose server
@@ -152,7 +153,7 @@ cmd/fake-upstream   the vendors' stand-in for tests (never shipped in production
 internal/schema     closed request schemas, policy, betas, model allowlist, replay corpus
 internal/gateway    the model-API handler: auth, caps, canaries, key injection, reply checks
 internal/egress     address checks, pinned dialing, the CONNECT proxy
-internal/canary     the canary scanner (raw, split, base64, hex)
+internal/canary     the canary scanner (raw, split, numbered lines, hex dumps, base64, hex)
 internal/session    sessions by placeholder key, per-session caps
 internal/audit      the JSON-lines audit log that refuses secrets
 internal/config     the config file

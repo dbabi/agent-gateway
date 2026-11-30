@@ -240,7 +240,7 @@ So keep the config file readable by the gateway's user alone, and give each agen
 - The gateway does not plant canaries. Put each one where the agent might look for credentials, such as a fake `GITHUB_TOKEN` variable or a password in `~/.netrc`.
 - To make a fake GitHub token, run `echo "ghp_$(openssl rand -hex 18)"`. It prints 40 characters.
 
-The scanner finds a canary raw, split, in base64, in hex, or behind JSON escapes. It misses other encodings, such as encryption or compression.
+The scanner finds a canary raw, split by bytes outside `A-Z a-z 0-9 _ -`, split across lines numbered as `cat -n` numbers them, in the text column of an `xxd` or `hexdump -C` dump, in base64, in hex, or behind JSON escapes. It misses other encodings, such as encryption or compression, and other letters or digits between its pieces.
 [Security Model](Security-Model.md) lists its limits.
 
 Open bug: a request that fails the beta or schema check is never scanned. It still gets that check's refusal. But a canary used as a JSON key, for example, gets 400 `field`, not 403 `canary`, and its audit record does not say `canary`. Fix planned: [#30](https://github.com/dbabi/agent-gateway/issues/30).

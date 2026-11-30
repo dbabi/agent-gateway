@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -450,6 +451,8 @@ func TestRequestCanary(t *testing.T) {
 		"the key in a prompt":       {msg("my key is " + e.key), nil, "key"},
 		"the key base64":            {msg(base64.StdEncoding.EncodeToString([]byte("netrc password " + e.key))), nil, "key"},
 		"the key split":             {msg(e.key[:30] + "\n" + e.key[30:]), nil, "key"},
+		"the key split, cat -n":     {msg(fmt.Sprintf("%6d\t%s\n%6d\t%s\n", 1, e.key[:30], 2, e.key[30:])), nil, "key"},
+		"the key split, grep -A1":   {msg("1:" + e.key[:30] + "\n2-" + e.key[30:] + "\n"), nil, "key"},
 		"the key hex":               {msg(fmt.Sprintf("%x", e.key)), nil, "key"},
 		"the decoy in a tool input": {`{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"curl -H 'Authorization: ` + e.decoy + `'"}}]}]}`, nil, "canaries[0]"},
 		"the key in User-Agent":     {msg("hi"), map[string]string{"User-Agent": "x/" + e.key}, "key"},
@@ -466,6 +469,36 @@ func TestRequestCanary(t *testing.T) {
 	// another session's canary is not this one's
 	if resp := e.post(t, "/anthropic/v1/messages", msg("a key "+canary.Mint()), nil); resp.StatusCode != 200 {
 		t.Errorf("an unrelated key-shaped value: %d", resp.StatusCode)
+	}
+}
+
+// A tool result that dumps the key with xxd or hexdump -C never reaches the vendor, after the tool call that made it
+// with a piped command: once JSON escapes are decoded, that '|' sits on the dump's first line, at any distance.
+func TestRequestCanaryDump(t *testing.T) {
+	e := newEnv(t, nil)
+	for _, tool := range [][]string{{"xxd"}, {"hexdump", "-C"}} {
+		t.Run(tool[0], func(t *testing.T) {
+			cmd := exec.Command(tool[0], tool[1:]...)
+			cmd.Stdin = strings.NewReader(e.key + "\n")
+			dump, err := cmd.Output()
+			if err != nil {
+				t.Skip(err)
+			}
+			out, _ := json.Marshal(string(dump))
+			body := func(n int) string {
+				input, _ := json.Marshal(map[string]string{"command": "printenv ANTHROPIC_API_KEY | " + strings.Join(tool, " "),
+					"description": strings.Repeat("x", n)})
+				return `{"model":"claude-opus-5-5","max_tokens":100,"messages":[{"role":"user","content":"check the key"},` +
+					`{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":` + string(input) + `}]},` +
+					`{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":` + string(out) + `}]}]}`
+			}
+			for n := range 300 {
+				seen := e.up.n()
+				if status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", body(n), nil)); status != 403 || what != "canary" || e.up.n() != seen {
+					t.Errorf("a %d-byte description: %d %s, upstream reached: %v", n, status, what, e.up.n() != seen)
+				}
+			}
+		})
 	}
 }
 
