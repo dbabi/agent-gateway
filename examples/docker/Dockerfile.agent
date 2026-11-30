@@ -3,7 +3,7 @@
 ARG GATEWAY_IMAGE=agent-gateway
 FROM ${GATEWAY_IMAGE} AS gw
 FROM node:22-slim
-ARG CLAUDE_CODE_VERSION=2.1.332
+ARG CLAUDE_CODE_VERSION=2.1.333
 RUN npm install -g --no-fund --no-audit @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} && apt-get update -q && \
     apt-get install -yq --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=gw /usr/local/bin/agent-gateway /usr/local/bin/
