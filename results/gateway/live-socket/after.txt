@@ -1,0 +1,14 @@
+# go test -count=1 -run 'TestBindLiveSocket|TestBind$' -v ./cmd/agent-gateway/
+# after the fix (#52): bind dials a socket file before it removes it. One that answers is in use, and the bind fails;
+# one that refuses the dial is stale, and it is still replaced (TestBind). serve binds every listener before any serves.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 13.66 12.22 14.43
+=== RUN   TestBind
+--- PASS: TestBind (0.00s)
+=== RUN   TestBindLiveSocket
+=== RUN   TestBindLiveSocket/bind
+=== RUN   TestBindLiveSocket/serve
+--- PASS: TestBindLiveSocket (0.00s)
+    --- PASS: TestBindLiveSocket/bind (0.00s)
+    --- PASS: TestBindLiveSocket/serve (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.500s

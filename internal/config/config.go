@@ -78,6 +78,9 @@ type Proxy struct {
 	Allow []string `json:"allow"`
 	// RequireSession: a CONNECT must carry a session key in Proxy-Authorization. Default true.
 	RequireSession *bool `json:"require_session"`
+	// NAT64Prefixes are the network's own NAT64 prefixes, such as "2001:db8:64::/96": an answer under one is public
+	// only if the IPv4 address it carries is. The gateway's own dials use the same check.
+	NAT64Prefixes []string `json:"nat64_prefixes"`
 }
 
 // Listener is one parsed listen address.
@@ -97,6 +100,7 @@ type Config struct {
 	MaxConns            int
 	ProxyAllow          []egress.Entry
 	RequireSession      bool
+	NAT64               []netip.Prefix
 	ProxyIdle           time.Duration
 	TestHosts           map[string][]netip.Addr
 	Warnings            []string
@@ -195,6 +199,22 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 		return nil, errors.New("config: sessions: at least one session is required")
 	}
 	cp := f.Caps
+	// Each cap is checked before it is used, so none wraps: the gateway adds 1 to a byte cap, and seconds become
+	// nanoseconds in a time.Duration. A count past 1<<20 is more files than Linux lets a process hold open by default
+	// (nr_open), and a day is longer than any body or idle tunnel should take.
+	for _, k := range []struct {
+		name    string
+		v, most int64
+	}{
+		{"max_body_bytes", cp.MaxBodyBytes, 1 << 30}, {"max_reply_bytes", cp.MaxReplyBytes, 1 << 30},
+		{"max_bodies", int64(cp.MaxBodies), 1 << 20}, {"body_timeout_s", int64(cp.BodyTimeoutSec), 86400},
+		{"max_conns", int64(cp.MaxConns), 1 << 20}, {"session_requests", int64(cp.SessionRequests), 1 << 20},
+		{"session_conns", int64(cp.SessionConns), 1 << 20}, {"proxy_idle_s", int64(cp.ProxyIdleSec), 86400},
+	} {
+		if k.v < 0 || k.v > k.most {
+			return nil, fmt.Errorf("config: caps.%s: %d: want 0 (the default) to %d", k.name, k.v, k.most)
+		}
+	}
 	caps := gateway.DefaultCaps
 	set64(&caps.MaxBody, cp.MaxBodyBytes)
 	set64(&caps.MaxReply, cp.MaxReplyBytes)
@@ -211,10 +231,6 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 	reqs, conns := 8, 32
 	setInt(&reqs, cp.SessionRequests)
 	setInt(&conns, cp.SessionConns)
-	if min(cp.MaxBodyBytes, cp.MaxReplyBytes, int64(cp.MaxBodies), int64(cp.BodyTimeoutSec), int64(cp.MaxConns),
-		int64(cp.SessionRequests), int64(cp.SessionConns), int64(cp.ProxyIdleSec)) < 0 {
-		return nil, errors.New("config: caps: no cap may be negative")
-	}
 	var ss []session.Session
 	for _, s := range f.Sessions {
 		ss = append(ss, session.Session{Name: s.Name, Key: s.Key, Canaries: s.Canaries})
@@ -255,6 +271,13 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 			return nil, fmt.Errorf("config: proxy.allow: %s: the vendors' APIs go through the gateway, never the proxy", e)
 		}
 		c.ProxyAllow = append(c.ProxyAllow, e)
+	}
+	for _, s := range f.Proxy.NAT64Prefixes {
+		p, err := egress.ParseNAT64(s)
+		if err != nil {
+			return nil, fmt.Errorf("config: proxy.nat64_prefixes: %v", err)
+		}
+		c.NAT64 = append(c.NAT64, p)
 	}
 	c.RequireSession = f.Proxy.RequireSession == nil || *f.Proxy.RequireSession
 	if len(c.ProxyListen) > 0 && !c.RequireSession {

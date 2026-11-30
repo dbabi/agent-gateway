@@ -1,0 +1,42 @@
+# bash results/config/cap-overflow/check.sh ./agent-gateway   (after go build ./cmd/agent-gateway)
+# agent-gateway check on configs with one cap past its most, then one with max_reply_bytes and body_timeout_s at theirs.
+
+## before the fix: cmd/agent-gateway built at 2acf6fc
+$ agent-gateway check -config gw.json   # caps: {"max_reply_bytes":9223372036854775807}
+WARNING upstreams.anthropic: no key set; its requests are refused
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway check -config gw.json   # caps: {"body_timeout_s":9300000000}
+WARNING upstreams.anthropic: no key set; its requests are refused
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway check -config gw.json   # caps: {"max_body_bytes":9223372036854775807}
+WARNING upstreams.anthropic: no key set; its requests are refused
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway check -config gw.json   # caps: {"proxy_idle_s":9300000000}
+WARNING upstreams.anthropic: no key set; its requests are refused
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway check -config gw.json   # caps: {"max_reply_bytes":1073741824,"body_timeout_s":86400}
+WARNING upstreams.anthropic: no key set; its requests are refused
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+
+## after the fix (#51)
+$ agent-gateway check -config gw.json   # caps: {"max_reply_bytes":9223372036854775807}
+agent-gateway: config: caps.max_reply_bytes: 9223372036854775807: want 0 (the default) to 1073741824
+exit 1
+$ agent-gateway check -config gw.json   # caps: {"body_timeout_s":9300000000}
+agent-gateway: config: caps.body_timeout_s: 9300000000: want 0 (the default) to 86400
+exit 1
+$ agent-gateway check -config gw.json   # caps: {"max_body_bytes":9223372036854775807}
+agent-gateway: config: caps.max_body_bytes: 9223372036854775807: want 0 (the default) to 1073741824
+exit 1
+$ agent-gateway check -config gw.json   # caps: {"proxy_idle_s":9300000000}
+agent-gateway: config: caps.proxy_idle_s: 9300000000: want 0 (the default) to 86400
+exit 1
+$ agent-gateway check -config gw.json   # caps: {"max_reply_bytes":1073741824,"body_timeout_s":86400}
+WARNING upstreams.anthropic: no key set; its requests are refused
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0

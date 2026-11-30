@@ -1,0 +1,12 @@
+# go test -overlay <a mutant proxy.go> -race -count=1 -v -run '^TestProxyOneWayStream$' ./internal/egress/
+# the fix with one line changed: a write whose deadline fires closes the tunnel (if werr != nil {), as if the
+# write side were never set again; go version go1.26.11 darwin/arm64
+=== RUN   TestProxyOneWayStream
+    egress_test.go:465: down: 10 of 35 bytes in 304ms, then <nil>
+    egress_test.go:467: down: got "\x17\x03\x03\x00\x1eddddd", want "\x17\x03\x03\x00\x1edddddddddddddddddddddddddddddd"
+    egress_test.go:465: up: 5 of 6 bytes in 407ms, then read tcp 127.0.0.1:59929->127.0.0.1:59913: read: connection reset by peer
+    egress_test.go:467: up: got "\x17\x03\x03\x00\x1e", want "\x17\x03\x03\x00\x1e\x1e"
+--- FAIL: TestProxyOneWayStream (0.71s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	1.266s
+FAIL

@@ -1,0 +1,20 @@
+# go test -count=1 -run 'TestBindLiveSocket' -v ./cmd/agent-gateway/
+# before the fix: cmd/agent-gateway/main.go as at afab89a, with this branch's test. A second bind of a live socket's
+# path removes the first listener's socket and binds its own, and its Close then unlinks the path. A second serve with
+# the same socket and a TCP port that is taken starts serving on the socket, fails on the port, and unlinks the socket.
+# Either way the first listener is still open, and its path is gone.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 12.59 10.45 14.75
+=== RUN   TestBindLiveSocket
+=== RUN   TestBindLiveSocket/bind
+    main_test.go:322: a second bind on a live socket's path: <nil>, want an in-use error
+    main_test.go:326: after a second bind, the first listener's socket: dial unix /tmp/agent-gateway-test-3071687611/bind.sock: connect: no such file or directory
+=== RUN   TestBindLiveSocket/serve
+2026/11/30 13:02:34 gateway on unix:/tmp/agent-gateway-test-3071687611/serve.sock
+    main_test.go:322: a second serve on a live socket's path: listen tcp 127.0.0.1:64876: bind: address already in use, want an in-use error
+    main_test.go:326: after a second serve, the first listener's socket: dial unix /tmp/agent-gateway-test-3071687611/serve.sock: connect: no such file or directory
+--- FAIL: TestBindLiveSocket (0.00s)
+    --- FAIL: TestBindLiveSocket/bind (0.00s)
+    --- FAIL: TestBindLiveSocket/serve (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.902s
+FAIL

@@ -161,10 +161,56 @@ func list(each spec) spec {
 	}
 }
 
+// mapOf is an object whose every value each takes.
+func mapOf(each spec) spec {
+	return func(v any, p path) *Rejection {
+		m, ok := v.(map[string]any)
+		if !ok {
+			return &Rejection{What: "field", Ptr: p.ptr(), Wording: p.at("Input should be an object")}
+		}
+		for _, k := range sortedKeys(m) {
+			if r := each(m[k], p.key(k)); r != nil {
+				return r
+			}
+		}
+		return nil
+	}
+}
+
+// scalar is a string, number, boolean or null.
+func scalar(v any, p path) *Rejection {
+	switch v.(type) {
+	case map[string]any, []any:
+		return &Rejection{What: "field", Ptr: p.ptr(), Wording: p.at("Input should be a valid string, number or boolean")}
+	}
+	return nil
+}
+
 // strOr is a string, or else s.
 func strOr(s spec) spec {
 	return func(v any, p path) *Rejection {
 		if _, ok := v.(string); ok {
+			return nil
+		}
+		return s(v, p)
+	}
+}
+
+// listOr is a list of each, or else one value s takes.
+func listOr(each, s spec) spec {
+	l := list(each)
+	return func(v any, p path) *Rejection {
+		if _, ok := v.([]any); ok {
+			return l(v, p)
+		}
+		return s(v, p)
+	}
+}
+
+// opt is s, or null: a vendor's reply may hold null for a field it left empty, and a later turn sends it back as it came.
+func opt(s spec) spec {
+	return func(v any, p path) *Rejection {
+		if v == nil {
 			return nil
 		}
 		return s(v, p)
@@ -220,12 +266,6 @@ var (
 		"thinking":          {"type": nil, "thinking": str, "signature": str},
 		"redacted_thinking": {"type": nil, "data": str},
 	}
-	// a server tool's own blocks, which a later turn replays: they pass only when the policy names the family
-	serverUse    = obj{"type": nil, "id": str, "name": str, "input": nil, "cache_control": cacheControl}
-	serverResult = obj{"type": nil, "tool_use_id": str, "content": nil, "cache_control": cacheControl}
-	// a role:"system" entry mid-conversation (Claude Code sends them, code.claude.com/docs/en/llm-gateway-protocol):
-	// text only, and an output_config with effort alone for the per-turn effort entry
-	sysContent = strOr(list(tagged("block_type", map[string]obj{"text": textBlock})))
 	effort     = oneOf("low", "medium", "high", "xhigh", "max")
 	toolChoice = obj{"type": oneOf("auto", "any", "tool", "none"), "name": str, "disable_parallel_tool_use": boolean}.spec()
 	thinking   = obj{"type": oneOf("adaptive", "enabled", "disabled", "between_tools"), "budget_tokens": num,
@@ -243,51 +283,172 @@ var (
 
 // message is one messages entry; its content may replay the blocks of the server tools allowed says the policy names.
 func message(allowed func(string) bool) spec {
-	block := tagged("block_type", blocks)
+	text := maps.Clone(textBlock)
+	text["citations"] = cites(anthropicCites, allowed)
+	client := maps.Clone(blocks)
+	client["text"] = text
+	block := tagged("block_type", client)
 	content := strOr(list(func(v any, p path) *Rejection {
-		if m, ok := v.(map[string]any); ok && allowedResult(m, allowed) {
-			if m["type"] == "server_tool_use" {
-				return serverUse.check(m, p)
+		m, _ := v.(map[string]any)
+		if t, _ := m["type"].(string); client[t] == nil { // a client block first (#44), then a server tool's own
+			if o := replayOf(m, anthropicReplays, allowed); o != nil {
+				return o.check(m, p)
 			}
-			return serverResult.check(m, p)
 		}
 		return block(v, p)
 	}))
+	// a role:"system" entry mid-conversation (Claude Code sends them, code.claude.com/docs/en/llm-gateway-protocol):
+	// text only, and an output_config with effort alone for the per-turn effort entry
+	sys := strOr(list(tagged("block_type", map[string]obj{"text": text})))
 	return func(v any, p path) *Rejection {
 		m, _ := v.(map[string]any)
 		switch m["role"] {
 		case "user", "assistant":
 			return obj{"role": nil, "content": content}.check(v, p)
 		case "system":
-			return obj{"role": nil, "content": sysContent, "output_config": obj{"effort": effort}.spec(), "cache_control": cacheControl}.check(v, p)
+			return obj{"role": nil, "content": sys, "output_config": obj{"effort": effort}.spec(), "cache_control": cacheControl}.check(v, p)
 		}
 		return &Rejection{What: "field", Ptr: p.key("role").ptr(), Wording: p.key("role").at("Input should be 'user', 'assistant' or 'system'")}
 	}
 }
 
-// resultFamily is the server-tool family whose own output m replays: Anthropic's server_tool_use and
-// <family>_tool_result blocks and <family>_result_location citations, OpenAI's <family>_call items and url_citation
-// annotations. It is "" for anything else.
-func resultFamily(m map[string]any) string {
-	t, _ := m["type"].(string)
-	switch {
-	case t == "server_tool_use":
-		n, _ := m["name"].(string)
-		return serverFamily(n)
-	case t == "url_citation":
-		return "web_search"
-	case strings.HasSuffix(t, "_tool_result"), strings.HasSuffix(t, "_call"), strings.HasSuffix(t, "_result_location"):
-		return serverFamily(t)
-	}
-	return ""
+// replay is a server tool's own block, citation or item, which a later turn sends back as the vendor sent it (#44): the
+// family that made it, "" for a server_tool_use (its name's family, useFamily), and its schema.
+type replay struct {
+	family string
+	o      obj
 }
 
-// allowedResult reports whether m replays the output of a server tool the policy names. Those blocks hold
-// vendor-made URLs (search results, citations) that ask the vendor to fetch nothing; the URL scan skips them.
-func allowedResult(m map[string]any, allowed func(string) bool) bool {
-	f := resultFamily(m)
-	return f != "" && allowed != nil && allowed(f)
+// useFamily is the family of each server_tool_use name: a family's own tool, and its sub-tools by name.
+var useFamily = map[string]string{"web_search": "web_search", "web_fetch": "web_fetch", "code_execution": "code_execution",
+	"bash_code_execution": "code_execution", "text_editor_code_execution": "code_execution", "tool_search_tool_regex": "tool_search",
+	"tool_search_tool_bm25": "tool_search", "advisor": "advisor"}
+
+// replayOf is the schema of v when the table of its position, in, has v's type and the policy names its family; nil
+// otherwise. No table has a client's own type.
+func replayOf(v any, in map[string]replay, allowed func(string) bool) obj {
+	m, _ := v.(map[string]any)
+	t, _ := m["type"].(string)
+	r, ok := in[t]
+	if !ok {
+		return nil
+	}
+	f := r.family
+	if f == "" {
+		n, _ := m["name"].(string)
+		f = useFamily[n]
+	}
+	if f == "" || !allowed(f) {
+		return nil
+	}
+	return r.o
 }
+
+// cites is a list of citations or annotations: a server tool's own, by in, or else any (the URL scan ran over it).
+func cites(in map[string]replay, allowed func(string) bool) spec {
+	return list(func(v any, p path) *Rejection {
+		if o := replayOf(v, in, allowed); o != nil {
+			return o.check(v, p)
+		}
+		return nil
+	})
+}
+
+// The server tools' own output, as a later turn sends it back (#44): the shapes of the SDKs generated from the
+// vendors' OpenAPI specs (anthropic-sdk-typescript BetaContentBlockParam, openai-python ResponseInputItemParam, both
+// read on github.com on 2026-11-30), and the block and item types Claude Code 2.1.332 and Codex 0.172.0 read. Each is
+// closed, and nothing in it is open but a tool call's input: the URL scan skips them where the schemas route them
+// (replayAt), since their URLs and file ids are the vendor's own. opt marks a field the vendor may send as null.
+var (
+	inlineSource = tagged("source_type", map[string]obj{"base64": {"type": nil, "media_type": str, "data": str},
+		"text": {"type": nil, "media_type": str, "data": str}})
+	errorCode = obj{"type": nil, "error_code": str}
+	errorText = obj{"type": nil, "error_code": str, "error_message": opt(str)}
+	result    = func(content map[string]obj) obj { // a server tool's result block, with its tool's own content
+		return obj{"type": nil, "tool_use_id": str, "content": tagged("block_type", content), "cache_control": cacheControl}
+	}
+	outFiles = func(t string) spec { return list(obj{"type": oneOf(t), "file_id": str}.spec()) }
+	// who called a server tool: the model, or the code that code execution ran (programmatic tool calling)
+	caller = tagged("block_type", map[string]obj{"direct": {"type": nil}, "code_execution_20250825": {"type": nil, "tool_id": str},
+		"code_execution_20260120": {"type": nil, "tool_id": str}})
+	// Anthropic's message content
+	anthropicReplays = map[string]replay{
+		"server_tool_use": {"", obj{"type": nil, "id": str, "name": str, "input": nil, "cache_control": cacheControl, "caller": caller}},
+		"web_search_tool_result": {"web_search", obj{"type": nil, "tool_use_id": str, "cache_control": cacheControl, "caller": caller, "content": listOr(
+			obj{"type": oneOf("web_search_result"), "url": str, "title": str, "encrypted_content": str, "page_age": opt(str)}.spec(),
+			tagged("block_type", map[string]obj{"web_search_tool_result_error": errorCode}))}},
+		"web_fetch_tool_result": {"web_fetch", obj{"type": nil, "tool_use_id": str, "cache_control": cacheControl, "caller": caller,
+			"content": tagged("block_type", map[string]obj{
+				"web_fetch_result": {"type": nil, "url": str, "retrieved_at": opt(str), "content": obj{"type": oneOf("document"),
+					"source": inlineSource, "title": opt(str), "context": opt(str), "citations": opt(obj{"enabled": boolean}.spec())}.spec()},
+				"web_fetch_tool_result_error": errorCode})}},
+		"code_execution_tool_result": {"code_execution", result(map[string]obj{
+			"code_execution_result": {"type": nil, "stdout": str, "stderr": str, "return_code": num, "content": outFiles("code_execution_output")},
+			"encrypted_code_execution_result": {"type": nil, "encrypted_stdout": str, "stderr": str, "return_code": num,
+				"content": outFiles("code_execution_output")},
+			"code_execution_tool_result_error": errorCode})},
+		"bash_code_execution_tool_result": {"code_execution", result(map[string]obj{
+			"bash_code_execution_result": {"type": nil, "stdout": str, "stderr": str, "return_code": num,
+				"content": outFiles("bash_code_execution_output")},
+			"bash_code_execution_tool_result_error": errorCode})},
+		"text_editor_code_execution_tool_result": {"code_execution", result(map[string]obj{
+			"text_editor_code_execution_view_result": {"type": nil, "content": str, "file_type": oneOf("text", "image", "pdf"),
+				"num_lines": opt(num), "start_line": opt(num), "total_lines": opt(num)},
+			"text_editor_code_execution_create_result": {"type": nil, "is_file_update": boolean},
+			"text_editor_code_execution_str_replace_result": {"type": nil, "lines": opt(list(str)), "new_lines": opt(num), "new_start": opt(num),
+				"old_lines": opt(num), "old_start": opt(num)},
+			"text_editor_code_execution_tool_result_error": errorText})},
+		"tool_search_tool_result": {"tool_search", result(map[string]obj{
+			"tool_search_tool_search_result": {"type": nil, "tool_references": list(obj{"type": oneOf("tool_reference"), "tool_name": str}.spec())},
+			"tool_search_tool_result_error":  errorText})},
+		"advisor_tool_result": {"advisor", result(map[string]obj{
+			"advisor_result":            {"type": nil, "text": str, "stop_reason": opt(str)},
+			"advisor_redacted_result":   {"type": nil, "encrypted_content": str, "stop_reason": opt(str)},
+			"advisor_tool_result_error": errorCode})},
+		"mcp_tool_use": {"mcp", obj{"type": nil, "id": str, "name": str, "server_name": str, "input": nil, "cache_control": cacheControl}},
+		// an MCP result's text may come back with citations null, as the vendor sent it; the URL scan skips a replay, so a
+		// citation in it is refused
+		"mcp_tool_result": {"mcp", obj{"type": nil, "tool_use_id": str, "is_error": boolean, "cache_control": cacheControl,
+			"content": strOr(list(tagged("block_type", map[string]obj{"text": {"type": nil, "text": str, "citations": opt(list(refused))}})))}},
+	}
+	// the citations of an Anthropic message's text block
+	anthropicCites = map[string]replay{"web_search_result_location": {"web_search", obj{"type": nil, "url": str, "title": opt(str),
+		"encrypted_index": str, "cited_text": str}}}
+	// OpenAI's input items, as the vendor sent them in turn 1's output
+	safetyChecks = list(obj{"id": str, "code": opt(str), "message": opt(str)}.spec())
+	// one computer action, with every action type's fields: click, double_click, drag, keypress, move, screenshot, scroll, type, wait
+	computerAction = obj{"type": oneOf("click", "double_click", "drag", "keypress", "move", "screenshot", "scroll", "type", "wait"),
+		"button": str, "x": num, "y": num, "path": list(obj{"x": num, "y": num}.spec()), "keys": opt(list(str)), "scroll_x": num,
+		"scroll_y": num, "text": str}.spec()
+	responsesReplays = map[string]replay{
+		"web_search_call": {"web_search", obj{"type": nil, "id": str, "status": str, "action": tagged("block_type", map[string]obj{
+			"search":    {"type": nil, "query": str, "queries": list(str), "sources": list(obj{"type": oneOf("url"), "url": str}.spec())},
+			"open_page": {"type": nil, "url": opt(str)}, "find": {"type": nil, "url": str, "pattern": str},
+			"find_in_page": {"type": nil, "url": str, "pattern": str}})}},
+		"file_search_call": {"file_search", obj{"type": nil, "id": str, "status": str, "queries": list(str), "results": opt(list(obj{
+			"file_id": opt(str), "filename": opt(str), "score": opt(num), "text": opt(str), "attributes": opt(mapOf(scalar))}.spec()))}},
+		"code_interpreter_call": {"code_interpreter", obj{"type": nil, "id": str, "status": str, "code": opt(str), "container_id": str,
+			"outputs": opt(list(tagged("block_type", map[string]obj{"logs": {"type": nil, "logs": str}, "image": {"type": nil, "url": str}})))}},
+		"image_generation_call": {"image_generation", obj{"type": nil, "id": str, "status": str, "result": opt(str), "revised_prompt": opt(str),
+			"action": opt(str), "background": opt(str), "output_format": opt(str), "quality": opt(str), "size": opt(str),
+			"error": opt(obj{"code": opt(str), "message": str, "param": opt(str), "type": str,
+				"moderation_details": opt(obj{"categories": list(str), "moderation_stage": str}.spec())}.spec()),
+			"svg_usage": opt(obj{"input_tokens": num, "model": str, "output_tokens": num, "reasoning_tokens": num, "total_tokens": num}.spec())}},
+		// one action, or a batch of them
+		"computer_call": {"computer_use", obj{"type": nil, "id": str, "call_id": str, "status": str, "pending_safety_checks": safetyChecks,
+			"action": opt(computerAction), "actions": opt(list(computerAction))}},
+	}
+	// the annotations of an output_text part in a Responses message item
+	responsesAnnotations = map[string]replay{
+		"url_citation":  {"web_search", obj{"type": nil, "url": str, "title": str, "start_index": num, "end_index": num}},
+		"file_citation": {"file_search", obj{"type": nil, "file_id": str, "filename": str, "index": num}},
+		"container_file_citation": {"code_interpreter", obj{"type": nil, "container_id": str, "file_id": str, "filename": str,
+			"start_index": num, "end_index": num}},
+	}
+	// the client's own screenshot after a computer_call: an input item only when computer_use is allowed
+	computerCallOutput = obj{"type": nil, "id": str, "call_id": str, "status": str, "acknowledged_safety_checks": safetyChecks,
+		"output": obj{"type": oneOf("computer_screenshot"), "image_url": str, "file_id": str}.spec()}
+)
 
 // never are request fields refused whatever their value: each makes the vendor reach out, or keep state a later
 // request could name. mcp_servers passes only when the policy allows it.
@@ -302,9 +463,8 @@ var urlKeys = []string{"url", "image_url", "file_url", "file_id"}
 // fetch it: the client runs those tools itself, and their egress goes through the proxy.
 func opaque(p path, pol *Policy) bool {
 	n := len(p)
-	inTools := slices.Contains(p, "tools")
 	switch {
-	case n >= 3 && inTools && (p[n-1] == "input_schema" || p[n-1] == "parameters"), // a client tool's own JSON schema
+	case toolSchema(p),
 		n == 5 && p[0] == "messages" && p[2] == "content" && p[4] == "input", // a tool_use's arguments
 		n == 3 && (p[0] == "output_config" || p[0] == "text") && p[1] == "format" && p[2] == "schema",
 		n == 2 && p[0] == "response_format" && p[1] == "json_schema",
@@ -312,6 +472,38 @@ func opaque(p path, pol *Policy) bool {
 		return true
 	}
 	return false
+}
+
+// toolSchema reports whether p is where a client tool's own JSON schema sits (#45): the input_schema, parameters or
+// function.parameters of an entry in the body's tools list, in an input item's (additional_tools, tool_search_output),
+// or in a namespace's in either. A tools key elsewhere opens nothing: tool_choice.tools only names tools.
+func toolSchema(p path) bool {
+	if len(p) > 2 && (p[0] == "input" || p[0] == "instructions") {
+		p = p[2:]
+	}
+	n := 0
+	for ; len(p) > 2 && p[0] == "tools"; n++ {
+		p = p[2:]
+	}
+	return n > 0 && (len(p) == 1 && (p[0] == "input_schema" || p[0] == "parameters") || len(p) == 2 && p[0] == "function" && p[1] == "parameters")
+}
+
+// replayAt is the table of the replays at p (#45): where the schemas route a server tool's own output, in message
+// content and its text blocks' citations, and in input items and their messages' annotations. nil elsewhere.
+func replayAt(p path) map[string]replay {
+	in := len(p) > 1 && (p[0] == "input" || p[0] == "instructions")
+	msg := len(p) > 3 && p[0] == "messages" && p[2] == "content"
+	switch {
+	case msg && len(p) == 4:
+		return anthropicReplays
+	case msg && len(p) == 6 && p[4] == "citations":
+		return anthropicCites
+	case in && len(p) == 2:
+		return responsesReplays
+	case in && len(p) == 6 && p[2] == "content" && p[4] == "annotations":
+		return responsesAnnotations
+	}
+	return nil
 }
 
 // urlAllowed reports whether the policy lets key k of x, a URL string, through: an image or document block's url
@@ -331,8 +523,8 @@ func urlAllowed(x map[string]any, k string, parent map[string]any, pol *Policy) 
 	return false
 }
 
-// urlScan refuses a URL-bearing key anywhere outside the opaque subtrees and the policy's allowed URL sources. Outside
-// any tools list it also skips the replayed output of a server tool the policy names (allowedResult). parent is the
+// urlScan refuses a URL-bearing key anywhere outside the opaque subtrees and the policy's allowed URL sources. It also
+// skips the replayed output of a server tool the policy names, where the schemas route it (replayAt). parent is the
 // object that holds v, if any.
 func urlScan(v any, p path, parent map[string]any, pol *Policy) *Rejection {
 	if opaque(p, pol) {
@@ -340,7 +532,7 @@ func urlScan(v any, p path, parent map[string]any, pol *Policy) *Rejection {
 	}
 	switch x := v.(type) {
 	case map[string]any:
-		if !slices.Contains(p, "tools") && allowedResult(x, pol.allowed) {
+		if replayOf(x, replayAt(p), pol.allowed) != nil {
 			return nil
 		}
 		for _, k := range sortedKeys(x) {
@@ -387,6 +579,25 @@ func serverFamily(t string) string {
 	return ""
 }
 
+// refused is a field refused whatever its value, as never refuses one at the top.
+func refused(_ any, p path) *Rejection { return &Rejection{What: "field", Ptr: p.ptr()} }
+
+// serverConfig closes the fields of an allowed server tool's config that name vendor-side state (#46): an existing
+// container, files and vector stores, which hold what another request or anyone in the org put there, and no policy
+// field lists any. A container must be a new one. A server tool has no JSON schema or tools list of its own either:
+// the URL scan skips a client tool's schema by its position alone (toolSchema), and these four keys are where it
+// looks. Every other field is the vendor's to check, and the URL scan ran over it.
+var serverConfig = map[string]spec{
+	"container": func(v any, p path) *Rejection {
+		if _, ok := v.(map[string]any); !ok {
+			return refused(v, p) // a container's id: one that already exists, with its files
+		}
+		return obj{"type": oneOf("auto"), "memory_limit": str, "file_ids": refused}.check(v, p)
+	},
+	"container_id": refused, "file_ids": refused, "files": refused, "vector_store_ids": refused,
+	"input_schema": refused, "parameters": refused, "function": refused, "tools": refused,
+}
+
 // tools is a tools list: client tools by client's schema, and server tools the policy allows, collected in used.
 func tools(client map[string]obj, allowed func(string) bool, used *[]string) spec {
 	return list(func(v any, p path) *Rejection {
@@ -404,10 +615,17 @@ func tools(client map[string]obj, allowed func(string) bool, used *[]string) spe
 				r.Wording = ""
 				return r
 			}
+			for _, k := range sortedKeys(m) {
+				if s := serverConfig[k]; s != nil {
+					if r := s(m[k], p.key(k)); r != nil {
+						return r
+					}
+				}
+			}
 			if !slices.Contains(*used, f) {
 				*used = append(*used, f)
 			}
-			return nil // its own config: the URL scan still ran over it
+			return nil
 		}
 		return typeRej("tool_type", p, t)
 	})
@@ -455,33 +673,23 @@ var (
 		"reasoning": {"type": nil, "id": str, "summary": list(obj{"type": oneOf("summary_text"), "text": str}.spec()),
 			"content": list(obj{"type": oneOf("reasoning_text"), "text": str}.spec()), "encrypted_content": str, "status": str},
 	}
-	// a server tool's output item (web_search_call, file_search_call, ...), as the vendor sent it
-	serverCall = obj{"type": nil, "id": str, "status": str, "action": nil, "queries": nil, "results": nil, "code": nil,
-		"container_id": nil, "outputs": nil, "result": nil}
 	openaiTool = obj{"type": nil, "name": str, "description": str, "parameters": nil, "strict": boolean}
 	customTool = obj{"type": nil, "name": str, "description": str, "format": nil}
 	textConfig = obj{"format": obj{"type": oneOf("text", "json_schema", "json_object"), "name": str, "schema": nil, "strict": boolean,
 		"description": str}.spec(), "verbosity": oneOf("low", "medium", "high")}.spec()
-	toolChoiceAny = func(v any, p path) *Rejection {
-		if s, ok := v.(string); ok {
-			return oneOf("auto", "none", "required")(s, p)
+	// OpenAI's tool_choice: allowed_tools names its tools as a tools list does (#45), so a server tool there is the
+	// policy's to allow, and is recorded
+	toolChoiceAny = func(tools spec) spec {
+		return func(v any, p path) *Rejection {
+			if s, ok := v.(string); ok {
+				return oneOf("auto", "none", "required")(s, p)
+			}
+			return obj{"type": oneOf("function", "custom", "allowed_tools"), "name": str, "mode": oneOf("auto", "required"), "tools": tools}.check(v, p)
 		}
-		return obj{"type": oneOf("function", "custom", "allowed_tools"), "name": str, "mode": oneOf("auto", "required"), "tools": list(anyv)}.check(v, p)
 	}
 	reasoning = obj{"effort": oneOf("none", "minimal", "low", "medium", "high", "xhigh"), "summary": oneOf("auto", "concise", "detailed", "none"),
 		"generate_summary": oneOf("auto", "concise", "detailed"), "context": str}.spec()
-	strMap = func(v any, p path) *Rejection {
-		m, ok := v.(map[string]any)
-		if !ok {
-			return &Rejection{What: "field", Ptr: p.ptr(), Wording: p.at("Input should be an object")}
-		}
-		for _, k := range sortedKeys(m) {
-			if r := str(m[k], p.key(k)); r != nil {
-				return r
-			}
-		}
-		return nil
-	}
+	strMap   = mapOf(str)
 	chatPart = map[string]obj{
 		"text":      {"type": nil, "text": str},
 		"image_url": {"type": nil, "image_url": obj{"url": str, "detail": oneOf("low", "high", "auto")}.spec()},
@@ -523,19 +731,37 @@ func responsesBody(allowed func(string) bool, used *[]string) obj {
 	items["tool_search_output"] = maps.Clone(items["tool_search_output"])
 	items["tool_search_output"]["tools"] = responsesTools(allowed, used) // a server tool can't come back in a search result
 	items["additional_tools"] = obj{"type": nil, "id": str, "role": oneOf("developer", "system", "user"), "tools": responsesTools(allowed, used)}
+	out := maps.Clone(inputPart["output_text"]) // a message may cite a server tool's own output
+	out["annotations"] = cites(responsesAnnotations, allowed)
+	ps := maps.Clone(inputPart)
+	ps["output_text"] = out
+	items["message"] = maps.Clone(items["message"])
+	items["message"]["content"] = strOr(list(tagged("block_type", ps)))
+	if allowed("computer_use") {
+		items["computer_call_output"] = computerCallOutput
+	}
+	if allowed("tool_search") { // OpenAI's own search, replayed: execution "server", and a call_id that may be null
+		for _, t := range []string{"tool_search_call", "tool_search_output"} {
+			items[t] = maps.Clone(items[t])
+			items[t]["execution"], items[t]["call_id"] = oneOf("client", "server"), opt(str)
+		}
+	}
 	inputItem := func(v any, p path) *Rejection {
 		m, ok := v.(map[string]any)
 		if ok && m["type"] == nil && m["role"] != nil {
 			return items["message"].check(m, p) // an easy message: role and content, no type
 		}
-		if ok && allowedResult(m, allowed) {
-			return serverCall.check(m, p) // a server tool's own call item, replayed since store is false
+		if t, _ := m["type"].(string); items[t] == nil { // a client item first (#44), then a server tool's own
+			if o := replayOf(m, responsesReplays, allowed); o != nil {
+				return o.check(m, p) // replayed since store is false
+			}
 		}
 		return tagged("block_type", items)(v, p)
 	}
+	ts := responsesTools(allowed, used)
 	return obj{"model": str, "instructions": strOr(list(inputItem)), "input": strOr(list(inputItem)),
-		"tools": responsesTools(allowed, used), "client_metadata": strMap,
-		"tool_choice": toolChoiceAny, "parallel_tool_calls": boolean, "reasoning": reasoning, "store": boolean, "stream": boolean,
+		"tools": ts, "client_metadata": strMap,
+		"tool_choice": toolChoiceAny(ts), "parallel_tool_calls": boolean, "reasoning": reasoning, "store": boolean, "stream": boolean,
 		"stream_options": obj{"include_obfuscation": boolean}.spec(), "include": list(oneOf("reasoning.encrypted_content", "message.output_text.logprobs")),
 		"prompt_cache_key": str, "prompt_cache_retention": oneOf("in-memory", "24h"), "text": textConfig, "max_output_tokens": num,
 		"max_tool_calls": num, "temperature": num, "top_p": num, "top_logprobs": num, "metadata": strMap, "truncation": oneOf("auto", "disabled"),
@@ -543,9 +769,10 @@ func responsesBody(allowed func(string) bool, used *[]string) obj {
 }
 
 func chatBody(allowed func(string) bool, used *[]string) obj {
+	ts := tools(map[string]obj{"function": chatTool}, allowed, used)
 	return obj{"model": str, "messages": list(chatMessage), "max_tokens": num, "max_completion_tokens": num, "temperature": num,
 		"top_p": num, "stop": strOr(list(str)), "stream": boolean, "stream_options": obj{"include_usage": boolean, "include_obfuscation": boolean}.spec(),
-		"tools": tools(map[string]obj{"function": chatTool}, allowed, used), "tool_choice": toolChoiceAny, "parallel_tool_calls": boolean,
+		"tools": ts, "tool_choice": toolChoiceAny(ts), "parallel_tool_calls": boolean,
 		"response_format":  obj{"type": oneOf("text", "json_object", "json_schema"), "json_schema": nil}.spec(),
 		"reasoning_effort": oneOf("none", "minimal", "low", "medium", "high", "xhigh"), "store": boolean, "user": str, "seed": num,
 		"frequency_penalty": num, "presence_penalty": num, "logprobs": boolean, "top_logprobs": num, "n": one, "metadata": strMap,

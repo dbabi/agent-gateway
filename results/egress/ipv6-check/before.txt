@@ -1,0 +1,22 @@
+# go test -race -count=1 -v -run '^TestCheckAddrIPv6Reserved$' ./internal/egress/
+# branch issue-47-egress at f7fa65e (#47 to #49 fixed), with internal/egress/check.go unfixed for #50 and the
+# test's first form: the 6 addresses the issue lists, each through CheckAddr. The rows with a network's own NAT64
+# prefix came with the fix, which adds the parameter they need: before it, no config could name such a prefix,
+# so an answer of <prefix>::a9fe:a9fe in 2000::/3 passed. go version go1.26.11 darwin/arm64
+=== RUN   TestCheckAddrIPv6Reserved
+    egress_test.go:53: ::169.254.169.254    ""
+    egress_test.go:55: ::169.254.169.254: passed as public
+    egress_test.go:53: ::127.0.0.1          ""
+    egress_test.go:55: ::127.0.0.1: passed as public
+    egress_test.go:53: ::ffff:0:127.0.0.1   ""
+    egress_test.go:55: ::ffff:0:127.0.0.1: passed as public
+    egress_test.go:53: 100:0:0:1::1         ""
+    egress_test.go:55: 100:0:0:1::1: passed as public
+    egress_test.go:53: 1::1                 ""
+    egress_test.go:55: 1::1: passed as public
+    egress_test.go:53: e000::1              ""
+    egress_test.go:55: e000::1: passed as public
+--- FAIL: TestCheckAddrIPv6Reserved (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.620s
+FAIL

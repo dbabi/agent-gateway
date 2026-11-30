@@ -1,0 +1,20 @@
+# go test -count=1 -run 'TestReplayTurn2' -v ./internal/schema/
+# before the fix (#44): internal/schema/schema.go as at 2acf6fc (origin/main), with this branch's test.
+# Fake ids only. Apple M5 Pro, go1.26.11 darwin/arm64, load averages 16.51 13.33 14.24
+=== RUN   TestReplayTurn2
+    policy_test.go:212: code_execution turn 2 on anthropic, code_execution allowed: {What:url_field Ptr:/messages/1/content/1/content/content/0/file_id Name: Wording: Limit:0}
+    policy_test.go:212: tool_search turn 2 on openai, tool_search allowed: {What:field Ptr:/input/1/arguments Name: Wording:input.1.arguments: Extra inputs are not permitted Limit:0}
+    policy_test.go:212: file_search turn 2 on openai, file_search allowed: {What:url_field Ptr:/input/3/content/0/annotations/0/file_id Name: Wording: Limit:0}
+    policy_test.go:212: code_interpreter turn 2 on openai, code_interpreter allowed: {What:url_field Ptr:/input/2/content/0/annotations/0/file_id Name: Wording: Limit:0}
+    policy_test.go:212: image_generation turn 2 on openai, image_generation allowed: {What:field Ptr:/input/1/revised_prompt Name: Wording:input.1.revised_prompt: Extra inputs are not permitted Limit:0}
+    policy_test.go:212: computer_use turn 2 on openai, computer_use allowed: {What:block_type Ptr:/input/1/type Name:computer_call Wording:input.1.type: Input tag 'computer_call' found using 'type' does not match any of the expected tags Limit:0}
+    policy_test.go:212: mcp turn 2 on anthropic, mcp allowed: {What:block_type Ptr:/messages/1/content/0/type Name:mcp_tool_use Wording:messages.1.content.0.type: Input tag 'mcp_tool_use' found using 'type' does not match any of the expected tags Limit:0}
+    policy_test.go:244: a fetched document from a url: passed
+    policy_test.go:244: a file_id in a search result: passed
+    policy_test.go:244: a file_id in a search action: passed
+    policy_test.go:244: citations in an mcp result: passed
+    policy_test.go:244: a citation of a family's own with a file_id: passed
+--- FAIL: TestReplayTurn2 (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.166s
+FAIL

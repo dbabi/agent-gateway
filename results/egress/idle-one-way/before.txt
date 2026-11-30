@@ -1,0 +1,11 @@
+# go test -race -count=1 -v -run '^TestProxyOneWayStream$' ./internal/egress/
+# main 2acf6fc with internal/egress/proxy.go unfixed and this branch's test; go version go1.26.11 darwin/arm64
+=== RUN   TestProxyOneWayStream
+    egress_test.go:465: down: 10 of 35 bytes in 301ms, then <nil>
+    egress_test.go:467: down: got "\x17\x03\x03\x00\x1eddddd", want "\x17\x03\x03\x00\x1edddddddddddddddddddddddddddddd"
+    egress_test.go:465: up: 5 of 6 bytes in 358ms, then read tcp 127.0.0.1:60125->127.0.0.1:60122: read: connection reset by peer
+    egress_test.go:467: up: got "\x17\x03\x03\x00\x1e", want "\x17\x03\x03\x00\x1e\x1e"
+--- FAIL: TestProxyOneWayStream (0.66s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	1.205s
+FAIL

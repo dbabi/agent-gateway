@@ -1,0 +1,8 @@
+# go test -race -count=1 -v -run '^TestProxyOneWayStream$' ./internal/egress/
+# branch issue-47-egress (the fix); go version go1.26.11 darwin/arm64
+=== RUN   TestProxyOneWayStream
+    egress_test.go:465: down: 35 of 35 bytes in 1.539s, then <nil>
+    egress_test.go:465: up: 6 of 6 bytes in 1.541s, then <nil>
+--- PASS: TestProxyOneWayStream (3.08s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/egress	4.338s

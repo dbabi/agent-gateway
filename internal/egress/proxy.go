@@ -2,6 +2,7 @@ package egress
 
 import (
 	"bufio"
+	"container/list"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -10,10 +11,12 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dbabi/agent-gateway/internal/audit"
@@ -32,66 +35,86 @@ type Proxy struct {
 	// RequireSession refuses a CONNECT with no session key in Proxy-Authorization (407).
 	RequireSession bool
 	Audit          *audit.Log
-	// MaxConns caps the connections served at once, box-wide; a session's own cap is its TryConn.
+	// MaxConns caps, box-wide, the connections whose session key checked out (a session's own cap is its TryConn),
+	// and apart from them the ones with no key, which only RequireSession false lets through. Apart from both, it caps
+	// the connections whose head has not come yet: past that, a new one closes the oldest.
 	MaxConns int
 	// Idle closes a tunnel that moved no byte either way for this long.
 	Idle time.Duration
 	// Vendors are the LLM API hosts, refused here: their traffic goes through the gateway, which injects the key.
 	Vendors []string
 
-	once  sync.Once
-	slots chan struct{}
+	once    sync.Once
+	slots   chan struct{} // for the connections whose session key checked out
+	keyless chan struct{} // for the ones with no key
+	mu      sync.Mutex
+	heads   list.List // the connections whose head has not come yet, oldest first
 }
 
 const (
 	maxHead        = 16 << 10
-	headTimeout    = 30 * time.Second
+	headTimeout    = 5 * time.Second // a client sends its CONNECT at once
 	connectTimeout = 30 * time.Second
 	helloTimeout   = 10 * time.Second // for a tunnel's first record, or Idle if that is shorter
 )
 
-// Serve accepts on ln until it is closed.
-func (p *Proxy) Serve(ln net.Listener) error {
-	p.once.Do(func() { p.slots = make(chan struct{}, max(p.MaxConns, 1)) })
+// Accept is ln.Accept, but any error other than a closed listener, such as EMFILE when the process is out of file
+// descriptors, is logged and tried again after a pause that doubles from 5 ms to 1 s, as net/http's Serve does for
+// the errors it calls temporary: it delays a connection, and never ends an accept loop.
+func Accept(ln net.Listener) (net.Conn, error) {
+	var pause time.Duration
 	for {
 		c, err := ln.Accept()
+		if err == nil || errors.Is(err, net.ErrClosed) {
+			return c, err
+		}
+		pause = min(max(2*pause, 5*time.Millisecond), time.Second)
+		log.Printf("%v; retrying in %v", err, pause)
+		time.Sleep(pause)
+	}
+}
+
+// Serve accepts on ln until it is closed.
+func (p *Proxy) Serve(ln net.Listener) error {
+	for {
+		c, err := Accept(ln)
 		if err != nil {
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
-				time.Sleep(10 * time.Millisecond)
-				continue
-			}
 			return err
 		}
-		select {
-		case p.slots <- struct{}{}:
-			go func() {
-				defer func() { <-p.slots }()
-				p.ServeConn(c)
-			}()
-		default:
-			go func() {
-				p.refuse(c, nil, "", 503, "too_many_conns", "")
-				c.Close()
-			}()
-		}
+		go p.ServeConn(c)
 	}
 }
 
 // ServeConn answers one connection: one request, then a tunnel or a refusal.
 func (p *Proxy) ServeConn(c net.Conn) {
 	defer c.Close()
+	p.once.Do(func() {
+		n := max(p.MaxConns, 1)
+		p.slots, p.keyless = make(chan struct{}, n), make(chan struct{}, n)
+	})
+	w := p.awaitHead(c)
 	lr := &io.LimitedReader{R: c, N: maxHead}
 	br := bufio.NewReaderSize(lr, maxRecord) // room to peek a tunnel's first record
 	c.SetReadDeadline(time.Now().Add(headTimeout))
 	req, err := http.ReadRequest(br)
-	if err != nil {
-		return // no request: nothing to answer
+	if !p.headCame(w) || err != nil {
+		return // no request, or a newer connection closed this one: nothing to answer
 	}
 	c.SetReadDeadline(time.Time{})
 	s := p.Sessions.Find(proxyKey(req.Header.Get("Proxy-Authorization")))
 	if s == nil && p.RequireSession {
 		p.refuse(c, nil, "", 407, "proxy_auth", "")
+		return
+	}
+	slots := p.slots // a slot only now: a connection that sent no head never holds one
+	if s == nil {
+		slots = p.keyless // RequireSession is false: one with no key, or a wrong one, never takes a session's
+	}
+	select {
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
+	default:
+		p.refuse(c, s, "", 503, "too_many_conns", "")
 		return
 	}
 	if req.Method != http.MethodConnect {
@@ -202,6 +225,32 @@ func (p *Proxy) ServeConn(c net.Conn) {
 		"down": got + tgot, "ms": time.Since(start).Milliseconds()})
 }
 
+// awaitHead adds c to the connections whose head has not come yet. If MaxConns of them wait already, the one that has
+// waited longest is closed: a client sends its head at once, so that one is likely to send none.
+func (p *Proxy) awaitHead(c net.Conn) *list.Element {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.heads.Len() >= max(p.MaxConns, 1) {
+		old := p.heads.Front()
+		p.heads.Remove(old)
+		old.Value.(net.Conn).Close()
+		old.Value = nil // its headCame is false
+	}
+	return p.heads.PushBack(c)
+}
+
+// headCame takes w out of the connections whose head has not come yet. It is false if a newer one closed w's to make
+// room.
+func (p *Proxy) headCame(w *list.Element) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if w.Value == nil {
+		return false
+	}
+	p.heads.Remove(w)
+	return true
+}
+
 func name(s *session.Session) string {
 	if s == nil {
 		return ""
@@ -258,24 +307,44 @@ func (p *Proxy) refuse(c net.Conn, s *session.Session, entry string, status int,
 
 // tunnel relays both ways until both are done, reading c through cr and up through ur (which may hold peeked bytes),
 // and returns the bytes sent up and down. An EOF half-closes the other side, so a client that finished sending still
-// gets its answer; an error or idle on either side closes both.
+// gets its answer; an error on either side closes both, and so does idle: no byte moved either way for that long. A
+// deadline that runs out while bytes still move the other way is set again, so a long one-way download or upload is
+// not cut.
 func tunnel(c net.Conn, cr io.Reader, up net.Conn, ur io.Reader, idle time.Duration) (sent, got int64) {
+	start := time.Now()
+	var last atomic.Int64 // when a byte last moved, either way: ns after start, on the monotonic clock
+	moved := func() { last.Store(int64(time.Since(start))) }
+	// busy tells whether err is a deadline that ran out before the tunnel went idle, and if so sets it again to idle
+	// past the last byte moved
+	busy := func(err error, set func(time.Time) error) bool {
+		end := start.Add(time.Duration(last.Load()) + idle)
+		if idle <= 0 || !errors.Is(err, os.ErrDeadlineExceeded) || !time.Now().Before(end) {
+			return false
+		}
+		set(end)
+		return true
+	}
+	if idle > 0 {
+		c.SetDeadline(start.Add(idle))
+		up.SetDeadline(start.Add(idle))
+	}
 	var wg sync.WaitGroup
 	pipe := func(dst net.Conn, src io.Reader, srcConn net.Conn, n *int64) {
 		defer wg.Done()
 		buf := make([]byte, 32<<10)
 		for {
-			if idle > 0 {
-				srcConn.SetReadDeadline(time.Now().Add(idle))
-			}
 			k, err := src.Read(buf)
 			if k > 0 {
-				if idle > 0 {
-					dst.SetWriteDeadline(time.Now().Add(idle))
+				moved()
+			}
+			for w := 0; w < k; {
+				m, werr := dst.Write(buf[w:k])
+				w += m
+				*n += int64(m)
+				if m > 0 {
+					moved()
 				}
-				w, werr := dst.Write(buf[:k])
-				*n += int64(w)
-				if werr != nil {
+				if werr != nil && !busy(werr, dst.SetWriteDeadline) {
 					c.Close()
 					up.Close()
 					return
@@ -287,7 +356,7 @@ func tunnel(c net.Conn, cr io.Reader, up net.Conn, ur io.Reader, idle time.Durat
 				}
 				return
 			}
-			if err != nil {
+			if err != nil && !busy(err, srcConn.SetReadDeadline) {
 				c.Close()
 				up.Close()
 				return
