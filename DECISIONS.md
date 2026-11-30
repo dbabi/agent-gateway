@@ -1,0 +1,66 @@
+# Decisions
+
+Each decision, and why. Newest last.
+
+## 2026-11-29: v0
+
+1. **Go, standard library only, no dependencies.** The brief prefers the stdlib. Everything needed (HTTP, TLS, JSON,
+   DNS, gzip) is there, and `go.mod` has no `require` line. That also sidesteps this network's lack of
+   proxy.golang.org.
+2. **Code adapted from agentbox, not imported.** agentbox's `internal/` packages are not importable from another
+   module, and they depend on rootd, auditd and the ledger. Each copied file names its source: the schemas and the
+   replay test (`internal/keys`), the canary scanner, the reflect matcher, the address checks (`rootd/resolve`,
+   `fw`), pinned dialing (`internal/dial`), the proxy (`internal/proxy`), `ReadBody` (`internal/broker`), the JSON
+   limiter (`internal/ops`), and the vendor stand-in (`hack/keys-gate/upstream`).
+3. **Pricing, the ledger and budgets were left out.** They are not in the v0 brief. The model allowlist kept each
+   model's max output tokens, so `max_tokens` is still capped.
+4. **The session's placeholder key is also its first canary.** It is exactly what an agent that tries to leak "its API
+   key" would send. The client's own auth header is not scanned (it always holds the key, and it never goes upstream).
+   Everything that does go upstream is scanned: forwarded headers and the body. More decoys go in `canaries`.
+5. **A canary in a request is blocked (403), not just alerted as in agentbox.** The brief says "blocks". A canary in a
+   reply is refused (502) if found before the head goes out, or the stream is cut. The bytes before the match may
+   already have reached the agent. That is acceptable for a canary, which is the agent's own value, so only the
+   detection matters.
+6. **Two scan views added beyond agentbox: JSON-unescaped, and SSE-joined.** Tests showed that agentbox's raw scanners
+   miss a canary split by a JSON escape (`\n` inside a string) and a real key split across two SSE delta events (the
+   client joins them). Now the request body and buffered replies are also scanned with JSON escapes decoded. Streams
+   are also scanned as the joined delta text (Anthropic `text`, `partial_json` and `thinking`; OpenAI Responses
+   `delta`; Chat `choices[].delta`). While the joined text ends in what could start the real key, events are held
+   back, so the event that would complete it is cut and the earlier ones never reach the agent. Limit: an escape split
+   across two delta events in `partial_json` is not decoded.
+7. **The model API has no TLS on the agent side.** The agent talks plain HTTP over a Unix socket or loopback, and the
+   gateway does TLS to the vendor. There is no MITM CA to install or trust, and no TLS termination of anything.
+8. **The proxy is CONNECT only and authenticates with the session key** in `Proxy-Authorization` (Basic password or
+   Bearer). npm, pip, go and curl all accept credentials in `HTTPS_PROXY`. It can be turned off
+   (`require_session: false`, which logs a warning).
+9. **DNS is resolved in-process.** Every answer must be public, or the whole name is refused (agentbox Appendix B).
+   The dial goes only to the checked IPs, in order, within one 10 s budget, so a rebinding answer is never dialed. IP
+   literals and LLM vendor hosts are refused on the proxy. The LLM upstreams use the same pinned dialer.
+10. **Config is JSON with unknown fields refused.** JSON is stdlib, and YAML or TOML would add a dependency. Real
+    keys come only from `key_env` or `key_file`. A session key equal to a real key is refused.
+11. **Listeners are Unix sockets or loopback IP literals only, enforced in config and again at bind.** The config
+    refuses even `localhost`. Sockets are created under umask 0177, then chmod to `socket_mode` (default 0600; group
+    bits allowed, never other).
+12. **`unsafe_test_hosts`** maps names to loopback with no DNS and no check, so stand-in upstreams go through the same
+    pinned-dial path. It is loopback-only, and every name logs a warning at start.
+13. **Denials use the vendor's error envelope**, with an `agent_gateway` member, an `Agent-Gateway-Denial` header and
+    `x-should-retry: false` (true only for 429). A beta or unknown field gets 400 with the vendor's wording, so Claude
+    Code retries without it (measured: 4 betas, 4 retries). Everything else gets 403. Unknown endpoints get 404.
+14. **Codex's client-run `tool_search` is admitted.** Codex 0.172 sends `{"type":"tool_search","execution":"client"}`
+    and runs the search itself over its own deferred tools, so the vendor fetches nothing. Only that exact shape
+    passes. A replayed `tool_search_output` has its tools checked like a tools list, so a server tool can't come back
+    in a search result.
+15. **The audit log refuses secrets.** Every configured real key, session key and canary is forbidden. A record that
+    holds one (raw or JSON-escaped) is replaced with an `audit_redacted` line, and the write fails. The request path
+    treats any audit failure as "do not forward" (503).
+16. **The e2e runs the real CLIs on the host, with an empty HOME and `env -i`.** This means no login, no Bedrock, and
+    no user config. The toolbox `codex` shim needs the real HOME, so the script runs the binary it wraps.
+17. **The Docker quickstart was measured in my own Lima VM** (vz, 2 vCPU, 4 GiB, Ubuntu 24.04, `docker.io`). colima was
+    stopped and must not be touched, and the podman machine is shared. Guest port forwarding is off. The gateway image
+    is FROM scratch, uid 10001. The agent runs as uid 10002 with `--group-add 10001`, so it can use the sockets
+    (0660) but can't replace them, and it can't read the audit volume.
+18. **Probes only touch this machine.** The proxy's "allowlisted registry" probe tunnels to the stand-in through
+    `unsafe_test_hosts`, not to a real registry. Building the images did download Ubuntu, Debian, npm and Docker Hub
+    packages: that is installation, not probing.
+19. **Name**: `agent-gateway` is close to agentgateway.dev (an MCP/A2A/LLM gateway). The README names it under prior
+    art. A rename is the owner's call before publishing.

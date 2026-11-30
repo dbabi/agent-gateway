@@ -1,0 +1,168 @@
+# agent-gateway
+
+A secretless gateway between AI agents and the APIs they call. An agent gets a placeholder key and talks to the
+gateway over a Unix socket or loopback. The gateway:
+
+- **injects the real key.** It holds the real Anthropic and OpenAI keys. The agent never sees them, and a reply that
+  echoes the real key back (raw, base64, percent-encoded, JSON-escaped, or split across SSE events) is refused or cut
+  before the agent sees it.
+- **enforces closed request schemas.** Every object in a Messages, Responses or Chat Completions request has a fixed
+  set of allowed keys. URL images, URL PDFs, `mcp_servers`, `container`, `previous_response_id`, file ids and
+  vendor-side server tools (web search, web fetch, code execution, ...) are refused unless the policy allows them.
+  Unknown fields and betas get the vendor's own 400 wording, so Claude Code retries without them.
+- **caps sizes and connections.** It caps body bytes (as sent and gunzipped), JSON depth and value count, reply bytes,
+  body read time, bodies checked at once, connections per listener, and in-flight requests and tunnels per session.
+- **blocks per-session canaries in both directions.** A session's placeholder key is its first canary. You can add
+  decoys (a fake `GITHUB_TOKEN`, a `.netrc` password). A request that carries one (raw, split, base64, hex or behind
+  JSON escapes) never reaches the vendor. A reply that carries one is refused or cut.
+- **runs a CONNECT proxy for package registries.** It has a host:port allowlist and resolves DNS in-process. Every
+  answer must be a public address, or the whole name is refused. It dials only the checked addresses (no rebinding),
+  never forwards to LLM vendors, and never terminates TLS.
+
+It ships as one static binary (5.4 MB image) with one JSON config file and one JSON-lines audit log. A record never
+holds a secret: the log refuses to write any line that holds a configured key or canary.
+
+Status: v0. All of the above is tested and measured on loopback with fake keys and stand-in upstreams. It has not
+been run against the real vendors. See [STATUS.md](STATUS.md) and [DECISIONS.md](DECISIONS.md).
+
+## Quickstart (next to Docker)
+
+The agent container runs with `--network none`. Its only ways out are two Unix sockets in a shared volume: the gateway
+and the proxy. A tiny forwarder inside the container (`agent-gateway forward`) puts them on its own loopback for
+the CLIs. This exact sequence is what [scripts/docker-quickstart.sh](scripts/docker-quickstart.sh) runs and checks.
+
+```sh
+# 1. build the gateway image (static binary, uid 10001, FROM scratch) and an agent image with Claude Code
+docker build -t agent-gateway .
+docker build -t agent-gateway-agent -f examples/docker/Dockerfile.agent examples/docker
+
+# 2. mint the session's placeholder key and put it in the config
+SESSION=$(docker run --rm agent-gateway mint)
+sed "s/REPLACE_WITH_agent-gateway_mint/$SESSION/" examples/docker/gw.json > gw.json
+
+# 3. run the gateway: sockets in one volume (shared with the agent), the audit log in another (the gateway's alone)
+docker run -d --name agent-gateway \
+  -v agent-gateway-sock:/run/agent-gateway -v agent-gateway-audit:/var/lib/agent-gateway \
+  -v "$PWD/gw.json:/etc/agent-gateway/gw.json:ro" \
+  -e ANTHROPIC_API_KEY -e OPENAI_API_KEY \
+  agent-gateway serve -config /etc/agent-gateway/gw.json
+
+# 4. run an agent with no network: its group can use the sockets, nothing else
+docker run --rm -it --network none --group-add 10001 \
+  -v agent-gateway-sock:/run/agent-gateway:ro -e ANTHROPIC_API_KEY="$SESSION" \
+  agent-gateway-agent claude
+```
+
+The agent's entrypoint ([examples/docker/agent-entry.sh](examples/docker/agent-entry.sh)) sets
+`ANTHROPIC_BASE_URL=http://127.0.0.1:18120/anthropic` and `HTTPS_PROXY` (with the session key as the proxy password),
+so `npm install` reaches only the allowlisted registries. Codex works the same way with a model provider whose
+`base_url` is `http://127.0.0.1:18120/openai/v1` (see [scripts/e2e-cli.sh](scripts/e2e-cli.sh)).
+
+Without Docker:
+
+```sh
+go build ./cmd/agent-gateway
+./agent-gateway mint                       # a session key
+./agent-gateway check -config gw.json
+./agent-gateway serve -config gw.json      # listeners: unix:/path or 127.0.0.1:port only
+```
+
+## What was measured
+
+Every command and its output are under [results/](results/).
+
+| What | Result | Where |
+|---|---|---|
+| Claude Code 2.1.332 and Codex 0.172.0, unmodified, each run a turn with a tool call through the gateway against a stand-in that checks the injected key | both exit 0. All 4 upstream requests carried the real key (checked by fingerprint), and none carried the placeholder. Claude Code sent 4 unknown betas, got the vendor-style 400 for each, and retried without them. | [results/e2e-cli/](results/e2e-cli/) |
+| The same CLIs' request shapes, scrubbed of text | replay corpus of 4 requests, checked against the default policy on every `go test` | [internal/schema/testdata/replay/](internal/schema/testdata/replay/) |
+| Docker quickstart in a Lima VM (Ubuntu 24.04, Docker 29.1.3): Claude Code in a `--network none` container | exit 0 in 0.73 s for a tool turn. Proxy: allowlisted host 200, unlisted 403, LLM vendor 403, no session key 407. Direct egress fails (curl exit 6). Canary in a prompt 403, URL image 403. | [results/docker-quickstart/](results/docker-quickstart/) |
+| Gateway overhead and scan cost (`go test -bench`, M5 Pro, a host shared with other VMs at load average 36 to 63, so treat these as upper bounds) | a small request: 211 to 302 µs through the gateway vs 104 to 172 µs straight to the stand-in, so about 0.1 ms added. Request checks (schema plus canary scans) run at about 24 MB/s: 0.36 ms for 8 KiB, 45 ms for 1 MiB, 0.7 s for 16 MiB. The canary scanner is the bottleneck (see STATUS.md). | [results/bench/](results/bench/) |
+
+The first e2e run found that Codex 0.172 sends `{"type":"tool_search","execution":"client"}`, a search Codex runs
+itself over its own deferred tools. The gateway now admits exactly that shape. A server-run `tool_search` is still
+refused ([the refused run](results/e2e-cli/20261130T014252Z-codex-tool_search-refused/)).
+
+## Config
+
+One JSON file. Unknown fields are refused, and real keys never go in it: each upstream names `key_env` or `key_file`.
+
+```json
+{
+  "listen": ["unix:/run/agent-gateway/gw.sock", "127.0.0.1:18120"],
+  "proxy_listen": ["unix:/run/agent-gateway/proxy.sock"],
+  "socket_mode": "0660",
+  "audit_log": "/var/lib/agent-gateway/audit.jsonl",
+  "upstreams": {
+    "anthropic": {"key_env": "ANTHROPIC_API_KEY"},
+    "openai": {"key_file": "/run/secrets/openai"}
+  },
+  "sessions": [{"name": "agent-1", "key": "<agent-gateway mint>", "canaries": ["<a decoy GITHUB_TOKEN>"]}],
+  "policy": {"server_tools": [], "url_images": false, "url_documents": false, "mcp_servers": false},
+  "caps": {"max_body_bytes": 33554432, "max_reply_bytes": 67108864, "session_requests": 8, "session_conns": 32},
+  "proxy": {"allow": ["registry.npmjs.org:443", "pypi.org:443", "files.pythonhosted.org:443"]}
+}
+```
+
+A listener must be a Unix socket or a loopback IP literal. The config refuses `0.0.0.0`, LAN addresses and even
+`localhost` (what a name resolves to is not the config's to decide). `unsafe_test_hosts` maps names to loopback for
+stand-in upstreams in tests. Never use it in production.
+
+Endpoints: `POST /anthropic/v1/messages[?beta=true]`, `POST /anthropic/v1/messages/count_tokens`,
+`HEAD /anthropic/api/hello`, `POST /openai/v1/responses`, `POST /openai/v1/chat/completions`, `GET /openai/v1/models`.
+A refusal uses the vendor's error envelope with an `agent_gateway` member and an `Agent-Gateway-Denial` header.
+
+## Prior art, and how this differs
+
+Each project below was checked against its README on 2026-11-29.
+
+- **Stripe Smokescreen**: an HTTP CONNECT egress proxy. It checks a per-client hostname ACL, resolves each name, and
+  refuses non-public addresses. Clients identify with mTLS. agent-gateway's proxy half is the same idea, made smaller:
+  the identity is a session key in `Proxy-Authorization`, every answer of a name must be public (not just the one
+  dialed), and the dial goes only to the checked addresses. Smokescreen injects no credentials and knows no model API.
+- **Fly.io tokenizer**: an HTTP proxy that injects third-party credentials. The client holds a *sealed* secret
+  (encrypted to the proxy's public key) and speaks plain HTTP to the proxy, which decrypts and injects it, limited by
+  allowed hosts and header formats. It is general-purpose and does not look inside request bodies. agent-gateway keeps
+  the secret entirely on its side (the agent holds nothing sealed or otherwise), and it understands the model APIs it
+  fronts: it refuses fields that would make the vendor fetch URLs or reach MCP servers.
+- **Anthropic sandbox-runtime (`srt`)**: OS-level sandboxing (seatbelt, bubblewrap) plus HTTP and SOCKS proxies with
+  domain allow and deny lists. Its `credentials` "mask" mode puts a sentinel in the sandbox and swaps the real value
+  back in on egress to allowed hosts. That requires its TLS termination (MITM CA). agent-gateway is the
+  complement, not a replacement: it does no process sandboxing, never terminates TLS (the agent talks plain HTTP to
+  the gateway on loopback, and the gateway does the TLS to the vendor), and it models the request. A masked key in
+  `srt` is substituted wherever it appears. agent-gateway injects the key only in the auth header, blocks a request
+  that carries the placeholder anywhere else, and refuses vendor-side fetches that no domain list can see (a URL image
+  is fetched by the vendor, not by the sandbox).
+- **LiteLLM** (and gateways like it, such as Portkey and agentgateway.dev): unified APIs, virtual keys, budgets,
+  routing and fallbacks across many providers. They are built for compatibility, so they pass through fields they do
+  not know. agent-gateway does the opposite: two vendors, a closed schema, and refusal by default. It is a security
+  boundary, not a router.
+- **CyberArk Secretless Broker**: the original "secretless" connection broker. It speaks each target's protocol (MySQL,
+  PostgreSQL, SSH, HTTP) and does the auth handshake for the client. agent-gateway applies the same pattern to model
+  APIs and adds content checks that a database broker does not need: schemas, canaries, and reflection checks.
+
+## Layout
+
+```
+cmd/agent-gateway   the binary: serve, check, mint, forward, version
+cmd/fake-upstream   the vendors' stand-in for tests (never shipped in production)
+internal/schema     closed request schemas, policy, betas, model allowlist, replay corpus
+internal/gateway    the model-API handler: auth, caps, canaries, key injection, reply checks
+internal/egress     address checks, pinned dialing, the CONNECT proxy
+internal/canary     the canary scanner (raw, split, base64, hex)
+internal/session    sessions by placeholder key, per-session caps
+internal/audit      the JSON-lines audit log that refuses secrets
+internal/config     the config file
+scripts/            check.sh, e2e-cli.sh, docker-quickstart.sh, the Lima VM
+```
+
+Much of the code is adapted from [agentbox](https://github.com/dbabi/agentbox) (Apache-2.0, same owner). It comes
+from the keys broker, the proxy, pinned dialing and the canary scanner, and each file says where it came from.
+
+## Develop
+
+```sh
+scripts/check.sh        # gofmt, go vet, go test -race, shellcheck
+scripts/e2e-cli.sh      # Claude Code and Codex through the gateway (-record rewrites the replay corpus)
+```
+
+License: Apache-2.0.
