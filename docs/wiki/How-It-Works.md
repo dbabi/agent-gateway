@@ -400,10 +400,14 @@ Where each check runs:
 |---|---|---|---|
 | Reflect matcher, raw | yes | yes | yes |
 | Reflect matcher, JSON-unescaped once and twice | no | yes | no |
-| Reflect matcher, SSE-joined and then JSON-unescaped | no | no | yes |
+| Reflect matcher, SSE-joined, as each event's JSON decodes it and JSON-unescaped once more | no | no | yes |
 | Canary scan, raw | yes | yes | yes |
 | Canary scan, JSON-unescaped once and twice | no | yes | no |
-| Canary scan, SSE-joined and then JSON-unescaped | no | no | yes |
+| Canary scan, SSE-joined, as each event's JSON decodes it and JSON-unescaped once more | no | no | yes |
+
+The SSE-joined text is checked as the client reads it, which suits text and thinking deltas.
+It is checked decoded once more too, as a tool reads `partial_json` and tool-call arguments, which are JSON.
+That second decode alone would turn a backslash in plain text and the letter after it into one character, so a decoy that starts with `n`, `t`, `r`, `b` or `f` right after a backslash would be missed.
 
 ### Hold-back
 
@@ -412,7 +416,7 @@ In a stream, bytes wait in the gateway in three cases:
 - The raw matcher holds back a tail that could start the real key.
 - Only whole events go out. The SSE-joined view reads an event only when the empty line that ends it arrives, so the rest of an event waits for it.
   A read that ends inside an event passes none of that event. A client acts on an event only at its end too.
-- While the SSE-joined text ends in what could start the real key, nothing more goes out.
+- While the SSE-joined text, in either of its two forms, ends in what could start the real key, nothing more goes out.
   If the next event completes the key, the stream is cut, and the held bytes never reach the agent.
   If it does not, the held bytes go out.
 
@@ -462,7 +466,6 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 
 | Known limit | Issue |
 |---|---|
-| The stream views decode text deltas twice. A backslash right before a decoy that starts with `n`, `t`, `r`, `b` or `f` hides it. | [#43](https://github.com/dbabi/agent-gateway/issues/43) |
 | The reflect matcher has no hex form. | [#55](https://github.com/dbabi/agent-gateway/issues/55) |
 | A JSON-escaped real key in a stream event that is not a delta, such as `message_start`, passes. | [#56](https://github.com/dbabi/agent-gateway/issues/56) |
 | A JSON escape split across two `partial_json` deltas is not decoded. | [#12](https://github.com/dbabi/agent-gateway/issues/12) |

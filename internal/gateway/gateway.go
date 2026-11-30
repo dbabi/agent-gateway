@@ -643,9 +643,11 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 			"outcome": outcome, "bytes": n, "ms": time.Since(q.start).Milliseconds()})
 		panic(http.ErrAbortHandler)
 	}
-	// the joined text of the delta events, escapes decoded: what the client reads once it joins them
+	// the joined text of the delta events, what the client reads once it joins them: as each event's JSON decodes it,
+	// for text, and decoded again (jm2, js2), as a tool reads partial_json and arguments, which are JSON
 	var joined sseText
 	jm, js := newMatcher(key), q.session.Scanner()
+	jm2, js2 := newMatcher(key), q.session.Scanner()
 	var pending []byte
 	buf := make([]byte, 32<<10)
 	for {
@@ -660,14 +662,16 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 				t, tok := joined.feed([]byte("\n\n"))
 				text, ok = append(text, t...), ok && tok
 			}
+			_, jfound := jm.feed(text)
+			js.Write(text)
 			txt := unescapeJSON(text)
-			_, jfound := jm.feed(txt)
-			js.Write(txt)
+			_, jfound2 := jm2.feed(txt)
+			js2.Write(txt)
 			cut := ""
 			switch {
-			case found, jfound:
+			case found, jfound, jfound2:
 				cut = "reflect"
-			case sc.Hit() != "", js.Hit() != "":
+			case sc.Hit() != "", js.Hit() != "", js2.Hit() != "":
 				cut = "canary_reply"
 			case !ok:
 				cut = "event_bytes"
@@ -682,7 +686,7 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 			// complete it is cut, and the ones before it never reached the agent either. Only whole events go out,
 			// since the joined view reads an event only at its end: the rest of an event waits for it.
 			pending = append(pending, out...)
-			if e := min(joined.end-n, int64(len(pending))); e > 0 && len(jm.tail) == 0 {
+			if e := min(joined.end-n, int64(len(pending))); e > 0 && len(jm.tail) == 0 && len(jm2.tail) == 0 {
 				wn, werr := w.Write(pending[:e])
 				n += int64(wn)
 				pending = append(pending[:0], pending[e:]...)

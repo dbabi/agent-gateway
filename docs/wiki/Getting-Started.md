@@ -552,7 +552,6 @@ These forms still reach the agent. Each is an open bug:
 
 - The real key in hex ([#55](https://github.com/dbabi/agent-gateway/issues/55)).
 - The real key JSON-escaped, in a stream event that is not a delta, such as `error` or `message_start`. It passes whole, with status 200 ([#56](https://github.com/dbabi/agent-gateway/issues/56)).
-- A decoy that starts with `n`, `t`, `r`, `b` or `f`, right after a backslash in streamed text ([#43](https://github.com/dbabi/agent-gateway/issues/43)).
 
 [FAQ](FAQ.md#where-do-the-real-keys-live) lists more forms of the real key that get through.
 

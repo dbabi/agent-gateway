@@ -914,6 +914,45 @@ func TestReplyChecks(t *testing.T) {
 	if status, w, _ := denial(t, g.post(t, "/anthropic/v1/messages", msg("hi"), nil)); status != 502 || w != "upstream" {
 		t.Errorf("a JSON reply with a \\u-escaped real key, labelled text/event-stream, to a request with no stream: %d %s, want 502 upstream", status, w)
 	}
+	// A backslash right before a decoy that starts with n, t, r, b or f hides it from no view (#43): a client reads
+	// text and thinking deltas decoded once, as the events' JSON gives them, so the joined view reads them so too,
+	// besides decoded again as a tool reads partial_json and arguments. The three deltas come in one read.
+	npm := "npm_" + strings.Repeat("Np0x", 9)
+	held := make(chan string, 1)
+	k := newEnv(t, func(s *Server) {
+		s1 := s.Sessions.All()[0]
+		st, err := session.NewStore([]session.Session{{Name: "s1", Key: s1.Key, Canaries: append(s1.Canaries, npm)}}, 4, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Sessions = st
+		s.Audit.Forbid(npm)
+		s.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}},
+				Body: io.NopCloser(strings.NewReader(<-held))}, nil
+		})
+	})
+	thinking := func(s string) string {
+		return strings.Replace(textEvent(s), `"type":"text_delta","text"`, `"type":"thinking_delta","thinking"`, 1)
+	}
+	for name, ev := range map[string]func(string) string{"text": textEvent, "thinking": thinking} {
+		held <- ev(`key: \`) + ev(npm[:12]) + ev(npm[12:])
+		resp := k.post(t, "/anthropic/v1/messages", stream(msg("hi")), nil)
+		b, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err == nil || strings.Contains(string(b), npm[12:]) {
+			t.Errorf("a decoy that starts with n, split across two %s deltas after a backslash: cut %v, its second part passed %v",
+				name, err != nil, strings.Contains(string(b), npm[12:]))
+		} else {
+			t.Logf("a decoy that starts with n, split across two %s deltas after a backslash: cut", name)
+		}
+	}
+	if n := strings.Count(k.log.String(), `"reason":"canary_reply"`); n != 2 {
+		t.Errorf("%d canary_reply alerts for the decoys after a backslash, want 2", n)
+	}
+	if strings.Contains(k.log.String(), npm) || strings.Contains(k.stderr.String(), npm) {
+		t.Error("the audit log or stderr holds the decoy")
+	}
 	// an upstream error passes as the vendor sent it
 	resp := e.post(t, "/anthropic/v1/messages", msg("MODE:status-429"), nil)
 	b, _ := io.ReadAll(resp.Body)

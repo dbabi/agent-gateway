@@ -134,3 +134,9 @@ Each decision, and why. Newest last.
     event's data so far, checked on every append; past it the stream is cut (`event_bytes`), where before the line
     was left out of the view and a held key prefix went out at the end. Limit: the view joins every delta in arrival
     order, as one text, while an SDK joins them per content block or choice, and reads only the events it knows.
+28. **The joined stream text is checked as the client reads it, and decoded once more** (#43). Each event's JSON
+    decodes its delta strings once. The view then decoded the joined text again, for `partial_json` and tool-call
+    arguments, which are JSON that a tool decodes, and checked only that. In plain text, which is how a client reads
+    text and thinking deltas, the second decode turned a backslash and the letter after it into one control
+    character: `\` then a decoy starting with `n`, `t`, `r`, `b` or `f` hid the decoy, while the agent saw it whole.
+    Now each form has its own matcher and canary scanner, and events are held while either matcher holds a tail.
