@@ -219,3 +219,57 @@ Each decision, and why. Newest last.
     its servers down at once: one at a time, while the first drained a request, the others took new connections and
     tunnels. Shutdown then closes idle connections at once and gives requests in flight the 10 s; the process exit cuts
     what is left, tunnels included. A proxy connection accepted before the stop can still open its tunnel meanwhile.
+36. **A stream that breaks upstream breaks for the agent too** (#41). On a read error other than EOF, relay returned,
+    and `net/http` ended the agent's chunked reply cleanly, so a client could take a tool call cut off at `rm -rf /`
+    for a whole one. Now relay writes the `llm_end` record and aborts the connection (`http.ErrAbortHandler`), as a
+    cut does: the agent's read fails, as it would straight from the vendor. Held-back bytes stay held. If the agent's
+    request is already over, the read failed because the agent left, and the outcome is `client_gone`, with no log
+    line; otherwise it is `upstream_cut`.
+37. **The joined stream view reads SSE as the SDKs do, whatever the upstream's framing** (#42). It is the only check for
+    a value split across delta events, and it trusted the framing four ways. Now the checked request's `stream`, not the
+    reply's `Content-Type`, picks the stream checks: an SDK that asked for a stream parses SSE whatever the type, and
+    one that did not parses JSON, so that reply gets the buffered checks and their JSON-unescaped views. A line ends at
+    CR, LF or CRLF, an event's `data:` lines are joined with LF, and the event is parsed at the empty line that ends it,
+    as the SSE spec says. A client that parses each `data:` line alone reads the lines too, and an event's two readings
+    can differ: a delta line inside a document that has none, or a delta split over lines that are no JSON alone. The
+    view holds one text, and with either reading in it, a value that spans the event is whole for the other client and
+    not for the view, so such an event cuts the stream (`event_lines`). Data that is not one JSON document fails an
+    SDK's parse, and its stream, so only the line-by-line reading counts there; vendors send one `data:` line per event.
+    Each field of an event is read alone and by its exact name, the last of two members with one name counting, as
+    JSON.parse and json.loads read them: before, one field of a type the view did not expect, such as a number for
+    `choices` or for a text delta's `thinking`, failed the decode of the whole event and left its delta out, and a
+    member named `Delta` replaced `delta`, since encoding/json's structs fold case. The view also reads the text a start
+    event opens a block with, since the SDKs start the block's text with it and append the deltas: Anthropic's
+    `content_block_start` and `message_start` content (`text`, `thinking`), and OpenAI Responses' `response.created`
+    output, `response.output_item.added` item (`arguments`, `content[].text`) and `response.content_part.added` part.
+    Before, a value split between a start event and the block's first delta passed whole. Only start events count: a
+    done event repeats a whole block. Since the view reads an event only at its end, only whole events go out: a client
+    acts on an event only at its end too. The view holds at most 4 MiB, the line it reads and the event's data so far,
+    checked on every append; past it the stream is cut (`event_bytes`), where before the line was left out of the view
+    and a held key prefix went out at the end. Limit: the view joins every delta in arrival order, as one text, while an
+    SDK keeps each content block's, choice's and field's text apart (a choice's `content` and `refusal`), and reads only
+    the events it knows, and of a delta only the field its type names. Text that the SDK keeps apart, between two parts
+    of a value, hides the value from the view: another block's delta, a `refusal` between `content` deltas, a `thinking`
+    in a text delta, or an unknown event.
+38. **The joined stream text is checked as the client reads it, and decoded once more** (#43). Each event's JSON
+    decodes its delta strings once. The view then decoded the joined text again, for `partial_json` and tool-call
+    arguments, which are JSON that a tool decodes, and checked only that. In plain text, which is how a client reads
+    text and thinking deltas, the second decode turned a backslash and the letter after it into one control
+    character: `\` then a decoy starting with `n`, `t`, `r`, `b` or `f` hid the decoy, while the agent saw it whole.
+    Now each form has its own matcher and canary scanner, and events are held while either matcher holds a tail.
+39. **The reflect matcher finds the real key in hex, and in every form the canary scanner reads** (#55, #56). It finds
+    the key's hex upper- and lowercase, as the canary scanner finds a canary's. The real key is no session canary, so
+    before, a hex-encoded real key in a reply passed both checks. It also runs a canary scanner of the key: base64
+    wrapped as MIME wraps it or with whitespace in it, hex or percent-encoding in mixed case or with separators, and the
+    key split by other bytes passed before, though a lenient decoder or a reader recovers the key from each, and the
+    same forms of a decoy were cut. The scanner finds them but holds nothing back, as for a canary (5): a stream that
+    splits such a form across events may pass the part before the cut, while the forms the matcher holds back (the key
+    raw, its contiguous base64, percent-encoding and hex in one case) never pass in part. It costs one more canary's
+    scans: a 1 MiB buffered reply takes 1.2 to 1.8 times as long, and a 1 MiB stream 1.1 to 1.4 times, on a host at load
+    average 42 (`results/gateway/reflect-forms/bench.txt`).
+40. **Each stream event is checked as the client's JSON parser reads it, as it goes out** (#56). A stream's JSON
+    escapes were decoded only in the joined delta text, so a real key or canary behind a `\u` escape in an event
+    that carries no delta (`error`, `message_start`, `response.completed`) reached the agent whole. Events go out only
+    whole (37), so each batch that goes out, and the rest at the stream's end, is now checked first with its JSON
+    escapes decoded once and twice, by the reflect matcher and a canary scanner, as a buffered reply is. It needs no
+    hold-back of its own: no byte goes out before its event is checked, and a JSON escape never spans two lines.

@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/hex"
 	"math/rand/v2"
 	"net/url"
 	"strings"
@@ -27,9 +28,9 @@ func feedAll(key string, b []byte, n int) ([]byte, bool) {
 	return append(out, m.rest()...), false
 }
 
-// The key is caught raw, base64 (standard and URL-safe, at every alignment) and percent-encoded, at every chunk size,
-// so split across any boundary; nothing of a stream that holds it passes past the match, and a stream that doesn't
-// passes byte for byte.
+// The key is caught raw, base64 (standard and URL-safe, at every alignment), percent-encoded and in hex (either case),
+// at every chunk size, so split across any boundary; nothing of a stream that holds it passes past the match, and a
+// stream that doesn't passes byte for byte.
 func TestMatcher(t *testing.T) {
 	var forms []string
 	for a := range 3 {
@@ -41,7 +42,8 @@ func TestMatcher(t *testing.T) {
 	for i := 0; i < len(fakeKey); i++ {
 		pct.WriteString("%" + strings.ToUpper(string("0123456789abcdef"[fakeKey[i]>>4])) + strings.ToUpper(string("0123456789abcdef"[fakeKey[i]&15])))
 	}
-	forms = append(forms, fakeKey, pct.String(), strings.ToLower(pct.String()))
+	forms = append(forms, fakeKey, pct.String(), strings.ToLower(pct.String()), hex.EncodeToString([]byte(fakeKey)),
+		strings.ToUpper(hex.EncodeToString([]byte(fakeKey))))
 	for _, f := range forms {
 		stream := []byte(`event: content_block_delta` + "\ndata: {\"delta\":{\"text\":\"" + f + "\"}}\n\n")
 		for _, n := range []int{1, 2, 3, 7, 64, 100, 4096} {
@@ -66,12 +68,53 @@ func TestMatcher(t *testing.T) {
 			t.Fatalf("chunk size %d: a clean stream came out changed (found %v)", n, found)
 		}
 	}
+	// the forms a lenient decoder reads through are found too, by the canary scanner of the key, at every chunk size
+	for name, f := range reflectForms(fakeKey) {
+		for _, n := range []int{1, 7, 64, 4096} {
+			if _, found := feedAll(fakeKey, []byte("x "+f+" y"), n); !found {
+				t.Errorf("%s missed at chunk size %d", name, n)
+			}
+		}
+		if !newMatcher(fakeKey).contains(f) {
+			t.Errorf("%s: contains missed it", name)
+		}
+	}
 	m := newMatcher(fakeKey)
 	if !m.contains("x-echo: " + url.QueryEscape(fakeKey)) { // the key's characters need no escape: this is the raw key
 		t.Error("a header with the key passed")
 	}
 	if out, _ := newMatcher("").feed([]byte("x")); string(out) != "x" {
 		t.Error("an empty key held bytes back")
+	}
+}
+
+// reflectForms are key in forms that a lenient decoder reads through, as the canary scanner does: base64 wrapped every
+// 64 characters, as MIME wraps it, or with a space in it; hex with its first letter in upper case, or with a space
+// between bytes; percent-encoding in mixed case; and the raw key split by a line break.
+func reflectForms(key string) map[string]string {
+	b := base64.StdEncoding.EncodeToString([]byte(key))
+	var mime []string
+	for s := b; s != ""; s = s[min(len(s), 64):] {
+		mime = append(mime, s[:min(len(s), 64)])
+	}
+	h := hex.EncodeToString([]byte(key))
+	i := strings.IndexAny(h, "abcdef")
+	var spaced, pct []string
+	for j := 0; j < len(h); j += 2 {
+		spaced = append(spaced, h[j:j+2])
+		if j%4 == 0 {
+			pct = append(pct, "%"+strings.ToUpper(h[j:j+2]))
+		} else {
+			pct = append(pct, "%"+h[j:j+2])
+		}
+	}
+	return map[string]string{
+		"base64 wrapped at 64 columns":      strings.Join(mime, "\n"),
+		"base64 with a space in it":         b[:len(b)/2] + " " + b[len(b)/2:],
+		"hex in mixed case":                 h[:i] + strings.ToUpper(h[i:i+1]) + h[i+1:],
+		"hex with a space between bytes":    strings.Join(spaced, " "),
+		"percent-encoding in mixed case":    strings.Join(pct, ""),
+		"the raw key split by a line break": key[:len(key)/2] + "\n" + key[len(key)/2:],
 	}
 }
 

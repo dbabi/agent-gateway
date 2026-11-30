@@ -1,0 +1,25 @@
+# #55 after the fix: a reply body with the real key in hex, either case, gets 502 upstream (reflect) with none of it
+# reaching the agent; a stream with it in a text delta is cut before it; the matcher finds hex at every chunk size
+# command: go test -race -count=1 -v -run 'TestReplyChecks|TestMatcher' ./internal/gateway/
+# code: branch issue-41-gateway-relay, the commit that adds this file
+# go: go1.26.11 darwin/arm64, file written 2026-11-30T20:25Z from a run minutes before
+# fake keys only; the tests report status and whether a part of the key reached the agent, never the bytes
+
+=== RUN   TestReplyChecks
+    gateway_test.go:885: a stream that splits the key across two events: at each of 456 read boundaries, cut with no part of the key passed
+    gateway_test.go:885: a stream with no newline at its end that splits the key across two events: at each of 454 read boundaries, cut with no part of the key passed
+    gateway_test.go:922: a stream request's reply labelled application/json, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:922: lines that end in a bare CR, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:922: each event's data on two data lines, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:922: the last delta on a line past maxLine, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:922: a stream request's reply labelled application/json, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:922: lines that end in a bare CR, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:922: each event's data on two data lines, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:922: the last delta on a line past maxLine, a canary split across two events: cut, its first half passed true, its second false
+    gateway_test.go:963: a decoy that starts with n, split across two text deltas after a backslash: cut
+    gateway_test.go:963: a decoy that starts with n, split across two thinking deltas after a backslash: cut
+--- PASS: TestReplyChecks (3.29s)
+=== RUN   TestMatcher
+--- PASS: TestMatcher (2.53s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	7.528s

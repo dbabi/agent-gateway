@@ -1,0 +1,34 @@
+# #42 review, after the fix: an event whose data lines read as one text joined and another one by one cuts the stream
+# (event_lines), so a secret on either side of it is cut, and no part of the real key reaches the agent; a canary's
+# first half may (DECISIONS 5)
+# command: go test -race -count=1 -v -run 'TestReplyChecks|TestSSEText' ./internal/gateway/
+# code: branch issue-41-gateway-relay, the commit that adds this file
+# go: go1.26.11 darwin/arm64, file written 2026-11-30T21:21Z from a run minutes before, at load average 33.33
+# fake keys only; the test reports which half of a secret reached the agent, never the bytes
+
+=== RUN   TestReplyChecks
+    gateway_test.go:885: a stream with no newline at its end that splits the key across two events: at each of 454 read boundaries, cut with no part of the key passed
+    gateway_test.go:885: a stream that splits the key across two events: at each of 456 read boundaries, cut with no part of the key passed
+    gateway_test.go:922: a stream request's reply labelled application/json, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:922: lines that end in a bare CR, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:922: each event's data on two data lines, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:922: the last delta on a line past maxLine, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:922: a stream request's reply labelled application/json, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:922: lines that end in a bare CR, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:922: each event's data on two data lines, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:922: the last delta on a line past maxLine, a canary split across two events: cut, its first half passed true, its second false
+    gateway_test.go:954: a delta line inside a document with no delta, the real key on either side: cut, its first half passed false, its second false
+    gateway_test.go:954: a delta split over two data lines, between the halves, the real key on either side: cut, its first half passed false, its second false
+    gateway_test.go:954: a delta split over two data lines, between the halves, a canary on either side: cut, its first half passed false, its second false
+    gateway_test.go:954: a delta line inside a document with no delta, a canary on either side: cut, its first half passed false, its second false
+    gateway_test.go:995: a decoy that starts with n, split across two text deltas after a backslash: cut
+    gateway_test.go:995: a decoy that starts with n, split across two thinking deltas after a backslash: cut
+    gateway_test.go:1025: the real key \u-escaped in the error event: cut, with no part of it passed
+    gateway_test.go:1025: the real key \u-escaped in the message_start event: cut, with no part of it passed
+    gateway_test.go:1025: a canary \u-escaped in the error event: cut, with no part of it passed
+    gateway_test.go:1025: a canary \u-escaped in the message_start event: cut, with no part of it passed
+--- PASS: TestReplyChecks (3.77s)
+=== RUN   TestSSEText
+--- PASS: TestSSEText (0.09s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	6.519s

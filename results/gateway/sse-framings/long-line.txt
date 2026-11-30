@@ -1,0 +1,20 @@
+# #42 and TestStreamLongLine (#31): the long line costs the same before and after; only the baseline changed
+# Since #42 only whole events go out, so the baseline's 1 KiB lines, which hold no empty line, waited for the end
+# of the stream and got cheaper (no write and flush per read). The baseline is now 1 KiB events, which go out per
+# read as the 1 KiB lines did before.
+# command: go test -count=1 -v -run TestStreamLongLine ./internal/gateway/  (no -race), old and new interleaved
+# old: e327c50 (git archive into /tmp), new: this branch; go1.26.11 darwin/arm64, load average 40 to 65,
+# 2026-11-30T20:18Z
+
+## the baseline as before: 1 KiB lines
+old  one 2 MiB line read 1 KiB at a time: 83.278584ms; the same bytes in 1 KiB lines: 97.34175ms
+new  one 2 MiB line read 1 KiB at a time: 83.719125ms; the same bytes in 1 KiB lines: 55.434ms
+old  one 2 MiB line read 1 KiB at a time: 86.277958ms; the same bytes in 1 KiB lines: 147.42925ms
+new  one 2 MiB line read 1 KiB at a time: 84.96025ms; the same bytes in 1 KiB lines: 54.173375ms
+old  one 2 MiB line read 1 KiB at a time: 180.964167ms; the same bytes in 1 KiB lines: 160.138959ms
+new  one 2 MiB line read 1 KiB at a time: 83.858291ms; the same bytes in 1 KiB lines: 56.048958ms
+
+## new, the baseline now: 1 KiB events
+one 2 MiB line read 1 KiB at a time: 67.416792ms; the same bytes in 1 KiB events: 76.155084ms
+one 2 MiB line read 1 KiB at a time: 65.231917ms; the same bytes in 1 KiB events: 70.397583ms
+one 2 MiB line read 1 KiB at a time: 63.953667ms; the same bytes in 1 KiB events: 79.056ms

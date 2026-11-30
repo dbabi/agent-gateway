@@ -1,0 +1,12 @@
+# #41 after the fix: the agent's read of a stream that broke upstream fails, and its outcome is upstream_cut; an agent
+# that leaves mid-stream is client_gone
+# command: go test -race -count=1 -v -run TestUpstreamCutErrors ./internal/gateway/
+# code: branch issue-41-gateway-relay, the commit that adds this file
+# go: go1.26.11 darwin/arm64, file written 2026-11-30T20:04Z from a run minutes before
+# fake keys only
+
+=== RUN   TestUpstreamCutErrors
+    gateway_test.go:932: an upstream that breaks after a partial tool call: 200, 334 bytes, the agent's read error: unexpected EOF
+--- PASS: TestUpstreamCutErrors (0.04s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	1.575s

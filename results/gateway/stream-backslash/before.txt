@@ -1,0 +1,25 @@
+# #43 before the fix: a backslash right before a decoy that starts with n hides it, split across two text or
+# thinking deltas in one read: no cut, no alert, and the agent's text shows the decoy whole
+# command: go test -race -count=1 -v -run TestReplyChecks ./internal/gateway/
+# code: 606ea94 internal/gateway/gateway.go (the #42 fix), with the #43 test of this commit
+# go: go1.26.11 darwin/arm64, file written 2026-11-30T20:21Z from a run minutes before
+# fake decoy only (npm_ and 36 letters); the test reports whether a part of it passed, never the bytes
+
+=== RUN   TestReplyChecks
+    gateway_test.go:869: a stream that splits the key across two events: at each of 456 read boundaries, cut with no part of the key passed
+    gateway_test.go:869: a stream with no newline at its end that splits the key across two events: at each of 454 read boundaries, cut with no part of the key passed
+    gateway_test.go:906: a stream request's reply labelled application/json, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:906: lines that end in a bare CR, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:906: each event's data on two data lines, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:906: the last delta on a line past maxLine, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:906: a stream request's reply labelled application/json, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:906: lines that end in a bare CR, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:906: each event's data on two data lines, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:906: the last delta on a line past maxLine, a canary split across two events: cut, its first half passed true, its second false
+    gateway_test.go:944: a decoy that starts with n, split across two text deltas after a backslash: cut false, its second part passed true
+    gateway_test.go:944: a decoy that starts with n, split across two thinking deltas after a backslash: cut false, its second part passed true
+    gateway_test.go:951: 0 canary_reply alerts for the decoys after a backslash, want 2
+--- FAIL: TestReplyChecks (2.32s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	2.854s
+FAIL

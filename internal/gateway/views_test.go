@@ -58,21 +58,73 @@ func TestSSEText(t *testing.T) {
 		`data: [DONE]`, ": comment", "id: 7", "data: not json", "",
 	}, "\r\n")
 	want := `one {"a":two three four five six seven eight nine ten`
-	for _, n := range []int{1, 3, 17, len(stream)} {
-		var s sseText
-		var got []byte
-		for i := 0; i < len(stream); i += n {
-			got = append(got, s.feed([]byte(stream[i:min(i+n, len(stream))]))...)
-		}
-		if string(got) != want {
-			t.Fatalf("chunks of %d: %q, want %q", n, got, want)
+	// the same events with every line ended by a bare CR or LF. An event's data on several lines is read joined, as
+	// the SDKs read it, and line by line, as a client that parses each line alone reads it. Where the two read the
+	// same text, it is read once; where they don't, feed fails (event_lines). Data that is not one JSON document fails
+	// an SDK's parse, so only the line-by-line reading counts.
+	cr := strings.ReplaceAll(stream, "\r\n", "\r")
+	lf := strings.ReplaceAll(stream, "\r\n", "\n")
+	multi := strings.Replace(lf, `data: {"type":"content_block_delta","index":0,`, "data: {\"type\":\"content_block_delta\",\ndata\ndata: \"index\":0,", 1)
+	for name, c := range map[string]struct{ stream, want, why string }{"CRLF": {stream, want, ""}, "CR": {cr, want, ""}, "LF": {lf, want, ""},
+		"two JSON data lines":                               {"data: {\"delta\":\"x\"}\ndata: {\"delta\":\"y\"}\n\n", "xy", ""},
+		"a JSON data line, then one with no value":          {"data: {\"delta\":\"x\"}\ndata\n\n", "x", ""},
+		"a delta on three data lines, none JSON alone":      {multi, "", "event_lines"},
+		"a delta line inside a document that has no delta":  {"data: {\"a\":\ndata: {\"delta\":\"x\"}\ndata: }\n\n", "", "event_lines"},
+		"a delta line inside a document with another delta": {"data: {\"delta\":\"x\",\"a\":\ndata: {\"delta\":\"y\"}\ndata: }\n\n", "", "event_lines"},
+	} {
+		for _, n := range []int{1, 3, 17, len(c.stream)} {
+			var s sseText
+			var got []byte
+			why := ""
+			for i := 0; i < len(c.stream) && why == ""; i += n {
+				var txt []byte
+				txt, why = s.feed([]byte(c.stream[i:min(i+n, len(c.stream))]))
+				got = append(got, txt...)
+			}
+			if why != c.why || why == "" && string(got) != c.want {
+				t.Fatalf("%s, chunks of %d: %q, %q; want %q, %q", name, n, got, why, c.want, c.why)
+			}
 		}
 	}
-	// a line past maxLine is dropped from the view, and the next line is read again
+	// each field is read alone and by its exact name, the last of two members with one name counting, as a JavaScript
+	// or Python client reads an event: a field of another type, or one named in another case, hides no other
+	for data, want := range map[string]string{
+		`{"delta":{"type":"text_delta","text":"a"},"choices":1}`:                           "a",
+		`{"delta":{"type":"text_delta","text":"a","thinking":5}}`:                          "a",
+		`{"delta":{"type":"text_delta","text":"a"},"Delta":{"text":"x"}}`:                  "a",
+		`{"delta":{"text":"a","Text":"x"}}`:                                                "a",
+		`{"delta":"x","delta":"a"}`:                                                        "a",
+		`{"choices":[{"delta":{"content":"a","tool_calls":1}},2,{"delta":"x"}]}`:           "a",
+		`{"choices":[{"delta":{"tool_calls":[{"function":{"name":1,"arguments":"a"}}]}}]}`: "a",
+		`[{"delta":"x"}]`: "",
+		// a start event's text, which the block's deltas are appended to; a done event repeats the whole block
+		`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"a"}}`:                            "a",
+		`{"type":"message_start","message":{"content":[{"type":"text","text":"a"},{"type":"thinking","thinking":"b"}]}}`: "ab",
+		`{"type":"response.output_item.added","item":{"type":"function_call","arguments":"a"}}`:                          "a",
+		`{"type":"response.output_item.done","item":{"type":"function_call","arguments":"x"}}`:                           "",
+		`{"type":"response.completed","response":{"output":[{"content":[{"type":"output_text","text":"x"}]}]}}`:          "",
+		`{"type":"content_block_delta","index":0,"content_block":{"type":"text","text":"x"}}`:                            "",
+	} {
+		if got := string(deltaText([]byte(data))); got != want {
+			t.Errorf("%s: %q, want %q", data, got, want)
+		}
+	}
+	// an event ends at its empty line, the LF of a CRLF with it, even when the LF comes in the next read
 	var s sseText
-	s.feed([]byte("data: " + strings.Repeat("x", maxLine)))
-	if got := string(s.feed([]byte("still the long line\n" + `data: {"delta":"after"}` + "\n"))); got != "after" {
-		t.Fatalf("after a long line: %q", got)
+	s.feed([]byte("data: {}\r\n\r"))
+	if s.end != 11 {
+		t.Fatalf("an event ended by CRLF CR: end %d, want 11", s.end)
+	}
+	if s.feed([]byte("\nx")); s.end != 12 {
+		t.Fatalf("then its LF: end %d, want 12", s.end)
+	}
+	// a line past maxLine fails, though it ends in the same read, and so does an event's data past it
+	if _, why := new(sseText).feed([]byte("data: " + strings.Repeat("x", maxLine) + "\n\n")); why != "event_bytes" {
+		t.Fatalf("a line past maxLine: %q, want event_bytes", why)
+	}
+	data := "data: " + strings.Repeat("x", 1<<20) + "\n"
+	if _, why := new(sseText).feed([]byte(strings.Repeat(data, 5))); why != "event_bytes" {
+		t.Fatalf("an event's data past maxLine: %q, want event_bytes", why)
 	}
 }
 
@@ -80,7 +132,7 @@ func TestSSEText(t *testing.T) {
 // held events pass whole.
 func TestStreamHeldThenReleased(t *testing.T) {
 	e := newEnv(t, nil)
-	resp := e.post(t, "/anthropic/v1/messages", msg("MODE:key-prefix-stream"), nil)
+	resp := e.post(t, "/anthropic/v1/messages", stream(msg("MODE:key-prefix-stream")), nil)
 	b, err := io.ReadAll(resp.Body)
 	if err != nil || resp.StatusCode != 200 || !strings.Contains(string(b), "ends with sk-ant") || !strings.Contains(string(b), "message_stop") {
 		t.Fatalf("%d %v %q", resp.StatusCode, err, b)

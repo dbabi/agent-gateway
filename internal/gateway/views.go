@@ -99,97 +99,170 @@ func hex4(b []byte) (rune, int) {
 	return r, 4
 }
 
-// maxLine bounds the SSE line sseText holds while it waits for the line's end; a longer line is dropped from the
-// view (the raw view still scans it).
+// maxLine bounds what sseText holds while it waits for an event's end: the line it reads and the event's data so
+// far. Past it, feed fails (event_bytes), and the stream is cut: the view could not read the event.
 const maxLine = 4 << 20
 
 // sseText is the text a client assembles from an SSE stream's delta events: Anthropic's delta.text, partial_json and
 // thinking, OpenAI Responses' delta strings, and Chat Completions' choices[].delta content, refusal, and the name
-// and arguments of each tool call and of the deprecated function_call.
-// feed takes raw stream bytes and returns the delta text of the lines they complete.
+// and arguments of each tool call and of the deprecated function_call, each block's after the text its start event
+// carries. It reads the stream as the SSE spec and the SDKs do, whatever the upstream's framing: a line ends at CR,
+// LF or CRLF, and an event's data lines are joined with LF and parsed at the empty line that ends it. A client that
+// parses each data line alone reads them too, so an event whose data lines the two read as different text fails
+// (event_lines): no one text is what both read.
 type sseText struct {
-	line []byte
-	skip bool // the current line passed maxLine
+	line  []byte // the line being read
+	data  []byte // the event's data lines so far, each ended by LF
+	lines int    // how many
+	cr    bool   // the last line ended at a CR: an LF next is part of its end
+	n     int64  // the bytes fed so far
+	end   int64  // where the last event ended: the offset just past its empty line
 }
 
-func (s *sseText) feed(b []byte) []byte {
+// feed takes raw stream bytes and returns the delta text of the events they complete, or why it can't read on: what
+// it holds passed maxLine (event_bytes), or an event's data lines read as two texts (event_lines). Only the new bytes
+// are searched for a line end, so a line open across many reads is not searched again on each (#31).
+func (s *sseText) feed(b []byte) ([]byte, string) {
 	var out []byte
 	for len(b) > 0 {
-		i := bytes.IndexByte(b, '\n')
-		if i < 0 {
-			if !s.skip {
-				s.line = append(s.line, b...)
-				if len(s.line) > maxLine {
-					s.line, s.skip = nil, true
+		if s.cr {
+			s.cr = false
+			if b[0] == '\n' { // the LF of a CRLF
+				b = b[1:]
+				if s.n++; s.end == s.n-1 {
+					s.end = s.n // it ended the event, and goes out with it
 				}
+				continue
 			}
-			return out
 		}
-		if !s.skip {
-			s.line = append(s.line, b[:i]...)
-			out = append(out, deltaText(bytes.TrimSuffix(s.line, []byte("\r")))...)
+		i := bytes.IndexAny(b, "\r\n")
+		if i < 0 {
+			i = len(b)
 		}
-		s.line, s.skip = s.line[:0], false
+		s.line = append(s.line, b[:i]...)
+		if len(s.line)+len(s.data) > maxLine {
+			return out, "event_bytes"
+		}
+		s.n += int64(i)
+		if i == len(b) {
+			break
+		}
+		s.cr = b[i] == '\r'
+		s.n++
 		b = b[i+1:]
+		t, why := s.endLine()
+		if out = append(out, t...); why != "" {
+			return out, why
+		}
 	}
-	return out
+	return out, ""
 }
 
-// deltaText is the delta text of one SSE line, or nil for any other line.
-func deltaText(line []byte) []byte {
-	data, ok := bytes.CutPrefix(line, []byte("data:"))
-	if !ok {
-		return nil
+// endLine reads the line that just ended: a data line adds its value to the event's data, and an empty line ends the
+// event, with the event's delta text.
+func (s *sseText) endLine() ([]byte, string) {
+	line := s.line
+	s.line = s.line[:0]
+	if len(line) == 0 {
+		s.end = s.n
+		return s.dispatch()
 	}
-	var ev struct {
-		Delta   json.RawMessage `json:"delta"`
-		Choices []struct {
-			Delta struct {
-				Content      *string `json:"content"`
-				Refusal      *string `json:"refusal"` // the SDKs join it into message.refusal, as content into message.content
-				FunctionCall call    `json:"function_call"`
-				ToolCalls    []struct {
-					Function call `json:"function"`
-				} `json:"tool_calls"`
-			} `json:"delta"`
-		} `json:"choices"`
+	if name, value, _ := bytes.Cut(line, []byte(":")); string(name) == "data" {
+		s.data = append(append(s.data, value...), '\n')
+		s.lines++
 	}
-	if json.Unmarshal(bytes.TrimSpace(data), &ev) != nil {
-		return nil
+	return nil, ""
+}
+
+// dispatch is the delta text of the event that just ended, as an SDK reads it, joined, and as a client that parses
+// each data line alone reads it: or event_lines, if the two differ. Data that is not one JSON document fails an
+// SDK's parse, and its stream with it, so only the client that reads line by line reads on.
+func (s *sseText) dispatch() ([]byte, string) {
+	defer func() { s.data, s.lines = s.data[:0], 0 }()
+	if s.lines == 0 {
+		return nil, ""
 	}
+	data := s.data[:len(s.data)-1] // the last LF goes, as the spec says
+	if s.lines == 1 {
+		return deltaText(data), ""
+	}
+	var each []byte
+	for _, d := range bytes.Split(data, []byte("\n")) {
+		each = append(each, deltaText(d)...)
+	}
+	if json.Valid(data) && !bytes.Equal(deltaText(data), each) {
+		return nil, "event_lines"
+	}
+	return each, ""
+}
+
+// deltaText is the delta text of one event's data, or the text a start event opens a block with. Each field is read
+// alone, as a JavaScript or Python client reads the fields it knows: one of another type adds nothing and hides none
+// of the others. Names match exactly, and of two members with one name the last counts, as JSON.parse and json.loads
+// read them; encoding/json's structs fold case.
+func deltaText(data []byte) []byte {
+	ev := object(data)
 	var out []byte
-	var s string
-	var d struct {
-		Text, PartialJSON, Thinking string
+	add := func(o map[string]json.RawMessage, names ...string) {
+		for _, n := range names {
+			out = append(out, str(o[n])...)
+		}
 	}
-	switch {
-	case json.Unmarshal(ev.Delta, &s) == nil:
-		out = append(out, s...)
-	case len(ev.Delta) > 0 && json.Unmarshal(ev.Delta, &struct {
-		Text        *string `json:"text"`
-		PartialJSON *string `json:"partial_json"`
-		Thinking    *string `json:"thinking"`
-	}{&d.Text, &d.PartialJSON, &d.Thinking}) == nil:
-		out = append(append(append(out, d.Text...), d.PartialJSON...), d.Thinking...)
+	out = append(out, str(ev["delta"])...)                       // OpenAI Responses
+	add(object(ev["delta"]), "text", "partial_json", "thinking") // Anthropic
+	for _, c := range array(ev["choices"]) {                     // Chat Completions
+		d := object(object(c)["delta"])
+		add(d, "content", "refusal") // the SDKs join refusal into message.refusal, as content into message.content
+		// a tool call's function, and the deprecated function_call: the SDKs join their arguments across deltas,
+		// and the Python SDK their names too
+		add(object(d["function_call"]), "name", "arguments")
+		for _, t := range array(d["tool_calls"]) {
+			add(object(object(t)["function"]), "name", "arguments")
+		}
 	}
-	for _, c := range ev.Choices {
-		if c.Delta.Content != nil {
-			out = append(out, *c.Delta.Content...)
+	// the SDKs start a block's text with the one its start event carries, and append the block's deltas to it. Only
+	// the start events count: a done event repeats a whole block, and response.completed the whole reply.
+	start := func(b []byte) {
+		o := object(b)
+		add(o, "text", "thinking", "arguments")
+		for _, p := range array(o["content"]) {
+			add(object(p), "text")
 		}
-		if c.Delta.Refusal != nil {
-			out = append(out, *c.Delta.Refusal...)
+	}
+	switch str(ev["type"]) {
+	case "message_start": // Anthropic: the content a message starts with
+		for _, b := range array(object(ev["message"])["content"]) {
+			start(b)
 		}
-		out = append(append(out, c.Delta.FunctionCall.Name...), c.Delta.FunctionCall.Arguments...)
-		for _, t := range c.Delta.ToolCalls {
-			out = append(append(out, t.Function.Name...), t.Function.Arguments...)
+	case "content_block_start":
+		start(ev["content_block"])
+	case "response.created": // OpenAI Responses: the output a response starts with
+		for _, b := range array(object(ev["response"])["output"]) {
+			start(b)
 		}
+	case "response.output_item.added":
+		start(ev["item"])
+	case "response.content_part.added":
+		start(ev["part"])
 	}
 	return out
 }
 
-// call is a Chat Completions function call in a delta: a tool call's, or the deprecated function_call. The SDKs join
-// its arguments across deltas, and the Python SDK its name too.
-type call struct {
-	Name      string `json:"name"`
-	Arguments string `json:"arguments"`
+// object, array and str read b as a client that expects that type of value: anything else, or nothing, is empty.
+func object(b []byte) map[string]json.RawMessage {
+	var o map[string]json.RawMessage
+	json.Unmarshal(b, &o)
+	return o
+}
+
+func array(b []byte) []json.RawMessage {
+	var a []json.RawMessage
+	json.Unmarshal(b, &a)
+	return a
+}
+
+func str(b []byte) string {
+	var s string
+	json.Unmarshal(b, &s)
+	return s
 }

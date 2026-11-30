@@ -1,0 +1,14 @@
+# #41 before the fix: an upstream that breaks mid-stream ends the agent's stream cleanly, and an agent that leaves is upstream_cut
+# command: go test -race -count=1 -v -run TestUpstreamCutErrors ./internal/gateway/
+# code: origin/main 2acf6fc internal/gateway/gateway.go, with the #41 test of this commit
+# go: go1.26.11 darwin/arm64, file written 2026-11-30T20:04Z from a run minutes before
+# fake keys only
+
+=== RUN   TestUpstreamCutErrors
+    gateway_test.go:932: an upstream that breaks after a partial tool call: 200, 334 bytes, the agent's read error: <nil>
+    gateway_test.go:934: 200, partial tool call passed true, read error <nil>: want 200, the partial tool call, then a read error
+    gateway_test.go:965: the agent went away mid-stream: outcome upstream_cut, want client_gone
+--- FAIL: TestUpstreamCutErrors (0.05s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.631s
+FAIL

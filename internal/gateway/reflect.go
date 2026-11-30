@@ -3,19 +3,27 @@ package gateway
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"strings"
+
+	"github.com/dbabi/agent-gateway/internal/canary"
 )
 
 // From agentbox internal/keys/reflect.go (github.com/dbabi/agentbox, Apache-2.0, same owner).
 
 // matcher finds the injected key in an upstream reply as it streams: the key itself, its standard and URL-safe
-// base64 at each of the three byte alignments it can sit at inside a longer encoded string, and its percent-encoding
-// with upper- or lowercase hex. It holds back only a tail that could still start a match, so a key split across two
-// chunks is caught, and bytes that can't be part of one pass at once.
+// base64 at each of the three byte alignments it can sit at inside a longer encoded string, its percent-encoding
+// with upper- or lowercase hex, and its hex in either case. It holds back only a tail that could still start one of
+// these, so a key split across two chunks is caught, and bytes that can't be part of one pass at once. A canary
+// scanner of the key also finds it in every form the scanner finds a canary in, which a lenient decoder reads
+// through: split by other bytes, base64 with whitespace in it, hex in any case or with separators. Those it finds
+// but does not hold back.
 type matcher struct {
 	pats [][]byte
 	tail []byte
+	key  string
+	sc   *canary.Scanner // nil if the key can be no canary
 }
 
 func newMatcher(key string) *matcher {
@@ -23,7 +31,7 @@ func newMatcher(key string) *matcher {
 		return &matcher{}
 	}
 	k := []byte(key)
-	m := &matcher{pats: [][]byte{k}}
+	m := &matcher{pats: [][]byte{k}, key: key, sc: canary.New(key)}
 	for _, enc := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
 		for a := range 3 {
 			e := enc.EncodeToString(append(make([]byte, a), k...))
@@ -40,7 +48,8 @@ func newMatcher(key string) *matcher {
 		fmt.Fprintf(&up, "%%%02X", c)
 		fmt.Fprintf(&low, "%%%02x", c)
 	}
-	m.pats = append(m.pats, []byte(up.String()), []byte(low.String()))
+	h := hex.EncodeToString(k)
+	m.pats = append(m.pats, []byte(up.String()), []byte(low.String()), []byte(h), []byte(strings.ToUpper(h)))
 	return m
 }
 
@@ -48,6 +57,12 @@ func newMatcher(key string) *matcher {
 func (m *matcher) feed(b []byte) (out []byte, found bool) {
 	if len(m.pats) == 0 {
 		return b, false
+	}
+	if m.sc != nil {
+		if m.sc.Write(b); m.sc.Hit() {
+			m.tail = nil
+			return nil, true
+		}
 	}
 	buf := append(m.tail, b...)
 	for _, p := range m.pats {
@@ -77,7 +92,7 @@ func (m *matcher) contains(s string) bool {
 			return true
 		}
 	}
-	return false
+	return canary.Scan([]byte(s), m.key)
 }
 
 func (m *matcher) longest() int {

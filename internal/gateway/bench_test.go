@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -59,6 +60,44 @@ func BenchmarkRequestChecks(b *testing.B) {
 				}
 				if e.server.requestCanary(r, ss, body) != "" {
 					b.Fatal("hit")
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkReplyChecks is the reply-side work on about 1 MiB of text, through the gateway from a stand-in with no
+// network: a buffered reply (scanned raw and JSON-unescaped once and twice) and a stream of text deltas (scanned raw,
+// as the joined view, and as each event goes out). Bytes per second is the reply's.
+func BenchmarkReplyChecks(b *testing.B) {
+	line := "lorem ipsum dolor sit amet, consectetur adipiscing elit\n"
+	var sb strings.Builder
+	for sb.Len() < 1<<20 {
+		sb.WriteString(textEvent(line))
+	}
+	esc, _ := json.Marshal(strings.Repeat(line, 1<<20/len(line)))
+	reply := make(chan *http.Response, 1)
+	e := newEnv(&testing.T{}, func(s *Server) {
+		s.Transport = roundTrip(func(*http.Request) (*http.Response, error) { return <-reply, nil })
+	})
+	for _, c := range []struct{ name, ct, body, req string }{
+		{"buffered", "application/json", `{"content":[{"type":"text","text":` + string(esc) + `}]}`, msg("hi")},
+		{"stream", "text/event-stream", sb.String(), stream(msg("hi"))},
+	} {
+		b.Run(c.name, func(b *testing.B) {
+			b.SetBytes(int64(len(c.body)))
+			for b.Loop() {
+				reply <- &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {c.ct}}, Body: io.NopCloser(strings.NewReader(c.body))}
+				r, _ := http.NewRequest("POST", e.gw.URL+"/anthropic/v1/messages", strings.NewReader(c.req))
+				r.Header.Set("X-Api-Key", e.key)
+				resp, err := http.DefaultClient.Do(r)
+				if err != nil {
+					b.Fatal(err)
+				}
+				n, err := io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+				if err != nil || resp.StatusCode != 200 || n != int64(len(c.body)) {
+					b.Fatal(resp.StatusCode, n, err)
 				}
 			}
 		})

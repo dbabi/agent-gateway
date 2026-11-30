@@ -2,12 +2,12 @@
 
 Updated 2026-11-30. v0 is done and public at https://github.com/dbabi/agent-gateway. CI (unit on amd64 and arm64, lint,
 docker build) runs on every push, and the `main` ruleset requires `test` and `lint`. The 12 high-priority findings of
-the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are #44 to #50, #51 (caps past their most are refused),
-#52 (a second `serve` no longer takes a running gateway's socket), #53 (shutdown keeps its 10 s budget with every
-connection slot held) and #57 (`scripts/e2e-cli.sh -record` records only a passing run), each with a regression test
-that failed before its fix, and so are #40 and #54. The other 19 findings are open in
-[milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Work is tracked in issues and on the project board;
-the wiki is synced from `docs/wiki`.
+the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are the medium-priority #41 to #50, #51 (caps past
+their most are refused), #52 (a second `serve` no longer takes a running gateway's socket), #53 (shutdown keeps its
+10 s budget with every connection slot held), #55, #56 and #57 (`scripts/e2e-cli.sh -record` records only a passing
+run), each with a regression test that failed before its fix, and so are #40 and #54. The other 14 findings are open
+in [milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Work is tracked in issues and on the project
+board; the wiki is synced from `docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)
 
@@ -25,9 +25,9 @@ the wiki is synced from `docs/wiki`.
   and tunnel caps, the box-wide connection cap, and listener limits. Canaries are tested raw, split, split across
   numbered lines (`cat -n`, `nl`, `grep -n` with context lines), in `xxd` (`-e` too) and `hexdump -C` dumps (also
   after a piped command), base64, hex, JSON-escaped, in a forwarded header, in a tool input, in a reply body, and in
-  a stream. The real key is tested reflected in a body, base64, a header, and split across SSE events. The audit
-  log is checked for secret values, and an audit failure fails closed. Run `scripts/check.sh`
-  (`results/check-20261130.txt`).
+  a stream. The real key is tested reflected in a body, base64, hex, the other forms the canary scan reads, a header,
+  and split across SSE events. The audit log is checked for secret values, and an audit failure fails closed. Run
+  `scripts/check.sh` (`results/check-20261130.txt`).
 - **The Docker quickstart from README.md, measured in a Lima VM**: Claude Code in a `--network none` container reached
   the stand-in only through the gateway's sockets, and the proxy and gateway probes all answered as expected. Re-run
   on main 99a4968 with the SNI check (#36): TLS that names the allowlisted host passes, plain HTTP in a tunnel is

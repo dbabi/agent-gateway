@@ -238,7 +238,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
-	n, outcome := s.relay(w, q, up.Key, resp)
+	n, outcome := s.relay(r.Context(), w, q, c.Stream, up.Key, resp)
 	s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "status": resp.StatusCode,
 		"outcome": outcome, "bytes": n, "ms": time.Since(q.start).Milliseconds()})
 }
@@ -548,8 +548,10 @@ var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Pro
 // relay sends the vendor's reply on to the agent and returns the bytes it passed and how it ended. A 401 or 403 is
 // upstream{auth} with no upstream byte; Agent-Gateway-* headers go. A reply that carries the real key in any form
 // never reaches the agent: refused if it is found before the head goes out, else the stream is cut. A reply that
-// carries one of the session's canaries is refused or cut the same way.
-func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Response) (int64, string) {
+// carries one of the session's canaries is refused or cut the same way. A stream that is cut, or that breaks
+// upstream, ends broken for the agent too. ctx is the agent's request's: once it is done, a read error means the
+// agent left. stream is whether the request asked for a stream.
+func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, stream bool, key string, resp *http.Response) (int64, string) {
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		log.Printf("%s: upstream %d: the key was refused", q.id, resp.StatusCode)
 		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "auth")
@@ -601,8 +603,9 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 			delete(h, k)
 		}
 	}
-	sse := strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
-	if !sse || resp.StatusCode/100 != 2 {
+	// the request, not the reply's type, says how the agent reads a 2xx reply: an SDK that asked for a stream reads it
+	// as SSE whatever its type, and one that did not reads it as JSON
+	if !stream || resp.StatusCode/100 != 2 {
 		b, err := io.ReadAll(io.LimitReader(resp.Body, s.Caps.MaxReply+1))
 		switch {
 		case err != nil:
@@ -644,11 +647,20 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 	rc := http.NewResponseController(w)
 	rc.Flush()
 	var n, seen int64
-	// the joined text of the delta events, escapes decoded: what the client reads once it joins them
+	// abort ends the stream broken, as a break on the vendor's side would: the agent's read fails, so it can't take
+	// what it got for the whole reply
+	abort := func(outcome string) {
+		s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "status": resp.StatusCode,
+			"outcome": outcome, "bytes": n, "ms": time.Since(q.start).Milliseconds()})
+		panic(http.ErrAbortHandler)
+	}
+	// the joined text of the delta events, what the client reads once it joins them: as each event's JSON decodes it,
+	// for text, and decoded again (jm2, js2), as a tool reads partial_json and arguments, which are JSON
 	var joined sseText
 	jm, js := newMatcher(key), q.session.Scanner()
+	jm2, js2 := newMatcher(key), q.session.Scanner()
+	us := q.session.Scanner() // the events that go out, JSON-unescaped
 	var pending []byte
-	nl := -1 // where pending's last line ends, or -1
 	buf := make([]byte, 32<<10)
 	for {
 		k, err := resp.Body.Read(buf)
@@ -657,41 +669,54 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 			seen += int64(k)
 			sc.Write(buf[:k])
 			out, found := m.feed(buf[:k])
-			lines := joined.feed(buf[:k])
-			if end {
-				lines = append(lines, joined.feed([]byte("\n"))...) // a last line with no newline is read too, before it goes out
+			text, why := joined.feed(buf[:k])
+			if end { // a last line or event with no end is read too, before it goes out
+				t, w := joined.feed([]byte("\n\n"))
+				text, why = append(text, t...), cmp.Or(why, w)
 			}
-			txt := unescapeJSON(lines)
-			_, jfound := jm.feed(txt)
-			js.Write(txt)
+			_, jfound := jm.feed(text)
+			js.Write(text)
+			txt := unescapeJSON(text)
+			_, jfound2 := jm2.feed(txt)
+			js2.Write(txt)
+			// while the joined text ends in what could start the key, its events wait: the event that would
+			// complete it is cut, and the ones before it never reached the agent either. Only whole events go out,
+			// since the joined view reads an event only at its end: the rest of an event waits for it.
+			pending = append(pending, out...)
+			e := min(joined.end-n, int64(len(pending)))
+			switch {
+			case end:
+				pending = append(pending, m.rest()...)
+				e = int64(len(pending)) // nothing can complete the key any more
+			case len(jm.tail) > 0 || len(jm2.tail) > 0:
+				e = 0
+			}
+			// what goes out, as the client's JSON parser reads each event, delta or not (message_start, error), and
+			// as a tool reads OpenAI's tool-call arguments in one (response.completed)
+			esc := false
+			for _, v := range unescapedViews(pending[:e]) {
+				esc = esc || m.contains(string(v))
+				us.Write(v)
+			}
 			cut := ""
 			switch {
-			case found, jfound:
+			case found, jfound, jfound2, esc:
 				cut = "reflect"
-			case sc.Hit() != "", js.Hit() != "":
+			case sc.Hit() != "", js.Hit() != "", js2.Hit() != "", us.Hit() != "":
 				cut = "canary_reply"
+			case why != "": // an event the joined view can't read
+				cut = why
 			case seen > s.Caps.MaxReply:
 				cut = "reply_bytes"
 			}
 			if cut != "" {
 				s.alert(q, cut, "stream")
-				s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "status": resp.StatusCode,
-					"outcome": cut, "bytes": n, "ms": time.Since(q.start).Milliseconds()})
-				panic(http.ErrAbortHandler) // the agent sees a cut stream, never the bytes that held the match
+				abort(cut) // the agent sees a cut stream, never the bytes that held the match
 			}
-			// while the joined text ends in what could start the key, its events wait: the event that would
-			// complete it is cut, and the ones before it never reached the agent either. Only whole lines go out,
-			// since the joined view reads a line only at its end: the rest of a line waits for its newline. Only the
-			// new bytes are searched for one, so a line open across many reads is not searched again on each.
-			if i := bytes.LastIndexByte(out, '\n'); i >= 0 {
-				nl = len(pending) + i
-			}
-			pending = append(pending, out...)
-			if nl >= 0 && len(jm.tail) == 0 {
-				wn, werr := w.Write(pending[:nl+1])
+			if e > 0 {
+				wn, werr := w.Write(pending[:e])
 				n += int64(wn)
-				pending = append(pending[:0], pending[nl+1:]...)
-				nl = -1
+				pending = append(pending[:0], pending[e:]...)
 				if werr != nil {
 					return n, "client_gone"
 				}
@@ -700,19 +725,21 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 		}
 		if err != nil {
 			if !end {
-				log.Printf("%s: stream: %v", q.id, err)
-				return n, "upstream_cut" // what was held back stays held: the stream is broken anyway
+				outcome := "client_gone" // the agent's leaving ended the upstream request
+				if ctx.Err() == nil {
+					outcome = "upstream_cut"
+					log.Printf("%s: stream: %v", q.id, err)
+				}
+				abort(outcome) // what was held back stays held
 			}
 			break
 		}
 	}
-	rest := append(pending, m.rest()...)
-	w.Write(rest)
-	rc.Flush()
-	return n + int64(len(rest)), "ok"
+	return n, "ok"
 }
 
-// alert logs and audits a reply the gateway refused or cut: the real key reflected, a canary, or too many bytes.
+// alert logs and audits a reply the gateway refused or cut: the real key reflected, a canary, too many bytes, or an
+// event the joined view can't read.
 func (s *Server) alert(q *req, reason, where string) {
 	fate := "none of it reached the agent"
 	if where == "stream" {

@@ -548,13 +548,8 @@ The text after `API Error:` names what was refused.
 | `upstream_key` | 502 | The gateway has no real key for that vendor. | Set the key in the gateway's environment, and restart `serve`. |
 
 A reply can be refused too. If it carries the real key or a canary in a form the gateway checks, the agent gets a 502 before any byte of it, or its stream is cut. The gateway logs an `ALERT` line and writes an `alert` record.
-These forms still reach the agent. Each is an open bug:
 
-- The real key in hex ([#55](https://github.com/dbabi/agent-gateway/issues/55)).
-- The real key JSON-escaped, in a stream event that is not a delta, such as `error` or `message_start`. It passes whole, with status 200 ([#56](https://github.com/dbabi/agent-gateway/issues/56)).
-- A decoy that starts with `n`, `t`, `r`, `b` or `f`, right after a backslash in streamed text ([#43](https://github.com/dbabi/agent-gateway/issues/43)).
-
-[FAQ](FAQ.md#where-do-the-real-keys-live) lists more forms of the real key that get through.
+[FAQ](FAQ.md#where-do-the-real-keys-live) lists the forms of the real key that still get through.
 
 ### From the proxy
 

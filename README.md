@@ -6,8 +6,8 @@ A secretless gateway between AI agents and the APIs they call. An agent gets a p
 gateway over a Unix socket or loopback. The gateway:
 
 - **injects the real key.** It holds the real Anthropic and OpenAI keys. The agent never sees them, and a reply that
-  echoes the real key back (raw, base64, percent-encoded, JSON-escaped, or split across SSE events) is refused or cut
-  before the agent sees it.
+  echoes the real key back (raw, base64, percent-encoded, hex, JSON-escaped, or split across SSE events) is refused or
+  cut before the agent sees it.
 - **enforces closed request schemas.** Every object in a Messages, Responses or Chat Completions request has a fixed
   set of allowed keys. URL images, URL PDFs, `mcp_servers`, `container`, `previous_response_id`, file ids and
   vendor-side server tools (web search, web fetch, code execution, ...) are refused unless the policy allows them.
