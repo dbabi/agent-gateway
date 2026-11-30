@@ -192,7 +192,7 @@ The names are `anthropic` and `openai`. Any other name is refused: `config: upst
 
 - The gateway adds the vendor's own path to `base_url`: `/v1/messages`, `/v1/messages/count_tokens`, `/v1/responses`, `/v1/chat/completions` or `/v1/models`.
 - So leave `/v1` out of `base_url`. With `https://api.openai.com/v1`, a request for `/v1/models` goes to `/v1/v1/models`.
-- Each time the gateway opens a new connection to the host, it resolves the host itself. Every answer must be a public address, and the gateway connects only to those addresses. A request on a connection that is already open does no new lookup.
+- Each time the gateway opens a new connection to the host, it resolves the host itself, with a final dot, so the system's DNS search domains never answer for it. Every answer must be a public address, and the gateway connects only to those addresses. A request on a connection that is already open does no new lookup.
 - A host on a private network therefore fails: each request gets 502 `upstream`.
 
 Open bug: `check` accepts an IP address as the host. The gateway connects only to host names, so every request fails with 502 `upstream`, and stderr shows `resolve non_public: an IP literal is no name`. Fix planned: [#66](https://github.com/dbabi/agent-gateway/issues/66).
@@ -429,6 +429,7 @@ Each entry is a host name and a port, such as `registry.npmjs.org:443`.
 At each CONNECT:
 
 - The proxy resolves the name itself. If any answer is not a public address, it refuses the whole name.
+- It looks up the name with a final dot, such as `registry.npmjs.org.`, so the system's DNS search domains never answer for it.
 - It connects only to the addresses it checked. A name that changes its answer after the check is never reached at the new address.
 - After the 200, the tunnel's first record must be a TLS ClientHello whose server name (SNI) is the CONNECT host, within 10 s, or `caps.proxy_idle_s` if that is shorter. Case does not matter. If the server answers with a HelloRetryRequest, the second ClientHello is checked the same way. So every entry must be a TLS port: plain HTTP or SSH inside a tunnel is refused.
 - It relays the tunnel's bytes as they are, that ClientHello first. It never terminates TLS.
@@ -446,10 +447,6 @@ Each refusal carries an `Agent-Gateway-Denial: code=<code>` header:
 | 429 `session_conns`, 503 `too_many_conns` | A cap. See [caps](#caps). |
 
 The proxy cannot see the HTTP `Host` header inside the TLS session. A CDN that routes by that header (domain fronting) can still serve another site through a tunnel. The npm and PyPI hosts in the examples are on shared CDNs.
-
-Open bugs:
-
-- The proxy looks up the name as written, so the system's DNS search domains can answer for it. Fix planned: [#64](https://github.com/dbabi/agent-gateway/issues/64).
 
 ### `require_session`
 

@@ -273,3 +273,13 @@ Each decision, and why. Newest last.
     whole (37), so each batch that goes out, and the rest at the stream's end, is now checked first with its JSON
     escapes decoded once and twice, by the reflect matcher and a canary scanner, as a buffered reply is. It needs no
     hold-back of its own: no byte goes out before its event is checked, and a JSON escape never spans two lines.
+41. **A name is looked up rooted** (#64). `Addrs` asked the resolver for the host as written, and a resolver applies
+    its resolv.conf search list to a name with no final dot: Go's tries `<name>.<search domain>` after the name with
+    the default `ndots:1`, and before it with `ndots:5`, the Kubernetes default. So a search domain's wildcard could
+    answer for an allowlisted host or a vendor: for a name that does not exist, or with `ndots:5` for any name, with a
+    public address that passed the check, or a private one that refused the name. Every tunnel carries TLS (20), and
+    the vendor dial checks the certificate, so such an address could not pass for the host, but the dial went there.
+    Now `Addrs` asks for the name with a final dot, which a resolver tries alone, and a name that ends in one keeps
+    it. `Fixed` (`unsafe_test_hosts`) is still looked up by the name as written. With Go's own resolver and a
+    resolv.conf that has a search list, the bare name was asked under a search domain, and is not now
+    (`results/egress/rooted-dns/`).
