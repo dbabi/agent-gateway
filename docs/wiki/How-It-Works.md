@@ -214,7 +214,7 @@ Once the body is in, `readBody` lifts the read deadline, so a long reply is not 
 1. A `GET` has no body. A `POST` body is valid UTF-8.
 2. `decodeLimited` in [internal/schema/json.go](../../internal/schema/json.go) walks the JSON tokens before it builds anything. The body must be one JSON object with no repeated key at any depth. It may nest at most 64 levels and hold at most 262144 values. Numbers stay exact, so the vendor reads the same body that the gateway checked.
 3. Six fields are refused, whatever their value: `mcp_servers`, `container`, `previous_response_id`, `conversation`, `background` and `prompt`. Each makes the vendor reach out, or keep state that a later request can name.
-4. `urlScan` refuses the keys `url`, `image_url`, `file_url` and `file_id` at any depth. A `data:` URL in `url` or `image_url` passes. The scan skips a client tool's JSON schema and a `tool_use`'s arguments. The agent runs those tools itself, and their traffic goes through the proxy. It also skips output format schemas, and the replayed results of a server tool that the policy allows.
+4. `urlScan` refuses the keys `url`, `image_url`, `file_url` and `file_id` at any depth. A `data:` URL in `url` or `image_url` passes. The scan skips a client tool's JSON schema and a `tool_use`'s arguments, each at its own position only (a `tools` key in `tool_choice` or a citation opens nothing). The agent runs those tools itself, and their traffic goes through the proxy. It also skips output format schemas, and the replayed results of a server tool that the policy allows, where a later turn sends them back: message content and its citations, input items and their annotations.
 5. The endpoint's closed schema (`anthropicBody`, `responsesBody` or `chatBody`) lists each object a request may hold. For each object, it lists the keys allowed and what each value must be.
 6. The model must be on the allowlist: `DefaultModels` in [internal/schema/policy.go](../../internal/schema/policy.go), or `policy.models`, which replaces it. `max_tokens`, `max_output_tokens` and `max_completion_tokens` may not pass the model's limit.
 7. For OpenAI, if `store` is not already `false`, `Validate` sets it to `false` and encodes the body again. So the vendor keeps nothing that a later request could name.
@@ -248,7 +248,6 @@ Every `go test` checks them against the default policy, so a schema change that 
 | Known limit | Issue |
 |---|---|
 | An allowed server tool's own config is not checked, so container ids and file ids pass inside it. | [#46](https://github.com/dbabi/agent-gateway/issues/46) |
-| `tool_choice.tools` is not checked, and the URL scan skips subtrees by key name, not by position. | [#45](https://github.com/dbabi/agent-gateway/issues/45) |
 
 ### 7. Betas
 

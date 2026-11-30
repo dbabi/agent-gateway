@@ -130,3 +130,13 @@ Each decision, and why. Newest last.
     only with `computer_use` allowed. Limit: the vendors' live references could not be opened from this machine, so a
     field a vendor sends that is not listed gets a 400 on the next turn. The least sure are the advisor's redacted
     result and the encrypted code execution result.
+27. **`tool_choice.tools` is a tools list, and the URL scan skips by position** (#45). OpenAI's `allowed_tools`
+    listed any value, so a server tool or an MCP server (`server_url`) passed there under the default policy, and
+    no audit record named it. Its entries now get the same check as the body's own tools list, so a server tool
+    there is the policy's to allow and is recorded; that keeps a server tool usable there when allowed, where
+    names-only references would refuse it. The URL scan skipped any path with a `tools` segment that ended in
+    `parameters` or `input_schema`, and any object typed like a server tool's output wherever it sat. A client
+    tool's schema is now opaque only at its own positions (an entry of the body's tools list, an input item's, or a
+    namespace's, and Chat's `function.parameters`), and a replay is skipped only where the schemas route one
+    (`replayAt`): message content and its citations, input items and their annotations. So a URL under
+    `tool_choice.tools[0].parameters` or in a citation outside those places is refused.

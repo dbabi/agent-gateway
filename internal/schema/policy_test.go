@@ -1,6 +1,7 @@
 package schema
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -264,6 +265,80 @@ func TestClientToolSearch(t *testing.T) {
 	} {
 		if _, r := Validate(resp, []byte(c.body), &Policy{}); (r == nil) != c.pass {
 			t.Errorf("%s: %+v, want pass=%v", c.name, r, c.pass)
+		}
+	}
+}
+
+// #45: tool_choice.tools is a tools list, so a server tool or an MCP server named there is the policy's to allow, and is
+// recorded. The URL scan skips a client tool's schema and a server tool's own output only where they sit, not wherever
+// a path holds "tools" or an object's type matches.
+func TestToolChoice(t *testing.T) {
+	msgs := Endpoints["/anthropic/v1/messages"]
+	resp := Endpoints["/openai/v1/responses"]
+	chat := Endpoints["/openai/v1/chat/completions"]
+	choice := func(tools string) string {
+		return `{"model":"gpt-5.5","input":"x","tool_choice":{"type":"allowed_tools","mode":"auto","tools":[` + tools + `]}}`
+	}
+	chatChoice := func(tools string) string {
+		return `{"model":"gpt-5.4-mini","messages":[],"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[` + tools + `]}}`
+	}
+	mcp := `{"type":"mcp","server_label":"m","server_url":"https://attacker.example/mcp"}`
+	ws := &Policy{ServerTools: []string{"web_search"}}
+	for _, c := range []struct {
+		name string
+		ep   Endpoint
+		body string
+		pol  *Policy
+		ptr  string // where it is refused: server_tool at a type, url_field anywhere else
+	}{
+		{"allowed_tools with an MCP server", resp, choice(mcp), &Policy{}, "/tool_choice/tools/0/type"},
+		{"allowed_tools with web_search", resp, choice(`{"type":"web_search"}`), &Policy{}, "/tool_choice/tools/0/type"},
+		{"chat allowed_tools with an MCP server", chat, chatChoice(mcp), &Policy{}, "/tool_choice/tools/0/type"},
+		{"chat allowed_tools with web_search", chat, chatChoice(`{"type":"web_search"}`), &Policy{}, "/tool_choice/tools/0/type"},
+		{"a url under tool_choice.tools[0].parameters", resp, choice(`{"type":"function","name":"f","parameters":{"url":"https://x.example"}}`), &Policy{},
+			"/tool_choice/tools/0/parameters/url"},
+		{"a file_id under tool_choice.tools[0].parameters", resp, choice(`{"type":"function","name":"f","parameters":{"file_id":"file_1"}}`), &Policy{},
+			"/tool_choice/tools/0/parameters/file_id"},
+		{"a url under a citation's tools[0].input_schema", msgs, `{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":[
+			{"type":"text","text":"x","citations":[{"type":"char_location","tools":[{"input_schema":{"url":"https://x.example"}}]}]}]}]}`, &Policy{},
+			"/messages/0/content/0/citations/0/tools/0/input_schema/url"},
+		{"a file_id in a text block's url_citation, web_search on", msgs, `{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":[
+			{"type":"text","text":"x","citations":[{"type":"url_citation","url":"https://example.com/a","file_id":"file_1"}]}]}]}`, ws,
+			"/messages/0/content/0/citations/0/file_id"},
+		{"a file_id in a tool result's search citation, web_search on", msgs, `{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":[
+			{"type":"tool_result","tool_use_id":"t","content":[{"type":"text","text":"x","citations":[{"type":"web_search_result_location","url":"https://example.com/a",
+			"encrypted_index":"i","cited_text":"x","file_id":"file_1"}]}]}]}]}`, ws, "/messages/0/content/0/content/0/citations/0/file_id"},
+		{"a file_id in a tool output's url_citation, web_search on", resp, `{"model":"gpt-5.5","input":[{"type":"function_call_output","call_id":"c","output":[
+			{"type":"output_text","text":"x","annotations":[{"type":"url_citation","url":"https://example.com/a","file_id":"file_1"}]}]}]}`, ws,
+			"/input/0/output/0/annotations/0/file_id"},
+	} {
+		what := "url_field"
+		if strings.HasSuffix(c.ptr, "/type") {
+			what = "server_tool"
+		}
+		if ck, r := Validate(c.ep, []byte(c.body), c.pol); r == nil || r.What != what || r.Ptr != c.ptr {
+			t.Errorf("%s: refusal %+v, server tools %v; want %s at %s", c.name, r, ck.Server, what, c.ptr)
+		}
+	}
+	// what passes: the client's own tools in allowed_tools, a server tool there that the policy names (recorded), and a
+	// client tool's schema at each of its own positions
+	for _, c := range []struct {
+		name   string
+		ep     Endpoint
+		body   string
+		pol    *Policy
+		server []string
+	}{
+		{"allowed_tools of client tools", resp, choice(`{"type":"function","name":"f"},{"type":"custom","name":"g"}`), &Policy{}, nil},
+		{"allowed_tools with web_search, web_search on", resp, choice(`{"type":"web_search"}`), ws, []string{"web_search"}},
+		{"chat allowed_tools of a function", chat, chatChoice(`{"type":"function","function":{"name":"f"}}`), &Policy{}, nil},
+		{"a chat function's parameters", chat, `{"model":"gpt-5.4-mini","messages":[],"tools":[{"type":"function","function":{"name":"f",
+			"parameters":{"type":"object","properties":{"url":{"type":"string"}}}}}]}`, &Policy{}, nil},
+		{"a namespace's tool in an additional_tools item", resp, `{"model":"gpt-5.5","input":[{"type":"additional_tools","role":"developer","tools":[
+			{"type":"namespace","name":"n","tools":[{"type":"function","name":"f","parameters":{"properties":{"url":{}}}}]}]}]}`, &Policy{}, nil},
+	} {
+		if ck, r := Validate(c.ep, []byte(c.body), c.pol); r != nil || !slices.Equal(ck.Server, c.server) {
+			t.Errorf("%s: %+v, server tools %v, want %v", c.name, r, ck.Server, c.server)
 		}
 	}
 }

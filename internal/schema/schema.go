@@ -356,8 +356,8 @@ func cites(in map[string]replay, allowed func(string) bool) spec {
 
 // The server tools' own output, as a later turn sends it back (#44): from the vendors' references, and the block and
 // item types Claude Code 2.1.332 and Codex 0.172.0 read. Each is closed, and nothing in it is open but a tool call's
-// input: the URL scan skips them, since their URLs and file ids are the vendor's own. opt marks a field the vendor
-// may send as null.
+// input: the URL scan skips them where the schemas route them (replayAt), since their URLs and file ids are the
+// vendor's own. opt marks a field the vendor may send as null.
 var (
 	inlineSource = tagged("source_type", map[string]obj{"base64": {"type": nil, "media_type": str, "data": str},
 		"text": {"type": nil, "media_type": str, "data": str}})
@@ -434,7 +434,6 @@ var (
 	// the client's own screenshot after a computer_call: an input item only when computer_use is allowed
 	computerCallOutput = obj{"type": nil, "id": str, "call_id": str, "status": str, "acknowledged_safety_checks": safetyChecks,
 		"output": obj{"type": oneOf("computer_screenshot"), "image_url": str, "file_id": str}.spec()}
-	replayTables = []map[string]replay{anthropicReplays, anthropicCites, responsesReplays, responsesAnnotations}
 )
 
 // never are request fields refused whatever their value: each makes the vendor reach out, or keep state a later
@@ -450,9 +449,8 @@ var urlKeys = []string{"url", "image_url", "file_url", "file_id"}
 // fetch it: the client runs those tools itself, and their egress goes through the proxy.
 func opaque(p path, pol *Policy) bool {
 	n := len(p)
-	inTools := slices.Contains(p, "tools")
 	switch {
-	case n >= 3 && inTools && (p[n-1] == "input_schema" || p[n-1] == "parameters"), // a client tool's own JSON schema
+	case toolSchema(p),
 		n == 5 && p[0] == "messages" && p[2] == "content" && p[4] == "input", // a tool_use's arguments
 		n == 3 && (p[0] == "output_config" || p[0] == "text") && p[1] == "format" && p[2] == "schema",
 		n == 2 && p[0] == "response_format" && p[1] == "json_schema",
@@ -460,6 +458,38 @@ func opaque(p path, pol *Policy) bool {
 		return true
 	}
 	return false
+}
+
+// toolSchema reports whether p is where a client tool's own JSON schema sits (#45): the input_schema, parameters or
+// function.parameters of an entry in the body's tools list, in an input item's (additional_tools, tool_search_output),
+// or in a namespace's in either. A tools key elsewhere opens nothing: tool_choice.tools only names tools.
+func toolSchema(p path) bool {
+	if len(p) > 2 && (p[0] == "input" || p[0] == "instructions") {
+		p = p[2:]
+	}
+	n := 0
+	for ; len(p) > 2 && p[0] == "tools"; n++ {
+		p = p[2:]
+	}
+	return n > 0 && (len(p) == 1 && (p[0] == "input_schema" || p[0] == "parameters") || len(p) == 2 && p[0] == "function" && p[1] == "parameters")
+}
+
+// replayAt is the table of the replays at p (#45): where the schemas route a server tool's own output, in message
+// content and its text blocks' citations, and in input items and their messages' annotations. nil elsewhere.
+func replayAt(p path) map[string]replay {
+	in := len(p) > 1 && (p[0] == "input" || p[0] == "instructions")
+	msg := len(p) > 3 && p[0] == "messages" && p[2] == "content"
+	switch {
+	case msg && len(p) == 4:
+		return anthropicReplays
+	case msg && len(p) == 6 && p[4] == "citations":
+		return anthropicCites
+	case in && len(p) == 2:
+		return responsesReplays
+	case in && len(p) == 6 && p[2] == "content" && p[4] == "annotations":
+		return responsesAnnotations
+	}
+	return nil
 }
 
 // urlAllowed reports whether the policy lets key k of x, a URL string, through: an image or document block's url
@@ -479,16 +509,16 @@ func urlAllowed(x map[string]any, k string, parent map[string]any, pol *Policy) 
 	return false
 }
 
-// urlScan refuses a URL-bearing key anywhere outside the opaque subtrees and the policy's allowed URL sources. Outside
-// any tools list it also skips the replayed output of a server tool the policy names (replayOf). parent is the object
-// that holds v, if any.
+// urlScan refuses a URL-bearing key anywhere outside the opaque subtrees and the policy's allowed URL sources. It also
+// skips the replayed output of a server tool the policy names, where the schemas route it (replayAt). parent is the
+// object that holds v, if any.
 func urlScan(v any, p path, parent map[string]any, pol *Policy) *Rejection {
 	if opaque(p, pol) {
 		return nil
 	}
 	switch x := v.(type) {
 	case map[string]any:
-		if !slices.Contains(p, "tools") && slices.ContainsFunc(replayTables, func(in map[string]replay) bool { return replayOf(x, in, pol.allowed) != nil }) {
+		if replayOf(x, replayAt(p), pol.allowed) != nil {
 			return nil
 		}
 		for _, k := range sortedKeys(x) {
@@ -607,11 +637,15 @@ var (
 	customTool = obj{"type": nil, "name": str, "description": str, "format": nil}
 	textConfig = obj{"format": obj{"type": oneOf("text", "json_schema", "json_object"), "name": str, "schema": nil, "strict": boolean,
 		"description": str}.spec(), "verbosity": oneOf("low", "medium", "high")}.spec()
-	toolChoiceAny = func(v any, p path) *Rejection {
-		if s, ok := v.(string); ok {
-			return oneOf("auto", "none", "required")(s, p)
+	// OpenAI's tool_choice: allowed_tools names its tools as a tools list does (#45), so a server tool there is the
+	// policy's to allow, and is recorded
+	toolChoiceAny = func(tools spec) spec {
+		return func(v any, p path) *Rejection {
+			if s, ok := v.(string); ok {
+				return oneOf("auto", "none", "required")(s, p)
+			}
+			return obj{"type": oneOf("function", "custom", "allowed_tools"), "name": str, "mode": oneOf("auto", "required"), "tools": tools}.check(v, p)
 		}
-		return obj{"type": oneOf("function", "custom", "allowed_tools"), "name": str, "mode": oneOf("auto", "required"), "tools": list(anyv)}.check(v, p)
 	}
 	reasoning = obj{"effort": oneOf("none", "minimal", "low", "medium", "high", "xhigh"), "summary": oneOf("auto", "concise", "detailed", "none"),
 		"generate_summary": oneOf("auto", "concise", "detailed"), "context": str}.spec()
@@ -678,9 +712,10 @@ func responsesBody(allowed func(string) bool, used *[]string) obj {
 		}
 		return tagged("block_type", items)(v, p)
 	}
+	ts := responsesTools(allowed, used)
 	return obj{"model": str, "instructions": strOr(list(inputItem)), "input": strOr(list(inputItem)),
-		"tools": responsesTools(allowed, used), "client_metadata": strMap,
-		"tool_choice": toolChoiceAny, "parallel_tool_calls": boolean, "reasoning": reasoning, "store": boolean, "stream": boolean,
+		"tools": ts, "client_metadata": strMap,
+		"tool_choice": toolChoiceAny(ts), "parallel_tool_calls": boolean, "reasoning": reasoning, "store": boolean, "stream": boolean,
 		"stream_options": obj{"include_obfuscation": boolean}.spec(), "include": list(oneOf("reasoning.encrypted_content", "message.output_text.logprobs")),
 		"prompt_cache_key": str, "prompt_cache_retention": oneOf("in-memory", "24h"), "text": textConfig, "max_output_tokens": num,
 		"max_tool_calls": num, "temperature": num, "top_p": num, "top_logprobs": num, "metadata": strMap, "truncation": oneOf("auto", "disabled"),
@@ -688,9 +723,10 @@ func responsesBody(allowed func(string) bool, used *[]string) obj {
 }
 
 func chatBody(allowed func(string) bool, used *[]string) obj {
+	ts := tools(map[string]obj{"function": chatTool}, allowed, used)
 	return obj{"model": str, "messages": list(chatMessage), "max_tokens": num, "max_completion_tokens": num, "temperature": num,
 		"top_p": num, "stop": strOr(list(str)), "stream": boolean, "stream_options": obj{"include_usage": boolean, "include_obfuscation": boolean}.spec(),
-		"tools": tools(map[string]obj{"function": chatTool}, allowed, used), "tool_choice": toolChoiceAny, "parallel_tool_calls": boolean,
+		"tools": ts, "tool_choice": toolChoiceAny(ts), "parallel_tool_calls": boolean,
 		"response_format":  obj{"type": oneOf("text", "json_object", "json_schema"), "json_schema": nil}.spec(),
 		"reasoning_effort": oneOf("none", "minimal", "low", "medium", "high", "xhigh"), "store": boolean, "user": str, "seed": num,
 		"frequency_penalty": num, "presence_penalty": num, "logprobs": boolean, "top_logprobs": num, "n": one, "metadata": strMap,
