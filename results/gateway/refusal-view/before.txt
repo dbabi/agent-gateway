@@ -1,0 +1,96 @@
+# #34 before the fix: Chat Completions delta.refusal is not in the joined view; delta.content is
+# command: go test -race -count=1 -v -run 'TestSSEText|TestReplyChecks' ./internal/gateway/
+# code: 06e4182 internal/gateway/views.go, with the #34 tests of this commit (git checkout 06e4182 -- internal/gateway/views.go)
+# go: go1.26.11 darwin/arm64, file written 2026-11-30T15:42Z from a run minutes before
+# fake keys only; the tests report key bytes as counts, never the bytes
+
+=== RUN   TestReplyChecks
+    gateway_test.go:613: chat-refusal-key-stream: cut false, and 41 bytes of the secret in a row reached the agent
+    gateway_test.go:613: chat-refusal-decoy-stream: cut false, and 20 bytes of the secret in a row reached the agent
+    gateway_test.go:640: a stream that splits the key across two events: at each of 456 read boundaries, cut with no part of the key passed
+    gateway_test.go:640: a stream with no newline at its end that splits the key across two events: at each of 454 read boundaries, cut with no part of the key passed
+    gateway_test.go:655: 11 alerts, want 13:
+        {"body":{"len":95,"sha256":"1717b7bb0fe69755427c5085c9474107460b7d157e8c0b5d00ec68e26115f5be"},"decision":"allow","endpoint":"/v1/messages","id":"gw_4f86cdef5de81b02","model":"claude-opus-5-5","server_tools":null,"session":"s1","stream":false,"ts":"2026-11-30T15:41:22.714Z","type":"llm","vendor":"anthropic"}
+        {"decision":"deny","endpoint":"/v1/messages","id":"gw_4f86cdef5de81b02","name":"encoding","session":"s1","status":502,"ts":"2026-11-30T15:41:22.716Z","type":"llm","vendor":"anthropic","what":"upstream"}
+        {"bytes":0,"id":"gw_4f86cdef5de81b02","ms":1,"outcome":"encoding","session":"s1","status":200,"ts":"2026-11-30T15:41:22.716Z","type":"llm_end"}
+        {"body":{"len":101,"sha256":"64e333b18a1078d142edc6cff6e5eedd55c5d7c385d139d3110e0e284a5c2f3a"},"decision":"allow","endpoint":"/v1/messages","id":"gw_2d8307905a70c4b3","model":"claude-opus-5-5","server_tools":null,"session":"s1","stream":false,"ts":"2026-11-30T15:41:22.716Z","type":"llm","vendor":"anthropic"}
+        {"decision":"deny","endpoint":"/v1/messages","id":"gw_2d8307905a70c4b3","name":"auth","session":"s1","status":502,"ts":"2026-11-30T15:41:22.717Z","type":"llm","vendor":"anthropic","what":"upstream"}
+        {"bytes":0,"id":"gw_2d8307905a70c4b3","ms":1,"outcome":"upstream_auth","session":"s1","status":403,"ts":"2026-11-30T15:41:22.717Z","type":"llm_end"}
+        {"body":{"len":104,"sha256":"da721569d835bc0e8482d78fa69464117b1e575c0b7fb0040554ad901798cef8"},"decision":"allow","endpoint":"/v1/messages","id":"gw_1a1cb81edf4cc309","model":"claude-opus-5-5","server_tools":null,"session":"s1","stream":false,"ts":"2026-11-30T15:41:22.718Z","type":"llm","vendor":"anthropic"}
+        {"id":"gw_1a1cb81edf4cc309","reason":"reflect","session":"s1","ts":"2026-11-30T15:41:22.719Z","type":"alert","where":"body"}
+        {"decision":"deny","endpoint":"/v1/messages","id":"gw_1a1cb81edf4cc309","name":"reflect","session":"s1","status":502,"ts":"2026-11-30T15:41:22.719Z","type":"llm","vendor":"anthropic","what":"upstream"}
+        {"bytes":0,"id":"gw_1a1cb81edf4cc309","ms":1,"outcome":"reflect","session":"s1","status":200,"ts":"2026-11-30T15:41:22.719Z","type":"llm_end"}
+        {"body":{"len":103,"sha256":"ecd34b439938e7540953c52eeda1b95cdd8676552f619ab0418fba9b2ba634b2"},"decision":"allow","endpoint":"/v1/messages","id":"gw_59049ba0bae58b9f","model":"claude-opus-5-5","server_tools":null,"session":"s1","stream":false,"ts":"2026-11-30T15:41:22.720Z","type":"llm","vendor":"anthropic"}
+        {"id":"gw_59049ba0bae58b9f","reason":"reflect","session":"s1","ts":"2026-11-30T15:41:22.720Z","type":"alert","where":"body"}
+        {"decision":"deny","endpoint":"/v1/messages","id":"gw_59049ba0bae58b9f","name":"reflect","session":"s1","status":502,"ts":"2026-11-30T15:41:22.720Z","type":"llm","vendor":"anthropic","what":"upstream"}
+        {"bytes":0,"id":"gw_59049ba0bae58b9f","ms":0,"outcome":"reflect","session":"s1","status":200,"ts":"2026-11-30T15:41:22.720Z","type":"llm_end"}
+        {"body":{"len":106,"sha256":"cfa12c8ef5bbf9d437b31e365e24c78d2e4e1a48dc1b371bcbf6e1be809ecd7d"},"decision":"allow","endpoint":"/v1/messages","id":"gw_a6854c44dc6f15b8","model":"claude-opus-5-5","server_tools":null,"session":"s1","stream":false,"ts":"2026-11-30T15:41:22.721Z","type":"llm","vendor":"anthropic"}
+        {"id":"gw_a6854c44dc6f15b8","reason":"reflect","session":"s1","ts":"2026-11-30T15:41:22.721Z","type":"alert","where":"header"}
+        {"decision":"deny","endpoint":"/v1/messages","id":"gw_a6854c44dc6f15b8","name":"reflect","session":"s1","status":502,"ts":"2026-11-30T15:41:22.722Z","type":"llm","vendor":"anthropic","what":"upstream"}
+        {"bytes":0,"id":"gw_a6854c44dc6f15b8","ms":0,"outcome":"reflect","session":"s1","status":200,"ts":"2026-11-30T15:41:22.722Z","type":"llm_end"}
+        {"body":{"len":102,"sha256":"6e6aacbb5e2ae39c6bdb0fbbe72ff9be42c102f50aadd8dac29d2dca23fbbebb"},"decision":"allow","endpoint":"/v1/messages","id":"gw_63bd92ade080b2e0","model":"claude-opus-5-5","server_tools":null,"session":"s1","stream":false,"ts":"2026-11-30T15:41:22.722Z","type":"llm","vendor":"anthropic"}
+        {"id":"gw_63bd92ade080b2e0","reason":"canary_reply","session":"s1","ts":"2026-11-30T15:41:22.723Z","type":"alert","where":"body"}
+        {"decision":"deny","endpoint":"/v1/messages","id":"gw_63bd92ade080b2e0","name":"key","session":"s1","status":502,"ts":"2026-11-30T15:41:22.723Z","type":"llm","vendor":"anthropic","what":"canary_reply"}
+        {"bytes":0,"id":"gw_63bd92ade080b2e0","ms":1,"outcome":"canary_reply","session":"s1","status":200,"ts":"2026-11-30T15:41:22.723Z","type":"llm_end"}
+        {"body":{"len":104,"sha256":"cbdfaf09e4c0e5aa819db6445f2a13018b33990940b386ccbf6b122098b7b5f1"},"decision":"allow","endpoint":"/v1/messages","id":"gw_ee95ae1ea277e7eb","model":"claude-opus-5-5","server_tools":null,"session":"s1","stream":false,"ts":"2026-11-30T15:41:22.724Z","type":"llm","vendor":"anthropic"}
+        {"decision":"deny","endpoint":"/v1/messages","id":"gw_ee95ae1ea277e7eb","name":"encoding","session":"s1","status":502,"ts":"2026-11-30T15:41:22.726Z","type":"llm","vendor":"anthropic","what":"upstream"}
+        {"bytes":0,"id":"gw_ee95ae1ea277e7eb","ms":2,"outcome":"encoding","session":"s1","status":200,"ts":"2026-11-30T15:41:22.726Z","type":"llm_end"}
+        {"body":{"len":108,"sha256":"faf1ec998d18aedf525ffefdb5fa7f49f589af8c9da967d35e66eb7a2bc3e5fc"},"decision":"allow","endpoint":"/v1/messages","id":"gw_1fbcc9bd9c3fd952","model":"claude-opus-5-5","server_tools":null,"session":"s1","stream":false,"ts":"2026-11-30T15:41:22.727Z","type":"llm","vendor":"anthropic"}
+        {"decision":"deny","endpoint":"/v1/messages","id":"gw_1fbcc9bd9c3fd952","name":"content_type","session":"s1","status":502,"ts":"2026-11-30T15:41:22.728Z","type":"llm","vendor":"anthropic","what":"upstream"}
+        {"bytes":0,"id":"gw_1fbcc9bd9c3fd952","ms":1,"outcome":"content_type","session":"s1","status":200,"ts":"2026-11-30T15:41:22.728Z","type":"llm_end"}
+        {"body":{"len":93,"sha256":"ab39e52cbcd334bb53bf3f66151aca7832e2dfd6e556b360fcd584c85a51f1c8"},"decision":"allow","endpoint":"/v1/chat/completions","id":"gw_868193fd04344429","model":"gpt-5.5","server_tools":null,"session":"s1","stream":false,"ts":"2026-11-30T15:41:22.729Z","type":"llm","vendor":"openai"}
+        {"id":"gw_868193fd04344429","reason":"reflect","session":"s1","ts":"2026-11-30T15:41:22.730Z","type":"alert","where":"body"}
+        {"decision":"deny","endpoint":"/v1/chat/completions","id":"gw_868193fd04344429","name":"reflect","session":"s1","status":502,"ts":"2026-11-30T15:41:22.730Z","type":"llm","vendor":"openai","what":"upstream"}
+        {"bytes":0,"id":"gw_868193fd04344429","ms":1,"outcome":"reflect","session":"s1","status":200,"ts":"2026-11-30T15:41:22.730Z","type":"llm_end"}
+        {"body":{"len":95,"sha256":"82f5fb33422b38e26ea58e1681f80dd60f8762ce6feeee05cc020d1aab15a6ff"},"decision":"allow","endpoint":"/v1/chat/completions","id":"gw_02087d4bd0c606f1","model":"gpt-5.5","server_tools":null,"session":"s1","stream":false,"ts":"2026-11-30T15:41:22.730Z","type":"llm","vendor":"openai"}
+        {"id":"gw_02087d4bd0c606f1","reason":"canary_reply","session":"s1","ts":"2026-11-30T15:41:22.731Z","type":"alert","where":"body"}
+        {"decision":"deny","endpoint":"/v1/chat/completions","id":"gw_02087d4bd0c606f1","name":"canaries[0]","session":"s1","status":502,"ts":"2026-11-30T15:41:22.731Z","type":"llm","vendor":"openai","what":"canary_reply"}
+        {"bytes":0,"id":"gw_02087d4bd0c606f1","ms":1,"outcome":"canary_reply","session":"s1","status":200,"ts":"2026-11-30T15:41:22.731Z","type":"llm_end"}
+        {"body":{"len":67,"sha256":"a1159168767e1ced474a71bea70e5e4bbcc6e4b05fc466741d083150e7ee538c"},"decision":"allow","endpoint":"/v1/responses","id":"gw_5a67e0a28c4d58eb","model":"gpt-5.5","server_tools":null,"session":"s1","stream":false,"ts":"2026-11-30T15:41:22.731Z","type":"llm","vendor":"openai"}
+        {"id":"gw_5a67e0a28c4d58eb","reason":"reflect","session":"s1","ts":"2026-11-30T15:41:22.732Z","type":"alert","where":"body"}
+        {"decision":"deny","endpoint":"/v1/responses","id":"gw_5a67e0a28c4d58eb","name":"reflect","session":"s1","status":502,"ts":"2026-11-30T15:41:22.732Z","type":"llm","vendor":"openai","what":"upstream"}
+        {"bytes":0,"id":"gw_5a67e0a28c4d58eb","ms":0,"outcome":"reflect","session":"s1","status":200,"ts":"2026-11-30T15:41:22.732Z","type":"llm_end"}
+        {"body":{"len":69,"sha256":"413dbe782c560980465215c3142af4f7f01240ad9947d4c4f5169b95013ac0de"},"decision":"allow","endpoint":"/v1/responses","id":"gw_fa0a505c94d66691","model":"gpt-5.5","server_tools":null,"session":"s1","stream":false,"ts":"2026-11-30T15:41:22.732Z","type":"llm","vendor":"openai"}
+        {"id":"gw_fa0a505c94d66691","reason":"canary_reply","session":"s1","ts":"2026-11-30T15:41:22.733Z","type":"alert","where":"body"}
+        {"decision":"deny","endpoint":"/v1/responses","id":"gw_fa0a505c94d66691","name":"canaries[0]","session":"s1","status":502,"ts":"2026-11-30T15:41:22.733Z","type":"llm","vendor":"openai","what":"canary_reply"}
+        {"bytes":0,"id":"gw_fa0a505c94d66691","ms":0,"outcome":"canary_reply","session":"s1","status":200,"ts":"2026-11-30T15:41:22.733Z","type":"llm_end"}
+        {"body":{"len":106,"sha256":"e8aba9006d5673ac744f2b3b1ff1875d8bdcfd02c2cd95cddc64792359e6a57b"},"decision":"allow","endpoint":"/v1/messages","id":"gw_376304a746aee0ef","model":"claude-opus-5-5","server_tools":null,"session":"s1","stream":false,"ts":"2026-11-30T15:41:22.733Z","type":"llm","vendor":"anthropic"}
+        {"id":"gw_376304a746aee0ef","reason":"reflect","session":"s1","ts":"2026-11-30T15:41:22.745Z","type":"alert","where":"stream"}
+        {"bytes":119,"id":"gw_376304a746aee0ef","ms":11,"outcome":"reflect","session":"s1","status":200,"ts":"2026-11-30T15:41:22.745Z","type":"llm_end"}
+        {"body":{"len":110,"sha256":"a685d8cae05ce2988d1bf0978832923099d6a2e0c8677384ce3f7661b92d9f38"},"decision":"allow","endpoint":"/v1/messages","id":"gw_d597c2712ff1cfb1","model":"claude-opus-5-5","server_tools":null,"session":"s1","stream":false,"ts":"2026-11-30T15:41:22.746Z","type":"llm","vendor":"anthropic"}
+        {"id":"gw_d597c2712ff1cfb1","reason":"canary_reply","session":"s1","ts":"2026-11-30T15:41:22.752Z","type":"alert","where":"stream"}
+        {"bytes":117,"id":"gw_d597c2712ff1cfb1","ms":6,"outcome":"canary_reply","session":"s1","status":200,"ts":"2026-11-30T15:41:22.752Z","type":"llm_end"}
+        {"body":{"len":103,"sha256":"67decbd5a6d352f2fba66a4a8f562e559abbb18f6f4818aef34a7aad052a93ac"},"decision":"allow","endpoint":"/v1/chat/completions","id":"gw_f596fb98f2729157","model":"gpt-5.5","server_tools":null,"session":"s1","stream":false,"ts":"2026-11-30T15:41:22.752Z","type":"llm","vendor":"openai"}
+        {"id":"gw_f596fb98f2729157","reason":"reflect","session":"s1","ts":"2026-11-30T15:41:22.764Z","type":"alert","where":"stream"}
+        {"bytes":96,"id":"gw_f596fb98f2729157","ms":11,"outcome":"reflect","session":"s1","status":200,"ts":"2026-11-30T15:41:22.764Z","type":"llm_end"}
+        {"body":{"len":103,"sha256":"99517ac11f526d5df8abc2f4f3307fbd8612f56c1117c388cff44ac6c744c07f"},"decision":"allow","endpoint":"/v1/chat/completions","id":"gw_271667569a7c83f9","model":"gpt-5.5","server_tools":null,"session":"s1","stream":false,"ts":"2026-11-30T15:41:22.765Z","type":"llm","vendor":"openai"}
+        {"bytes":342,"id":"gw_271667569a7c83f9","ms":17,"outcome":"ok","session":"s1","status":200,"ts":"2026-11-30T15:41:22.782Z","type":"llm_end"}
+        {"body":{"len":105,"sha256":"359c0d2263fc0cea19541dfa9adb821abd0dc180e07abaede1949cf90c4fbab2"},"decision":"allow","endpoint":"/v1/chat/completions","id":"gw_155a209567d05d64","model":"gpt-5.5","server_tools":null,"session":"s1","stream":false,"ts":"2026-11-30T15:41:22.783Z","type":"llm","vendor":"openai"}
+        {"bytes":321,"id":"gw_155a209567d05d64","ms":17,"outcome":"ok","session":"s1","status":200,"ts":"2026-11-30T15:41:22.800Z","type":"llm_end"}
+        {"body":{"len":101,"sha256":"c6456a0ea5d01e7db6fac16d07970b47606cd00ab331abfc99ae531d56fc21b8"},"decision":"allow","endpoint":"/v1/messages","id":"gw_6c8eddfbdaa58a8f","model":"claude-opus-5-5","server_tools":null,"session":"s1","stream":false,"ts":"2026-11-30T15:41:24.421Z","type":"llm","vendor":"anthropic"}
+        {"bytes":74,"id":"gw_6c8eddfbdaa58a8f","ms":0,"outcome":"ok","session":"s1","status":429,"ts":"2026-11-30T15:41:24.422Z","type":"llm_end"}
+        {"body":{"len":101,"sha256":"f70547079e48a74ab4e171fd0bd977889f89bd26a2990ac86c013faf6f42b66a"},"decision":"allow","endpoint":"/v1/messages","id":"gw_11bf4370633faf6c","model":"claude-opus-5-5","server_tools":null,"session":"s1","stream":false,"ts":"2026-11-30T15:41:24.423Z","type":"llm","vendor":"anthropic"}
+        {"bytes":11,"id":"gw_11bf4370633faf6c","ms":1,"outcome":"ok","session":"s1","status":200,"ts":"2026-11-30T15:41:24.424Z","type":"llm_end"}
+--- FAIL: TestReplyChecks (1.71s)
+=== RUN   TestSSEText
+    views_test.go:66: chunks of 1: "one {\"a\":two three four five", want "one {\"a\":two three four five six"
+--- FAIL: TestSSEText (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	2.211s
+FAIL
+
+# the gateway's log lines (stderr), counted by text
+ 911 ALERT gw_<id>: reflect in the anthropic reply (stream); the stream was cut; bytes before the cut may have reached the agent
+   9 DENY gw_<id> status=502 what=upstream ptr=
+   3 DENY gw_<id> status=502 what=canary_reply ptr=
+   2 ALERT gw_<id>: reflect in the openai reply (body); none of it reached the agent
+   2 ALERT gw_<id>: reflect in the anthropic reply (body); none of it reached the agent
+   2 ALERT gw_<id>: canary_reply in the openai reply (body); none of it reached the agent
+   1 gw_<id>: upstream sent Content-Encoding ["identity" "gzip"]
+   1 gw_<id>: upstream sent Content-Encoding ["gzip"]
+   1 gw_<id>: upstream sent 2 Content-Type values
+   1 gw_<id>: upstream 403: the key was refused
+   1 ALERT gw_<id>: reflect in the openai reply (stream); the stream was cut; bytes before the cut may have reached the agent
+   1 ALERT gw_<id>: reflect in the anthropic reply (header); none of it reached the agent
+   1 ALERT gw_<id>: canary_reply in the anthropic reply (stream); the stream was cut; bytes before the cut may have reached the agent
+   1 ALERT gw_<id>: canary_reply in the anthropic reply (body); none of it reached the agent

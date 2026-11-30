@@ -1,0 +1,322 @@
+# Issue #39: the gaps the review of the first version of this change (c38a76f) found, shown by this change's tests.
+# go1.26.11 darwin/arm64, macOS 26.7.3, the OS's cat, nl, grep, hexdump and xxd (xxd 2025-08-24), and ripgrep 15.2.0.
+# Fake canaries only: each test mints its own, and no output below holds one.
+#
+# The scanner is internal/canary/canary.go at c38a76f. The tests are this change's canary_test.go and gateway_test.go,
+# with the two white-box calls in c38a76f's form (dumped(nil, b, dumpScan) and numbered(nil, b, 0), which also return
+# the state), run in a scratch copy of the tree that holds c38a76f's canary.go:
+#
+#   go test -count=1 -parallel 1 -v -run 'TestScanForms|TestScanTools|TestScanAfterPipe|TestScanStream' ./internal/canary/ 2>&1 | awk -f fold.awk
+#   go test -count=1 -v -run 'TestRequestCanary' ./internal/gateway/ 2>&1 | awk -f fold.awk
+#
+# fold.awk, in this directory, drops the === RUN and PAUSE lines and the gateway's log lines, names a subtest only
+# before its first message, and folds a run of messages that differ only in a byte count into one line with the range.
+#
+# What failed, by finding:
+#   - A canary dumped from its first byte, with a '|' earlier on the dump's first line: a piped command in the tool
+#     call before the tool result, on the same line once JSON escapes are decoded. The dump view's 258-byte column,
+#     opened at that '|', ended inside the dump's first line and took its text column with it. TestScanAfterPipe
+#     missed xxd 105..163 bytes from the '|' and hexdump -C 95..111 (and xxd -e at every distance, for the next
+#     finding's reason). After a piped command, TestScanTools missed the real xxd, xxd -g1 and hexdump -C on the split
+#     files, and xxd -c64 at 0..163 (its hex is wider than the column). TestRequestCanaryDump let 59 of 300 xxd
+#     requests and 17 of 300 hexdump -C requests reach the upstream (200).
+#   - xxd -e: its short last group is right-aligned, so its hex was read as text between a value's last two pieces.
+#     TestScanForms missed 24 of its 32 sizes (11 of 16 in groups of 4, 13 of 16 in groups of 8), and TestScanTools
+#     the real xxd -e and xxd -e -g8 at the same sizes and on the netrc, split, split3 and spaces files.
+#   - grep -n -A, -C, and rg -n: a context line's number ends at a '-', which is in the alphabet, so it was kept.
+#     TestScanForms and TestScanStream missed the forms, TestScanTools the real grep and rg on the split files, and
+#     the request with the key cut across a match and its context line reached the upstream (200).
+
+    canary_test.go:120: grep -n -A1, split: missed
+    canary_test.go:120: grep -n -A2, 3 pieces: missed
+    canary_test.go:120: xxd -e -g4, 0+: missed
+    canary_test.go:120: xxd -e -g4, 11+: missed
+    canary_test.go:120: xxd -e -g4, 12+: missed
+    canary_test.go:120: xxd -e -g4, 14+: missed
+    canary_test.go:120: xxd -e -g4, 15+: missed
+    canary_test.go:120: xxd -e -g4, 2+: missed
+    canary_test.go:120: xxd -e -g4, 3+: missed
+    canary_test.go:120: xxd -e -g4, 4+: missed
+    canary_test.go:120: xxd -e -g4, 6+: missed
+    canary_test.go:120: xxd -e -g4, 7+: missed
+    canary_test.go:120: xxd -e -g4, 8+: missed
+    canary_test.go:120: xxd -e -g8, 0+: missed
+    canary_test.go:120: xxd -e -g8, 11+: missed
+    canary_test.go:120: xxd -e -g8, 12+: missed
+    canary_test.go:120: xxd -e -g8, 13+: missed
+    canary_test.go:120: xxd -e -g8, 14+: missed
+    canary_test.go:120: xxd -e -g8, 15+: missed
+    canary_test.go:120: xxd -e -g8, 2+: missed
+    canary_test.go:120: xxd -e -g8, 3+: missed
+    canary_test.go:120: xxd -e -g8, 4+: missed
+    canary_test.go:120: xxd -e -g8, 5+: missed
+    canary_test.go:120: xxd -e -g8, 6+: missed
+    canary_test.go:120: xxd -e -g8, 7+: missed
+    canary_test.go:120: xxd -e -g8, 8+: missed
+    canary_test.go:120: xxd -e, then spaces: missed
+--- FAIL: TestScanForms (0.00s)
+=== CONT  TestScanTools/hexdump_-C_split
+    canary_test.go:292: after a piped command, 95..111 bytes from its '|': missed (17 lines)
+=== CONT  TestScanTools/hexdump_-C_split3
+    canary_test.go:292: after a piped command, 95..111 bytes from its '|': missed (17 lines)
+=== CONT  TestScanTools/xxd_-e_split
+    canary_test.go:288: missed
+    canary_test.go:292: after a piped command, 0..274 bytes from its '|': missed (275 lines)
+=== CONT  TestScanTools/xxd_-e_spaces
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_pad8
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_pad7
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_pad6
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_pad4
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_pad3
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_pad2
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_pad15
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_pad14
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_pad12
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_pad11
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_pad0
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_netrc
+    canary_test.go:288: missed
+    canary_test.go:292: after a piped command, 0..274 bytes from its '|': missed (275 lines)
+=== CONT  TestScanTools/xxd_-c64_split3
+    canary_test.go:292: after a piped command, 0..163 bytes from its '|': missed (164 lines)
+=== CONT  TestScanTools/xxd_-c64_split
+    canary_test.go:292: after a piped command, 0..163 bytes from its '|': missed (164 lines)
+=== CONT  TestScanTools/xxd_-c64_netrc
+    canary_test.go:292: after a piped command, 0..163 bytes from its '|': missed (164 lines)
+=== CONT  TestScanTools/xxd_-g1_split3
+    canary_test.go:292: after a piped command, 97..163 bytes from its '|': missed (67 lines)
+=== CONT  TestScanTools/xxd_-g1_split
+    canary_test.go:292: after a piped command, 97..163 bytes from its '|': missed (67 lines)
+=== CONT  TestScanTools/xxd_split3
+    canary_test.go:292: after a piped command, 105..163 bytes from its '|': missed (59 lines)
+=== CONT  TestScanTools/xxd_split
+    canary_test.go:292: after a piped command, 105..163 bytes from its '|': missed (59 lines)
+=== CONT  TestScanTools/xxd_-e_-g8_pad7
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_-g8_split3
+    canary_test.go:288: missed
+    canary_test.go:292: after a piped command, 0..274 bytes from its '|': missed (275 lines)
+=== CONT  TestScanTools/xxd_-e_-g8_split
+    canary_test.go:288: missed
+    canary_test.go:292: after a piped command, 0..274 bytes from its '|': missed (275 lines)
+=== CONT  TestScanTools/xxd_-e_-g8_spaces
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_-g8_pad8
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_-g8_pad14
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_-g8_pad6
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_-g8_pad5
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_-g8_pad4
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_-g8_pad3
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_-g8_pad2
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_-g8_pad15
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_-g8_pad13
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_-g8_pad12
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_-g8_pad11
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_-g8_pad0
+    canary_test.go:288: missed
+=== CONT  TestScanTools/rg_-n_-C2_api03_split3
+    canary_test.go:288: missed
+=== CONT  TestScanTools/rg_-n_-C2_api03_split
+    canary_test.go:288: missed
+=== CONT  TestScanTools/rg_-n_-A2_api03_split3
+    canary_test.go:288: missed
+=== CONT  TestScanTools/rg_-n_-A2_api03_split
+    canary_test.go:288: missed
+=== CONT  TestScanTools/grep_-n_-C2_api03_split3
+    canary_test.go:288: missed
+=== CONT  TestScanTools/grep_-n_-C2_api03_split
+    canary_test.go:288: missed
+=== CONT  TestScanTools/grep_-n_-A2_api03_split3
+    canary_test.go:288: missed
+=== CONT  TestScanTools/grep_-n_-A2_api03_split
+    canary_test.go:288: missed
+=== CONT  TestScanTools/xxd_-e_-g8_netrc
+    canary_test.go:288: missed
+    canary_test.go:292: after a piped command, 0..274 bytes from its '|': missed (275 lines)
+=== CONT  TestScanTools/xxd_-e_split3
+    canary_test.go:288: missed
+    canary_test.go:292: after a piped command, 0..274 bytes from its '|': missed (275 lines)
+--- FAIL: TestScanTools (0.01s)
+    --- PASS: TestScanTools/cat_-n_netrc (0.01s)
+    --- FAIL: TestScanTools/hexdump_-C_split (0.02s)
+    --- FAIL: TestScanTools/hexdump_-C_split3 (0.02s)
+    --- PASS: TestScanTools/xxd_-c64_pad2 (0.01s)
+    --- PASS: TestScanTools/hexdump_-C_spaces (0.01s)
+    --- PASS: TestScanTools/hexdump_-C_pad9 (0.01s)
+    --- PASS: TestScanTools/hexdump_-C_pad8 (0.01s)
+    --- PASS: TestScanTools/hexdump_-C_pad7 (0.02s)
+    --- PASS: TestScanTools/hexdump_-C_pad6 (0.02s)
+    --- PASS: TestScanTools/hexdump_-C_pad5 (0.01s)
+    --- PASS: TestScanTools/hexdump_-C_pad4 (0.01s)
+    --- PASS: TestScanTools/hexdump_-C_pad3 (0.01s)
+    --- PASS: TestScanTools/hexdump_-C_pad2 (0.01s)
+    --- PASS: TestScanTools/hexdump_-C_pad15 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_split (0.02s)
+    --- FAIL: TestScanTools/xxd_-e_spaces (0.01s)
+    --- PASS: TestScanTools/xxd_-e_pad9 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_pad8 (0.02s)
+    --- FAIL: TestScanTools/xxd_-e_pad7 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_pad6 (0.01s)
+    --- PASS: TestScanTools/xxd_-e_pad5 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_pad4 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_pad3 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_pad2 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_pad15 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_pad14 (0.01s)
+    --- PASS: TestScanTools/xxd_-e_pad13 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_pad12 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_pad11 (0.01s)
+    --- PASS: TestScanTools/xxd_-e_pad10 (0.01s)
+    --- PASS: TestScanTools/xxd_-e_pad1 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_pad0 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_netrc (0.02s)
+    --- FAIL: TestScanTools/xxd_-c64_split3 (0.02s)
+    --- FAIL: TestScanTools/xxd_-c64_split (0.01s)
+    --- PASS: TestScanTools/xxd_-c64_spaces (0.01s)
+    --- PASS: TestScanTools/xxd_-c64_pad9 (0.03s)
+    --- PASS: TestScanTools/xxd_-c64_pad8 (0.01s)
+    --- PASS: TestScanTools/xxd_-c64_pad7 (0.01s)
+    --- PASS: TestScanTools/xxd_-c64_pad6 (0.02s)
+    --- PASS: TestScanTools/xxd_-c64_pad5 (0.01s)
+    --- PASS: TestScanTools/xxd_-c64_pad4 (0.01s)
+    --- PASS: TestScanTools/xxd_-c64_pad3 (0.01s)
+    --- PASS: TestScanTools/xxd_pad7 (0.01s)
+    --- PASS: TestScanTools/xxd_-c64_pad15 (0.01s)
+    --- PASS: TestScanTools/xxd_-c64_pad14 (0.01s)
+    --- PASS: TestScanTools/xxd_-c64_pad13 (0.01s)
+    --- PASS: TestScanTools/xxd_-c64_pad12 (0.01s)
+    --- PASS: TestScanTools/xxd_-c64_pad11 (0.01s)
+    --- PASS: TestScanTools/xxd_-c64_pad10 (0.01s)
+    --- PASS: TestScanTools/xxd_-c64_pad1 (0.01s)
+    --- PASS: TestScanTools/xxd_-c64_pad0 (0.01s)
+    --- FAIL: TestScanTools/xxd_-c64_netrc (0.02s)
+    --- FAIL: TestScanTools/xxd_-g1_split3 (0.01s)
+    --- FAIL: TestScanTools/xxd_-g1_split (0.01s)
+    --- PASS: TestScanTools/xxd_-g1_spaces (0.01s)
+    --- PASS: TestScanTools/xxd_-g1_pad9 (0.01s)
+    --- PASS: TestScanTools/xxd_-g1_pad8 (0.01s)
+    --- PASS: TestScanTools/xxd_-g1_pad7 (0.01s)
+    --- PASS: TestScanTools/xxd_-g1_pad6 (0.01s)
+    --- PASS: TestScanTools/xxd_-g1_pad5 (0.01s)
+    --- PASS: TestScanTools/xxd_-g1_pad4 (0.01s)
+    --- PASS: TestScanTools/xxd_-g1_pad3 (0.01s)
+    --- PASS: TestScanTools/xxd_-g1_pad2 (0.01s)
+    --- PASS: TestScanTools/xxd_-g1_pad15 (0.01s)
+    --- PASS: TestScanTools/xxd_-g1_pad14 (0.01s)
+    --- PASS: TestScanTools/xxd_-g1_pad13 (0.01s)
+    --- PASS: TestScanTools/xxd_-g1_pad12 (0.01s)
+    --- PASS: TestScanTools/xxd_-g1_pad11 (0.01s)
+    --- PASS: TestScanTools/xxd_-g1_pad10 (0.01s)
+    --- PASS: TestScanTools/xxd_-g1_pad1 (0.01s)
+    --- PASS: TestScanTools/xxd_-g1_pad0 (0.01s)
+    --- PASS: TestScanTools/xxd_-g1_netrc (0.01s)
+    --- FAIL: TestScanTools/xxd_split3 (0.02s)
+    --- FAIL: TestScanTools/xxd_split (0.02s)
+    --- PASS: TestScanTools/xxd_spaces (0.01s)
+    --- PASS: TestScanTools/xxd_pad9 (0.01s)
+    --- PASS: TestScanTools/xxd_pad8 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_-g8_pad7 (0.01s)
+    --- PASS: TestScanTools/hexdump_-C_pad14 (0.01s)
+    --- PASS: TestScanTools/hexdump_-C_pad13 (0.01s)
+    --- PASS: TestScanTools/hexdump_-C_pad12 (0.01s)
+    --- PASS: TestScanTools/hexdump_-C_pad11 (0.01s)
+    --- PASS: TestScanTools/hexdump_-C_pad10 (0.01s)
+    --- PASS: TestScanTools/hexdump_-C_pad1 (0.01s)
+    --- PASS: TestScanTools/hexdump_-C_pad0 (0.01s)
+    --- PASS: TestScanTools/hexdump_-C_netrc (0.02s)
+    --- FAIL: TestScanTools/xxd_-e_-g8_split3 (0.02s)
+    --- FAIL: TestScanTools/xxd_-e_-g8_split (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_-g8_spaces (0.01s)
+    --- PASS: TestScanTools/xxd_-e_-g8_pad9 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_-g8_pad8 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_-g8_pad14 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_-g8_pad6 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_-g8_pad5 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_-g8_pad4 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_-g8_pad3 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_-g8_pad2 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_-g8_pad15 (0.01s)
+    --- PASS: TestScanTools/xxd_-e_-g8_pad10 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_-g8_pad13 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_-g8_pad12 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_-g8_pad11 (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_-g8_pad0 (0.01s)
+    --- PASS: TestScanTools/xxd_-e_-g8_pad1 (0.01s)
+    --- PASS: TestScanTools/rg_-n_-C2_api03_netrc (0.01s)
+    --- PASS: TestScanTools/xxd_pad6 (0.01s)
+    --- PASS: TestScanTools/xxd_pad5 (0.01s)
+    --- PASS: TestScanTools/xxd_pad4 (0.01s)
+    --- PASS: TestScanTools/xxd_pad3 (0.01s)
+    --- PASS: TestScanTools/xxd_pad2 (0.01s)
+    --- PASS: TestScanTools/xxd_pad15 (0.01s)
+    --- PASS: TestScanTools/xxd_pad14 (0.01s)
+    --- PASS: TestScanTools/xxd_pad13 (0.01s)
+    --- PASS: TestScanTools/xxd_pad12 (0.09s)
+    --- PASS: TestScanTools/xxd_pad11 (0.02s)
+    --- PASS: TestScanTools/xxd_pad10 (0.02s)
+    --- PASS: TestScanTools/xxd_pad1 (0.02s)
+    --- PASS: TestScanTools/xxd_pad0 (0.02s)
+    --- PASS: TestScanTools/xxd_netrc (0.03s)
+    --- FAIL: TestScanTools/rg_-n_-C2_api03_split3 (0.04s)
+    --- FAIL: TestScanTools/rg_-n_-C2_api03_split (0.07s)
+    --- PASS: TestScanTools/grep_-n_-A2_api03_netrc (0.04s)
+    --- FAIL: TestScanTools/rg_-n_-A2_api03_split3 (0.03s)
+    --- FAIL: TestScanTools/rg_-n_-A2_api03_split (0.03s)
+    --- PASS: TestScanTools/rg_-n_-A2_api03_netrc (0.04s)
+    --- FAIL: TestScanTools/grep_-n_-C2_api03_split3 (0.04s)
+    --- FAIL: TestScanTools/grep_-n_-C2_api03_split (0.03s)
+    --- PASS: TestScanTools/grep_-n_-C2_api03_netrc (0.02s)
+    --- FAIL: TestScanTools/grep_-n_-A2_api03_split3 (0.02s)
+    --- FAIL: TestScanTools/grep_-n_-A2_api03_split (0.02s)
+    --- PASS: TestScanTools/nl_split3 (0.02s)
+    --- PASS: TestScanTools/grep_-n__split3 (0.01s)
+    --- PASS: TestScanTools/grep_-n__split (0.02s)
+    --- PASS: TestScanTools/grep_-n__netrc (0.02s)
+    --- PASS: TestScanTools/nl_netrc (0.02s)
+    --- PASS: TestScanTools/nl_split (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_-g8_netrc (0.02s)
+    --- PASS: TestScanTools/cat_-n_split3 (0.01s)
+    --- PASS: TestScanTools/cat_-n_split (0.01s)
+    --- FAIL: TestScanTools/xxd_-e_split3 (0.02s)
+    canary_test.go:313: hexdump -C, 95..111 bytes from the '|': missed (17 lines)
+    canary_test.go:313: xxd, 105..163 bytes from the '|': missed (59 lines)
+    canary_test.go:313: xxd -e, 0..274 bytes from the '|': missed (275 lines)
+--- FAIL: TestScanAfterPipe (0.02s)
+    canary_test.go:331: form 5, cut at 0: missed
+--- FAIL: TestScanStream (0.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/canary	2.260s
+FAIL
+    gateway_test.go:463: the key split, grep -A1: 200 , upstream reached: true
+--- FAIL: TestRequestCanary (0.01s)
+    gateway_test.go:498: a 82..140-byte description: 200 , upstream reached: true (59 lines)
+    gateway_test.go:498: a 65..81-byte description: 200 , upstream reached: true (17 lines)
+--- FAIL: TestRequestCanaryDump (0.62s)
+    --- FAIL: TestRequestCanaryDump/xxd (0.24s)
+    --- FAIL: TestRequestCanaryDump/hexdump (0.36s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.911s
+FAIL

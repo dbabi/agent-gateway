@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -37,25 +38,16 @@ func TestServe(t *testing.T) {
 		io.WriteString(w, `{"type":"message","content":[{"type":"text","text":"hi"}]}`)
 	}))
 	defer up.Close()
-	echo, _ := net.Listen("tcp", "127.0.0.1:0")
-	defer echo.Close()
-	go func() {
-		for {
-			c, err := echo.Accept()
-			if err != nil {
-				return
-			}
-			go func() { io.Copy(c, c); c.Close() }()
-		}
-	}()
+	reg := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "registry") }))
+	defer reg.Close()
 	upPort := up.Listener.Addr().(*net.TCPAddr).Port
-	echoPort := echo.Addr().(*net.TCPAddr).Port
+	regPort := reg.Listener.Addr().(*net.TCPAddr).Port
 	key := canary.Mint()
 	sock := filepath.Join(dir, "gw.sock")
 	cfg := fmt.Sprintf(`{"listen":["unix:%s","127.0.0.1:0"],"proxy_listen":["127.0.0.1:0"],"audit_log":"%s/audit.jsonl",
 		"upstreams":{"anthropic":{"base_url":"http://upstream.test:%d","key_env":"AGW_TEST_KEY"}},
 		"unsafe_test_hosts":{"upstream.test":["127.0.0.1"],"registry.test":["127.0.0.1"]},
-		"sessions":[{"name":"s1","key":"%s"}],"proxy":{"allow":["registry.test:%d"]}}`, sock, dir, upPort, key, echoPort)
+		"sessions":[{"name":"s1","key":"%s"}],"proxy":{"allow":["registry.test:%d"]}}`, sock, dir, upPort, key, regPort)
 	p := filepath.Join(dir, "gw.json")
 	os.WriteFile(p, []byte(cfg), 0o600)
 	var b bytes.Buffer
@@ -110,25 +102,24 @@ func TestServe(t *testing.T) {
 		t.Fatalf("through the forwarder: %d", resp.StatusCode)
 	}
 	fl.Close()
-	// the proxy, through a CONNECT with the session key
+	// the proxy, through a CONNECT with the session key, then TLS that names the host
 	pc, err := net.Dial("tcp", addrs["tcp"][1])
 	if err != nil {
 		t.Fatal(err)
 	}
 	auth := base64.StdEncoding.EncodeToString([]byte("x:" + key))
-	fmt.Fprintf(pc, "CONNECT registry.test:%d HTTP/1.1\r\nHost: registry.test\r\nProxy-Authorization: Basic %s\r\n\r\n", echoPort, auth)
-	br := bufio.NewReader(pc)
-	resp, err := http.ReadResponse(br, &http.Request{Method: "CONNECT"})
+	fmt.Fprintf(pc, "CONNECT registry.test:%d HTTP/1.1\r\nHost: registry.test\r\nProxy-Authorization: Basic %s\r\n\r\n", regPort, auth)
+	resp, err := http.ReadResponse(bufio.NewReader(pc), &http.Request{Method: "CONNECT"})
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("CONNECT: %v %v", resp, err)
 	}
-	pc.Write([]byte("ping"))
-	got := make([]byte, 4)
-	io.ReadFull(br, got)
-	pc.Close()
-	if string(got) != "ping" {
-		t.Fatalf("tunnel: %q", got)
+	tc := tls.Client(pc, &tls.Config{ServerName: "registry.test", InsecureSkipVerify: true}) // the stand-in's certificate is httptest's
+	io.WriteString(tc, "GET / HTTP/1.1\r\nHost: registry.test\r\n\r\n")
+	resp, err = http.ReadResponse(bufio.NewReader(tc), nil)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("TLS in the tunnel: %v %v", resp, err)
 	}
+	pc.Close()
 	// 30 refusals before a session, past the 10 a second that get a record each: the count of the rest is written
 	// before the stop record, not by a timer that never fires once serve returns
 	for range 30 {

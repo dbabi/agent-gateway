@@ -21,7 +21,7 @@ It has a gateway for model requests, a CONNECT proxy for package registries, and
 |                    |       |                                      |
 | npm, pip, go, curl |CONNECT| proxy: proxy.sock                    |  TCP
 | proxy password:    |------>| auth, allowlist, DNS check,          |------> allowlisted
-| the session key    |<------| pinned dial, tunnel                  |<------ registries
+| the session key    |<------| pinned dial, SNI check, tunnel       |<------ registries
 +--------------------+       |                                      |
                              | audit.jsonl: one line per decision   |
                              +--------------------------------------+
@@ -227,7 +227,7 @@ Once the body is in, `readBody` lifts the read deadline, so a long reply is not 
 | One of the six fields of check 3 | `field` | 403 | `policy.mcp_servers`, for Anthropic's `mcp_servers` only |
 | The URL of an image or a document | `url_field` | 403 | `policy.url_images`, `policy.url_documents` |
 | Any other URL key, or a file id | `url_field` | 403 | nothing |
-| A server tool | `server_tool` | 403 | `policy.server_tools`, by family (`schema.Families`) |
+| A server tool | `server_tool` | 403 | `policy.server_tools`, by family (`schema.Families`). An `mcp` tool: `policy.mcp_servers`, for Anthropic only |
 | An unknown block, source or tool type | `block_type`, `source_type`, `tool_type` | 403 | nothing |
 | A model not on the allowlist | `model` | 403 | `policy.models` |
 | An output token limit above the model's | `max_tokens` | 403 | `policy.models` |
@@ -242,7 +242,6 @@ Every `go test` checks them against the default policy, so a schema change that 
 
 | Known limit | Issue |
 |---|---|
-| `policy.mcp_servers` also opens OpenAI's hosted `mcp` tool, and its config is not checked. | [#35](https://github.com/dbabi/agent-gateway/issues/35) |
 | An allowed server tool's own config is not checked, so container ids and file ids pass inside it. | [#46](https://github.com/dbabi/agent-gateway/issues/46) |
 | `tool_choice.tools` is not checked, and the URL scan skips subtrees by key name, not by position. | [#45](https://github.com/dbabi/agent-gateway/issues/45) |
 | With `tool_search` allowed, Codex's turn after a search is refused. Other allowed server tools fail on their second turn. | [#44](https://github.com/dbabi/agent-gateway/issues/44) |
@@ -271,29 +270,33 @@ Any other refused value, such as one with upper case or a space, gets only the m
 
 1. The values of the forwarded headers ([step 11](#11-key-injection)), then the checked body, as one stream.
 2. If the body holds a backslash, the body again with its JSON escapes decoded (`unescapeJSON`). That is the body as the vendor's JSON parser reads it.
+3. If that still holds a backslash, the body decoded a second time. That is how a tool reads OpenAI's tool-call arguments: a JSON document inside a JSON string.
 
 Each scan uses a `canary.Set` from `Session.Scanner`, with one scanner for each of the session's canaries.
 A hit gets 403 `canary`.
 The audit record names the canary, `key` or `canaries[0]`, and never holds its value.
 
-A scanner in [internal/canary/canary.go](../../internal/canary/canary.go) reads the data in three views:
+A scanner in [internal/canary/canary.go](../../internal/canary/canary.go) reads the data in five views:
 
 | View | Finds the canary |
 |---|---|
 | Raw | As written, or split by bytes outside the URL-safe alphabet, such as newlines, quotes, `+` or spaces |
+| Numbered | Split across lines that start with a line number: digits after any spaces or tabs, ended by a byte outside the alphabet or by a `-`. That is how `cat -n`, `nl`, `grep -n` on one file (with the lines that `-A`, `-B` or `-C` add) and Claude Code's Read tool print a file. |
+| Hex dump | In the text column of a hex dump, as `xxd` (in any grouping, `-e` too) and `hexdump -C` print it, with the offsets and hex between the pieces dropped. The column starts after a pipe character, or after `: `, hex digits and two spaces, and each of them starts it over. So the first line of a dump inside a JSON string counts too, even after a piped command earlier on that line. A short last group that `xxd -e` right-aligns is read as hex, not text. |
 | Base64 | In standard or URL-safe base64, at each of the 3 byte offsets, with whitespace and padding dropped. So the base64 of a whole file that holds the canary matches too, wrapped at any column. |
 | Hex | In hex of either case, with separators and `0x` or `\x` prefixes dropped |
 
 Each view drops the bytes outside its alphabet. From one write to the next, it keeps a tail of the bytes left.
 Each tail is one byte shorter than the scanner's longest pattern: the hex form, which is twice the canary's length.
+The hex dump view's tail also holds the digits it may still drop as an `xxd -e` group.
 So a canary split across two writes is still found.
 The scanner reads in 64 KiB pieces, so a large body costs about as much memory as a small one.
+Where no line starts with a number, the numbered view keeps what the raw view keeps, so it gets no pass of its own.
 The scan is a detection aid, not a guarantee: a cipher, compression or a reversed string gets past it.
 
 | Known limit | Issue |
 |---|---|
-| Separators made of URL-safe characters, such as `cat -n` line numbers or `xxd` offsets, hide a split canary. | [#39](https://github.com/dbabi/agent-gateway/issues/39) |
-| A JSON escape inside a JSON string inside a JSON string is not decoded. OpenAI tool-call arguments are built that way. | [#32](https://github.com/dbabi/agent-gateway/issues/32) |
+| Other letters or digits between the pieces hide a split canary, such as the file name that `grep -n` prints before each line when it reads several files. So do line numbers or a hex dump around the canary's base64 or hex: only the raw canary is read through them. | — |
 | The scan is the slowest check. One pass for every canary and view is planned. | [#10](https://github.com/dbabi/agent-gateway/issues/10) |
 
 ### 9. Vendor key
@@ -346,12 +349,12 @@ A match found later cuts the stream.
 |---|---|---|
 | 1 | Auth failure: the vendor answered 401 or 403. | 502 `upstream`, with no vendor byte |
 | 2 | Header scan: the vendor's `Agent-Gateway-*` headers are dropped. Every other header value is checked. | 502 `upstream` for the real key, 502 `canary_reply` for a canary, and an alert |
-| 3 | Encoding: `Content-Encoding` must be absent or `identity`. | 502 `upstream` |
+| 3 | Encoding: `Content-Encoding` must be absent or one `identity` value, and `Content-Type` must name at most one type. A client may decode each coding listed, or read the body as any type listed. It reads two `Content-Type` lines as one value, joined by a comma, so a comma refuses the reply too. The type still picks step 5 or 6, not the request's `stream`: a reply labelled `text/event-stream` to a request without `stream` gets the stream checks, while the agent's SDK reads it as JSON ([#42](https://github.com/dbabi/agent-gateway/issues/42), [#56](https://github.com/dbabi/agent-gateway/issues/56)). | 502 `upstream` |
 | 4 | Headers out: every header passes, except the connection-level ones (such as `Connection` and `Transfer-Encoding`), `Content-Length` and `Set-Cookie`. | none |
 | 5 | A buffered reply, one that is not SSE or not a 2xx: the gateway reads it whole, then checks it. | 502 `reply_bytes`, `upstream` or `canary_reply`. A key or a canary also raises an alert. |
 | 6 | A stream, a 2xx SSE reply: the status line goes out first. Each read is checked before it passes. | The stream is cut, and an alert is raised. |
 
-The refusal's audit record tells the 502 `upstream` cases apart by its `name`: `auth`, `reflect` (the real key), `encoding`, `timeout` or `unreachable`.
+The refusal's audit record tells the 502 `upstream` cases apart by its `name`: `auth`, `reflect` (the real key), `encoding`, `content_type`, `timeout` or `unreachable`.
 A vendor error such as a 429 reaches the agent as the vendor sent it, after the same checks.
 
 ### The reflect matcher
@@ -382,8 +385,8 @@ Two encodings sit between those bytes and what the agent reads.
 
 | View | Function | What it undoes |
 |---|---|---|
-| JSON-unescaped | `unescapeJSON` | JSON string escapes: `\n`, `\t`, `\r`, `\b`, `\f`, `\"`, `\\`, `\/` and `\uXXXX`, with surrogate pairs joined. An escape such as `\n` or `\u002d` inside a value breaks the raw form of a key. |
-| SSE-joined | `sseText.feed`, `deltaText` | The split into events. It joins the text of the delta events, as the agent's SDK does: Anthropic's `delta.text`, `delta.partial_json` and `delta.thinking`, OpenAI Responses' string `delta`, and Chat Completions' `choices[].delta.content` and `tool_calls[].function.arguments`. |
+| JSON-unescaped | `unescapeJSON` | JSON string escapes: `\n`, `\t`, `\r`, `\b`, `\f`, `\"`, `\\`, `\/` and `\uXXXX`, with surrogate pairs joined. An escape such as `\n` or `\u002d` inside a value breaks the raw form of a key. A buffered reply and a request body are decoded once and, while escapes are left, a second time (`unescapedViews`): OpenAI's tool-call arguments are a JSON document inside a JSON string. |
+| SSE-joined | `sseText.feed`, `deltaText` | The split into events. It joins the text of the delta events, as the agent's SDK does: Anthropic's `delta.text`, `delta.partial_json` and `delta.thinking`, OpenAI Responses' string `delta`, and Chat Completions' `choices[].delta.content`, `delta.refusal`, `tool_calls[].function.name` and `.arguments`, and the deprecated `function_call.name` and `.arguments`. |
 
 A line longer than 4 MiB is left out of the SSE-joined view. The raw view still scans it.
 
@@ -392,22 +395,26 @@ Where each check runs:
 | Check | Reply headers | Buffered reply | Stream |
 |---|---|---|---|
 | Reflect matcher, raw | yes | yes | yes |
-| Reflect matcher, JSON-unescaped | no | yes | no |
+| Reflect matcher, JSON-unescaped once and twice | no | yes | no |
 | Reflect matcher, SSE-joined and then JSON-unescaped | no | no | yes |
 | Canary scan, raw | yes | yes | yes |
-| Canary scan, JSON-unescaped | no | yes | no |
+| Canary scan, JSON-unescaped once and twice | no | yes | no |
 | Canary scan, SSE-joined and then JSON-unescaped | no | no | yes |
 
 ### Hold-back
 
-In a stream, bytes wait in the gateway in two cases:
+In a stream, bytes wait in the gateway in three cases:
 
 - The raw matcher holds back a tail that could start the real key.
+- Only whole lines go out. The SSE-joined view reads a line only when its newline arrives, so the rest of a line waits for it.
+  A read that ends inside a line passes none of that line.
 - While the SSE-joined text ends in what could start the real key, nothing more goes out.
   If the next event completes the key, the stream is cut, and the held bytes never reach the agent.
   If it does not, the held bytes go out.
 
-When the stream ends, everything held goes out, since nothing can complete the key any more.
+When the stream ends, a last line with no newline is read into the SSE-joined view too.
+If it completes the key, the stream is cut.
+Otherwise everything held goes out, since nothing can complete the key any more.
 
 Canary scans hold nothing back.
 A canary hit cuts the stream, but bytes before the match may already have reached the agent.
@@ -415,6 +422,8 @@ A canary is the agent's own value, so only the detection matters ([DECISIONS.md]
 
 To cut a stream, the gateway writes an `alert` record and the `llm_end` record, then aborts the connection (`http.ErrAbortHandler`).
 The agent's read of the reply fails.
+The `ALERT` line on stderr says that bytes before the cut may have reached the agent.
+For a refused header or buffered reply, it says that none of the reply did.
 
 ### Reply caps
 
@@ -434,7 +443,8 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 | `upstream_auth` | The vendor answered 401 or 403. |
 | `reflect` | The reply held the real key. |
 | `canary_reply` | The reply held a canary. |
-| `encoding` | The vendor sent a compressed reply. |
+| `encoding` | The vendor sent a compressed reply, or more than one `Content-Encoding` value. |
+| `content_type` | The vendor sent more than one `Content-Type` value: two lines, or one line that lists two types. |
 | `reply_bytes` | The reply passed `caps.max_reply_bytes`. |
 | `upstream_read` | Reading a buffered reply failed. |
 | `upstream_cut` | The vendor's stream broke. |
@@ -442,10 +452,6 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 
 | Known limit | Issue |
 |---|---|
-| The hold-back can release part of an SSE line. So the first part of a real key split across two events can reach the agent. | [#31](https://github.com/dbabi/agent-gateway/issues/31) |
-| Buffered replies are decoded one JSON level deep, but OpenAI tool-call arguments need two. | [#32](https://github.com/dbabi/agent-gateway/issues/32) |
-| Only the first `Content-Encoding` value is checked, and every value is forwarded. | [#33](https://github.com/dbabi/agent-gateway/issues/33) |
-| Chat Completions' `delta.refusal` is not in the SSE-joined view. | [#34](https://github.com/dbabi/agent-gateway/issues/34) |
 | A vendor stream that breaks ends the agent's reply as if it were complete. | [#41](https://github.com/dbabi/agent-gateway/issues/41) |
 | The SSE-joined view trusts the vendor's framing. A bare `\r`, an event with several `data:` lines, a long line, or a stream not labelled `text/event-stream` gets past it. | [#42](https://github.com/dbabi/agent-gateway/issues/42) |
 | The stream views decode text deltas twice. A backslash right before a decoy that starts with `n`, `t`, `r`, `b` or `f` hides it. | [#43](https://github.com/dbabi/agent-gateway/issues/43) |
@@ -456,7 +462,7 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 ## The CONNECT proxy
 
 `Proxy.ServeConn` in [internal/egress/proxy.go](../../internal/egress/proxy.go) answers one request on each connection: a tunnel or a refusal.
-The proxy holds no secrets, and it reads no tunnel byte.
+The proxy holds no secrets. Of a tunnel's bytes it reads only the TLS ClientHello and the server's answer to it (twice, if the server asks for a retry).
 With no `proxy_listen` in the config, there is no proxy.
 
 | # | Step | Function | Refusal: status and `code` |
@@ -472,7 +478,8 @@ With no `proxy_listen` in the config, there is no proxy.
 | 9 | [DNS check of every answer](#dns-check-of-every-answer) | `Dialer.Addrs`, `CheckAddr` | 403 `non_public`, 502 `resolve_failed` |
 | 10 | [Pinned dial](#pinned-dial) | `Dialer.Dial` | 502 `dial_failed` |
 | 11 | Audit: a `connect` record with `decision: allow`, before any byte flows | `audit.Log.Write` | 503 `audit_unavailable` |
-| 12 | [Tunnel](#tunnel-and-idle) | `tunnel` | none |
+| 12 | [First record](#first-record-the-tls-server-name): after the 200, a TLS ClientHello whose SNI is the host, and a second one if the server asks for a retry | `peekRecord`, `helloSNI`, `helloRetry` | 403 `sni_mismatch`, inside the tunnel |
+| 13 | [Tunnel](#tunnel-and-idle) | `tunnel` | none |
 
 A proxy refusal is a plain HTTP reply, and the connection then closes.
 `Agent-Gateway-Denial` holds the `code`, and a `what` when there is one. For a CONNECT to `api.openai.com:443`:
@@ -543,10 +550,37 @@ The gateway's vendor connections use the same dialer.
 | The last address tried refused the connection | 502 `dial_failed`, `what=refused` |
 | Anything else, such as no route | 502 `dial_failed`, `what=blocked` |
 
-### Tunnel and idle
+### First record: the TLS server name
 
 After the `connect` record is written, the proxy answers `HTTP/1.1 200 Connection established`.
-`tunnel` then relays bytes both ways.
+A CDN serves many sites on the same addresses, and picks one by the SNI, the server name in the TLS ClientHello.
+So the proxy checks it before it relays a byte.
+
+- It peeks the tunnel's first record: at most 16 KiB, the size limit of a TLS record, within 10 s, or within `caps.proxy_idle_s` if that is shorter.
+- `helloSNI` in [internal/egress/hello.go](../../internal/egress/hello.go) parses it. It must be one whole ClientHello, and its `server_name` extension must hold exactly one `host_name`.
+- That name must be the CONNECT host. Case does not matter, in ASCII only. A trailing dot never matches.
+- The record was peeked, not read, so it goes up as it came.
+- The proxy then peeks the server's first record, within the same time, before it relays it. `helloRetry` reads it. A HelloRetryRequest asks the client for a second ClientHello. That one gets the same check, after at most one ChangeCipherSpec, because OpenSSL's server picks its site again by its name ([results/egress/sni/hrr-openssl.txt](../../results/egress/sni/hrr-openssl.txt)).
+
+Anything else gets 403 `sni_mismatch`, and the proxy closes both connections.
+The refusal is written inside the tunnel. A client that speaks plain HTTP in the tunnel reads it. A TLS client only sees its handshake fail: curl, for example, reports a TLS error, not the 403.
+
+| `what` | The first record |
+|---|---|
+| `not_tls` | Is not a TLS ClientHello: plain HTTP, another protocol, or nothing within the time. Or it is malformed, or split across two records. Or the server's answer to it did not come within the time, or is too short to show whether it asks for a retry. |
+| `no_sni` | Is a ClientHello with no server name. |
+| `ech` | Is a ClientHello with Encrypted ClientHello (ECH). Its outer name says nothing about the encrypted inner one, which is what picks the site. |
+| none | Is a ClientHello for another name. The name is not logged, because the agent picks it. |
+
+Limits of the check:
+
+- Inside the TLS session the proxy sees nothing. An HTTP `Host` header for another site behind the same CDN (domain fronting) stays invisible to it. Whether the CDN serves that site is up to the CDN.
+- Every tunnel must carry TLS. An entry for SSH, or for a plain-HTTP port such as `:80`, cannot work. Checking plain HTTP would need a `Host` header check, which the proxy does not have.
+- The proxy dials the registry before it sees the ClientHello, so a refused tunnel has opened a TCP connection to the allowlisted address. No byte goes up it.
+
+### Tunnel and idle
+
+`tunnel` relays bytes both ways, from where the checks left off: the server's first record down, and whatever the client sent after its ClientHello up.
 The proxy never terminates TLS: the agent's TLS runs end to end with the registry.
 An EOF from one side half-closes the other, so an agent that finished sending still gets its answer.
 An error on either side closes both.
@@ -556,7 +590,6 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 
 | Known limit | Issue |
 |---|---|
-| The proxy never checks the TLS SNI, the host name in the TLS hello. A tunnel to an allowlisted CDN host can reach any other name that CDN serves. | [#36](https://github.com/dbabi/agent-gateway/issues/36) |
 | The idle wait is per direction. A download is cut after 5 minutes in which the agent sent nothing, even while bytes still flow down. | [#47](https://github.com/dbabi/agent-gateway/issues/47) |
 | Connections that send no head hold every connection slot for 30 s, with no session key needed. | [#49](https://github.com/dbabi/agent-gateway/issues/49) |
 | `CheckAddr` passes some IPv6 forms of private IPv4 addresses, and NAT64 prefixes other than `64:ff9b::/96`. | [#50](https://github.com/dbabi/agent-gateway/issues/50) |
@@ -583,8 +616,8 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 | `llm` | The gateway allows or refuses a request. | `id`, `decision`. Allow: `session`, `vendor`, `endpoint`, `model`, `stream`, `server_tools`, `body.sha256`, `body.len`. Refusal: `status`, `what`, `vendor`, and when known `endpoint`, `session`, `ptr`, `name`. Refusals before the session check past 10 a second: only `decision` and `suppressed`, their count, with no `id`. |
 | `llm_end` | The vendor's reply ends. | `id`, `session`, `status` (the vendor's), `outcome`, `bytes` (what reached the agent), `ms` |
 | `alert` | A reply is refused or cut for the real key or a canary, or a stream for its size. | `id`, `session`, `reason` (`reflect`, `canary_reply` or `reply_bytes`), `where` (`header`, `body` or `stream`) |
-| `connect` | The proxy allows or refuses a CONNECT. | `decision`, `session` (empty with no session key). Allow: `entry`, `addr`. Refusal: `code`, and when known `entry`, `what`. |
-| `connect_end` | A tunnel closes. | `session`, `entry`, `up` and `down` (bytes), `ms` |
+| `connect` | The proxy allows or refuses a CONNECT. A tunnel refused at a ClientHello gets a second one, a refusal with `code` `sni_mismatch`, after its allow record. | `decision`, `session` (empty with no session key). Allow: `entry`, `addr`. Refusal: `code`, and when known `entry`, `what`. |
+| `connect_end` | A tunnel closes. A tunnel refused at a ClientHello has none. | `session`, `entry`, `up` and `down` (bytes), `ms` |
 | `audit_redacted` | A record held a forbidden value. | `of`: the `type` of the record it replaced |
 
 `endpoint` is the vendor's own path, such as `/v1/messages`.
@@ -621,11 +654,12 @@ It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway (
 | [internal/schema/json.go](../../internal/schema/json.go) | The JSON depth and value caps | `decodeLimited`, `walkJSON`, `MaxDepth`, `MaxValues` |
 | [internal/gateway/gateway.go](../../internal/gateway/gateway.go) | The request path and the reply relay | `Server.serve`, `readBody`, `requestCanary`, `deny`, `send`, `relay`, `alert`, `DefaultCaps` |
 | [internal/gateway/reflect.go](../../internal/gateway/reflect.go) | The reflect matcher for the real key | `newMatcher`, `feed`, `rest`, `contains` |
-| [internal/gateway/views.go](../../internal/gateway/views.go) | The JSON-unescaped and SSE-joined views | `unescapeJSON`, `sseText.feed`, `deltaText` |
+| [internal/gateway/views.go](../../internal/gateway/views.go) | The JSON-unescaped and SSE-joined views | `unescapeJSON`, `unescapedViews`, `sseText.feed`, `deltaText` |
 | [internal/canary/canary.go](../../internal/canary/canary.go) | Minting canaries, and scanning for them | `Mint`, `Valid`, `New`, `NewSet`, `Set.Hit` |
 | [internal/egress/check.go](../../internal/egress/check.go) | Address checks and allowlist entries | `CheckAddr`, `Private4`, `Private6`, `ParseEntry` |
 | [internal/egress/dial.go](../../internal/egress/dial.go) | DNS in the process, and pinned dialing | `Dialer.Addrs`, `Dialer.Dial`, `Dialer.Transport` |
 | [internal/egress/proxy.go](../../internal/egress/proxy.go) | The CONNECT proxy | `Proxy.Serve`, `Proxy.ServeConn`, `proxyKey`, `tunnel`, `refuse` |
+| [internal/egress/hello.go](../../internal/egress/hello.go) | A tunnel's first record and its SNI, and whether the server asks for a retry. New code, not from agentbox. | `peekRecord`, `helloSNI`, `helloRetry`, `tlsReader` |
 | [internal/audit/audit.go](../../internal/audit/audit.go) | The audit log | `Open`, `Forbid`, `Write`, `ErrSecret` |
 | [scripts/](../../scripts/) | `check.sh`, `e2e-cli.sh`, `docker-quickstart.sh`, `bench.sh`, and the Lima VM config in `vm/` | |
 | [examples/docker/](../../examples/docker/) | The Docker quickstart's config, agent image and entrypoint | |

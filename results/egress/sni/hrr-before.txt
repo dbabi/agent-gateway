@@ -1,0 +1,14 @@
+# go test -race -count=1 -v -run '^TestSNIHelloRetry$' ./internal/egress/
+# branch issue-36-proxy-sni at 5ddf3ff (internal/egress/proxy.go unfixed) with this fix's hello.go and tests; go version go1.26.11 darwin/arm64
+=== RUN   TestSNIHelloRetry
+2026/11/30 09:35:29 http: TLS handshake error from 127.0.0.1:51119: tls: received record with version 301 when expecting version 303
+    egress_test.go:498: a retry for api.openai.com: <nil> malformed HTTP response "\x14\x03\x03\x00\x01\x01\x15\x03\x03\x00\x02\x02F", want 403 code=sni_mismatch
+    egress_test.go:500: audit log:
+        {"addr":"127.0.0.1:51113","decision":"allow","entry":"pub.example:443","session":"s1","ts":"2026-11-30T16:35:29.703Z","type":"connect"}
+        {"down":1680,"entry":"pub.example:443","ms":7,"session":"s1","ts":"2026-11-30T16:35:29.711Z","type":"connect_end","up":1942}
+        {"addr":"127.0.0.1:51113","decision":"allow","entry":"pub.example:443","session":"s1","ts":"2026-11-30T16:35:29.712Z","type":"connect"}
+    egress_test.go:502: 0 sni_mismatch records, want 1
+--- FAIL: TestSNIHelloRetry (0.02s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.942s
+FAIL

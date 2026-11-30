@@ -267,12 +267,16 @@ func (s *Server) requestCanary(r *http.Request, ss *session.Session, body []byte
 	if h := sc.Hit(); h != "" {
 		return h
 	}
-	if bytes.IndexByte(body, '\\') < 0 {
-		return "" // no escape: the decoded view is the same bytes
+	// the body as the vendor's JSON parser reads it (escapes such as \n decoded), and as a tool reads the tool-call
+	// arguments in it (decoded again)
+	for _, v := range unescapedViews(body) {
+		u := ss.Scanner()
+		u.Write(v)
+		if h := u.Hit(); h != "" {
+			return h
+		}
 	}
-	u := ss.Scanner() // the body as the vendor's JSON parser reads it: escapes such as \n decoded
-	u.Write(unescapeJSON(body))
-	return u.Hit()
+	return ""
 }
 
 // capError is a cap a request body passed.
@@ -561,10 +565,19 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 		s.deny(w, q, http.StatusBadGateway, "canary_reply", "", "", slot)
 		return 0, "canary_reply"
 	}
-	if enc := resp.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
+	// every value goes to the agent, so every value is checked: a client may decode each coding listed, or read the
+	// body as any type listed
+	if enc := resp.Header.Values("Content-Encoding"); len(enc) > 1 || len(enc) == 1 && !strings.EqualFold(enc[0], "identity") {
 		log.Printf("%s: upstream sent Content-Encoding %q", q.id, enc)
 		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "encoding") // it was asked for identity, and can't be scanned
 		return 0, "encoding"
+	}
+	// a client reads two lines as one value, joined by a comma, so one line that lists two types is refused too (and
+	// so is a comma in a quoted parameter, which no vendor sends)
+	if ct := strings.Join(resp.Header.Values("Content-Type"), ","); strings.Contains(ct, ",") {
+		log.Printf("%s: upstream sent %d Content-Type values", q.id, strings.Count(ct, ",")+1)
+		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "content_type") // the checks read the body as one type only
+		return 0, "content_type"
 	}
 	h := w.Header()
 	for k, vs := range resp.Header {
@@ -590,16 +603,22 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 			s.deny(w, q, http.StatusBadGateway, "reply_bytes", "", "", "")
 			return 0, "reply_bytes"
 		}
-		if out, found := m.feed(b); found || m.contains(string(out)) || m.contains(string(unescapeJSON(b))) {
+		// b as sent, as the client's JSON parser reads it, and as a tool reads OpenAI's tool-call arguments in it
+		views := append([][]byte{b}, unescapedViews(b)...)
+		if slices.ContainsFunc(views, func(v []byte) bool { return m.contains(string(v)) }) {
 			clear()
 			s.alert(q, "reflect", "body")
 			s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "reflect")
 			return 0, "reflect"
 		}
 		sc.Write(b)
-		u := q.session.Scanner()
-		u.Write(unescapeJSON(b))
-		if slot := cmp.Or(sc.Hit(), u.Hit()); slot != "" {
+		slot := sc.Hit()
+		for _, v := range views[1:] {
+			u := q.session.Scanner()
+			u.Write(v)
+			slot = cmp.Or(slot, u.Hit())
+		}
+		if slot != "" {
 			clear()
 			s.alert(q, "canary_reply", "body")
 			s.deny(w, q, http.StatusBadGateway, "canary_reply", "", "", slot)
@@ -618,14 +637,20 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 	var joined sseText
 	jm, js := newMatcher(key), q.session.Scanner()
 	var pending []byte
+	nl := -1 // where pending's last line ends, or -1
 	buf := make([]byte, 32<<10)
 	for {
 		k, err := resp.Body.Read(buf)
-		if k > 0 {
+		end := errors.Is(err, io.EOF)
+		if k > 0 || end {
 			seen += int64(k)
 			sc.Write(buf[:k])
 			out, found := m.feed(buf[:k])
-			txt := unescapeJSON(joined.feed(buf[:k]))
+			lines := joined.feed(buf[:k])
+			if end {
+				lines = append(lines, joined.feed([]byte("\n"))...) // a last line with no newline is read too, before it goes out
+			}
+			txt := unescapeJSON(lines)
 			_, jfound := jm.feed(txt)
 			js.Write(txt)
 			cut := ""
@@ -644,12 +669,18 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 				panic(http.ErrAbortHandler) // the agent sees a cut stream, never the bytes that held the match
 			}
 			// while the joined text ends in what could start the key, its events wait: the event that would
-			// complete it is cut, and the ones before it never reached the agent either
+			// complete it is cut, and the ones before it never reached the agent either. Only whole lines go out,
+			// since the joined view reads a line only at its end: the rest of a line waits for its newline. Only the
+			// new bytes are searched for one, so a line open across many reads is not searched again on each.
+			if i := bytes.LastIndexByte(out, '\n'); i >= 0 {
+				nl = len(pending) + i
+			}
 			pending = append(pending, out...)
-			if len(jm.tail) == 0 && len(pending) > 0 {
-				wn, werr := w.Write(pending)
+			if nl >= 0 && len(jm.tail) == 0 {
+				wn, werr := w.Write(pending[:nl+1])
 				n += int64(wn)
-				pending = pending[:0]
+				pending = append(pending[:0], pending[nl+1:]...)
+				nl = -1
 				if werr != nil {
 					return n, "client_gone"
 				}
@@ -657,7 +688,7 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 			}
 		}
 		if err != nil {
-			if !errors.Is(err, io.EOF) {
+			if !end {
 				log.Printf("%s: stream: %v", q.id, err)
 				return n, "upstream_cut" // what was held back stays held: the stream is broken anyway
 			}
@@ -672,6 +703,10 @@ func (s *Server) relay(w http.ResponseWriter, q *req, key string, resp *http.Res
 
 // alert logs and audits a reply the gateway refused or cut: the real key reflected, a canary, or too many bytes.
 func (s *Server) alert(q *req, reason, where string) {
-	log.Printf("ALERT %s: %s in the %s reply (%s); none of it reached the agent", q.id, reason, q.vendor, where)
+	fate := "none of it reached the agent"
+	if where == "stream" {
+		fate = "the stream was cut; bytes before the cut may have reached the agent"
+	}
+	log.Printf("ALERT %s: %s in the %s reply (%s); %s", q.id, reason, q.vendor, where, fate)
 	s.Audit.Write(map[string]any{"type": "alert", "id": q.id, "session": q.session.Name, "reason": reason, "where": where})
 }

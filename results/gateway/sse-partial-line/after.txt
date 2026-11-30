@@ -1,0 +1,23 @@
+# #31 after the fix: only whole lines go out, and a last line with no newline is read before the rest goes out
+# command: go test -race -count=1 -v -run TestReplyChecks ./internal/gateway/
+# code: branch issue-31-gateway-relay, the commit that adds this file
+# go: go1.26.11 darwin/arm64, file written 2026-11-30T15:24Z from a run minutes before
+# fake keys only; the tests report key bytes as counts, never the bytes
+
+=== RUN   TestReplyChecks
+    gateway_test.go:543: a stream with no newline at its end that splits the key across two events: at each of 454 read boundaries, cut with no part of the key passed
+    gateway_test.go:543: a stream that splits the key across two events: at each of 456 read boundaries, cut with no part of the key passed
+--- PASS: TestReplyChecks (3.04s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	4.955s
+
+# the gateway's log lines (stderr), counted by text
+ 911 ALERT gw_<id>: reflect in the anthropic reply (stream); the stream was cut; bytes before the cut may have reached the agent
+   5 DENY gw_<id> status=502 what=upstream ptr=
+   2 ALERT gw_<id>: reflect in the anthropic reply (body); none of it reached the agent
+   1 gw_<id>: upstream sent Content-Encoding "gzip"
+   1 gw_<id>: upstream 403: the key was refused
+   1 DENY gw_<id> status=502 what=canary_reply ptr=
+   1 ALERT gw_<id>: reflect in the anthropic reply (header); none of it reached the agent
+   1 ALERT gw_<id>: canary_reply in the anthropic reply (stream); the stream was cut; bytes before the cut may have reached the agent
+   1 ALERT gw_<id>: canary_reply in the anthropic reply (body); none of it reached the agent

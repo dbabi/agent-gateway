@@ -1,0 +1,384 @@
+# Issue #39: what the two new views (numbered lines, hex dump text) cost, measured with the existing benchmarks.
+#
+# Two test binaries of ./internal/gateway/, run in turns so the host's load (another 20 to 60 processes on this M5 Pro)
+# hits both alike: "before" is origin/main 1810474, "after" is this change. Each turn is
+#   <binary> -test.run '^$' -test.bench . -test.benchtime 2s -test.count 1
+# 5 turns each. The binaries were built with `go test -c` from each tree, go1.26.11 darwin/arm64.
+#
+# Part 1 is BenchmarkRequestChecks and BenchmarkRoundTrip as committed. Their body has no line breaks once unescaped,
+# like most of a real request, so the numbered view never runs a pass of its own there.
+# Part 2 was meant as the worst case, run from a scratch copy of each tree (not committed): BenchmarkRequestChecks with
+# its body changed so that every line of the unescaped body starts with a cat -n line number. It is not: part 3.
+#
+# Medians of the 5 turns, MB/s of body (higher is faster):
+#
+#                                   8 KiB             1 MiB             16 MiB
+#   part 1, as committed            19.41 -> 18.21    20.43 -> 19.58    19.91 -> 19.66    (1 to 6% slower)
+#   part 2, every line numbered     21.15 -> 18.22    22.42 -> 19.11    26.09 -> 22.15    (about 15% slower)
+#
+# Part 2 is not the worst case, as the review of c38a76f found. A numbered line that also holds a '|', as the Read tool
+# shows a markdown table, makes the dump view keep the rest of the line as well, so both new views run a pass of their
+# own. Part 3 times the scanner alone with BenchmarkScan, committed with the review's fixes: such text scans at about
+# 0.6 of main's speed (1.7 times as long), numbered lines alone at about 0.7, and prose at about 0.87. Part 2's 15% is
+# the whole request check: only its unescaped scan sees the line breaks, and the schema check is timed too. The
+# review's fixes cost the same as c38a76f.
+#
+# BenchmarkRoundTrip (one small request) is noise on this host: from turn to turn via-gateway moves by up to 2x and
+# direct by 1.5x, and the after binary has the lower median (513 vs 661 us via the gateway).
+# The numbered view skips its pass where it would keep just what the raw view keeps, and the dump view jumps from one
+# '|' or ':' to the next, so text without line numbers or dumps costs little more than before.
+
+## Part 1: the committed benchmarks
+
+# for i in 1..5: gateway-before.test then gateway-after.test, each: -test.run '^$' -test.bench . -test.benchtime 2s -test.count 1
+# before = origin/main 1810474; after = issue-39-canary-separators (5 views instead of 3)
+cpu: Apple M5 Pro, 18 cores
+load before:  8:52  up 1 day, 21:13, 2 users, load averages: 21.60 21.77 25.87
+before BenchmarkRoundTrip/via-gateway-18         	    3655	    563464 ns/op
+before BenchmarkRoundTrip/direct-18              	   10000	    204626 ns/op
+before BenchmarkRequestChecks/8KiB-18            	    5374	    491045 ns/op	  17.42 MB/s
+before BenchmarkRequestChecks/1024KiB-18         	      48	  55932411 ns/op	  19.42 MB/s
+before BenchmarkRequestChecks/16384KiB-18        	       3	 914690819 ns/op	  19.00 MB/s
+after BenchmarkRoundTrip/via-gateway-18         	    3769	    596677 ns/op
+after BenchmarkRoundTrip/direct-18              	   10000	    214104 ns/op
+after BenchmarkRequestChecks/8KiB-18            	    4576	    469624 ns/op	  18.21 MB/s
+after BenchmarkRequestChecks/1024KiB-18         	      44	  62576705 ns/op	  17.36 MB/s
+after BenchmarkRequestChecks/16384KiB-18        	       3	 846379583 ns/op	  20.53 MB/s
+before BenchmarkRoundTrip/via-gateway-18         	    3050	    742302 ns/op
+before BenchmarkRoundTrip/direct-18              	   14704	    166098 ns/op
+before BenchmarkRequestChecks/8KiB-18            	    5552	    436140 ns/op	  19.61 MB/s
+before BenchmarkRequestChecks/1024KiB-18         	      46	  49712827 ns/op	  21.85 MB/s
+before BenchmarkRequestChecks/16384KiB-18        	       3	 825952445 ns/op	  21.04 MB/s
+after BenchmarkRoundTrip/via-gateway-18         	    4350	    513040 ns/op
+after BenchmarkRoundTrip/direct-18              	   10000	    205466 ns/op
+after BenchmarkRequestChecks/8KiB-18            	    5128	    515627 ns/op	  16.59 MB/s
+after BenchmarkRequestChecks/1024KiB-18         	      44	  55479815 ns/op	  19.58 MB/s
+after BenchmarkRequestChecks/16384KiB-18        	       3	 890965861 ns/op	  19.50 MB/s
+before BenchmarkRoundTrip/via-gateway-18         	    3954	    594314 ns/op
+before BenchmarkRoundTrip/direct-18              	   12792	    191822 ns/op
+before BenchmarkRequestChecks/8KiB-18            	    5042	    440623 ns/op	  19.41 MB/s
+before BenchmarkRequestChecks/1024KiB-18         	      42	  58389507 ns/op	  18.60 MB/s
+before BenchmarkRequestChecks/16384KiB-18        	       3	 917934931 ns/op	  18.93 MB/s
+after BenchmarkRoundTrip/via-gateway-18         	    4562	    505362 ns/op
+after BenchmarkRoundTrip/direct-18              	   10000	    202885 ns/op
+after BenchmarkRequestChecks/8KiB-18            	    5145	    465745 ns/op	  18.37 MB/s
+after BenchmarkRequestChecks/1024KiB-18         	      49	  53191501 ns/op	  20.42 MB/s
+after BenchmarkRequestChecks/16384KiB-18        	       3	 883926722 ns/op	  19.66 MB/s
+before BenchmarkRoundTrip/via-gateway-18         	    3774	    660742 ns/op
+before BenchmarkRoundTrip/direct-18              	    9621	    246715 ns/op
+before BenchmarkRequestChecks/8KiB-18            	    5440	    440787 ns/op	  19.41 MB/s
+before BenchmarkRequestChecks/1024KiB-18         	      51	  51191464 ns/op	  21.22 MB/s
+before BenchmarkRequestChecks/16384KiB-18        	       3	 861096708 ns/op	  20.18 MB/s
+after BenchmarkRoundTrip/via-gateway-18         	    4506	    616212 ns/op
+after BenchmarkRoundTrip/direct-18              	   12219	    189206 ns/op
+after BenchmarkRequestChecks/8KiB-18            	    4992	    475065 ns/op	  18.01 MB/s
+after BenchmarkRequestChecks/1024KiB-18         	      45	  56930630 ns/op	  19.08 MB/s
+after BenchmarkRequestChecks/16384KiB-18        	       3	 864869695 ns/op	  20.09 MB/s
+before BenchmarkRoundTrip/via-gateway-18         	    3324	    723452 ns/op
+before BenchmarkRoundTrip/direct-18              	   13809	    167121 ns/op
+before BenchmarkRequestChecks/8KiB-18            	    5667	    439709 ns/op	  19.45 MB/s
+before BenchmarkRequestChecks/1024KiB-18         	      48	  53168890 ns/op	  20.43 MB/s
+before BenchmarkRequestChecks/16384KiB-18        	       3	 872741820 ns/op	  19.91 MB/s
+after BenchmarkRoundTrip/via-gateway-18         	    5977	    373860 ns/op
+after BenchmarkRoundTrip/direct-18              	   15808	    164422 ns/op
+after BenchmarkRequestChecks/8KiB-18            	    5408	    443612 ns/op	  19.28 MB/s
+after BenchmarkRequestChecks/1024KiB-18         	      45	  51926103 ns/op	  20.92 MB/s
+after BenchmarkRequestChecks/16384KiB-18        	       3	 897507222 ns/op	  19.36 MB/s
+load after:  8:54  up 1 day, 21:16, 2 users, load averages: 29.78 24.72 26.47
+
+## Part 2: every line numbered (scratch copy)
+
+# BenchmarkRequestChecks, its body changed (scratch copy, not committed) from
+#   strings.Repeat("lorem ipsum dolor sit amet\\\\n", n/28)   to   strings.Repeat("     1\\tlorem ipsum dolor sit amet\\n", n/35)
+# so the unescaped view sees a line number on every line. for i in 1..5: numbered-before.test then numbered-after.test,
+# each: -test.run '^$' -test.bench RequestChecks -test.benchtime 2s -test.count 1
+cpu: Apple M5 Pro, 18 cores
+load before:  8:54  up 1 day, 21:16, 2 users, load averages: 27.68 24.43 26.35
+before BenchmarkRequestChecks/8KiB-18         	    5264	    462287 ns/op	  18.41 MB/s
+before BenchmarkRequestChecks/1024KiB-18      	      48	  54433226 ns/op	  19.82 MB/s
+before BenchmarkRequestChecks/16384KiB-18     	       3	 776290083 ns/op	  22.23 MB/s
+after BenchmarkRequestChecks/8KiB-18         	    4866	    508218 ns/op	  16.74 MB/s
+after BenchmarkRequestChecks/1024KiB-18      	      40	  57061292 ns/op	  18.90 MB/s
+after BenchmarkRequestChecks/16384KiB-18     	       3	 800191889 ns/op	  21.57 MB/s
+before BenchmarkRequestChecks/8KiB-18         	    7603	    336189 ns/op	  25.31 MB/s
+before BenchmarkRequestChecks/1024KiB-18      	      51	  48099739 ns/op	  22.42 MB/s
+before BenchmarkRequestChecks/16384KiB-18     	       3	 748230167 ns/op	  23.06 MB/s
+after BenchmarkRequestChecks/8KiB-18         	    4426	    467185 ns/op	  18.22 MB/s
+after BenchmarkRequestChecks/1024KiB-18      	      44	  56430342 ns/op	  19.11 MB/s
+after BenchmarkRequestChecks/16384KiB-18     	       3	 801783028 ns/op	  21.52 MB/s
+before BenchmarkRequestChecks/8KiB-18         	    5301	    402292 ns/op	  21.15 MB/s
+before BenchmarkRequestChecks/1024KiB-18      	      54	  50013642 ns/op	  21.57 MB/s
+before BenchmarkRequestChecks/16384KiB-18     	       4	 591434834 ns/op	  29.18 MB/s
+after BenchmarkRequestChecks/8KiB-18         	    6636	    458753 ns/op	  18.55 MB/s
+after BenchmarkRequestChecks/1024KiB-18      	      45	  48567464 ns/op	  22.21 MB/s
+after BenchmarkRequestChecks/16384KiB-18     	       3	 778999167 ns/op	  22.15 MB/s
+before BenchmarkRequestChecks/8KiB-18         	    5559	    457989 ns/op	  18.58 MB/s
+before BenchmarkRequestChecks/1024KiB-18      	      54	  42992214 ns/op	  25.09 MB/s
+before BenchmarkRequestChecks/16384KiB-18     	       4	 661366990 ns/op	  26.09 MB/s
+after BenchmarkRequestChecks/8KiB-18         	    4639	    509052 ns/op	  16.72 MB/s
+after BenchmarkRequestChecks/1024KiB-18      	      40	  51055702 ns/op	  21.13 MB/s
+after BenchmarkRequestChecks/16384KiB-18     	       3	 707469653 ns/op	  24.39 MB/s
+before BenchmarkRequestChecks/8KiB-18         	    7795	    320378 ns/op	  26.56 MB/s
+before BenchmarkRequestChecks/1024KiB-18      	      57	  39282128 ns/op	  27.46 MB/s
+before BenchmarkRequestChecks/16384KiB-18     	       4	 609868490 ns/op	  28.30 MB/s
+after BenchmarkRequestChecks/8KiB-18         	    5403	    387918 ns/op	  21.94 MB/s
+after BenchmarkRequestChecks/1024KiB-18      	      43	  58810787 ns/op	  18.34 MB/s
+after BenchmarkRequestChecks/16384KiB-18     	       3	 704313639 ns/op	  24.50 MB/s
+load after:  8:55  up 1 day, 21:17, 2 users, load averages: 20.19 23.02 25.66
+
+## Part 3: after the review of c38a76f
+
+# BenchmarkScan (internal/canary, committed with the review's fixes) runs one scanner over 1 MiB of each kind of text:
+# prose; lines numbered as the Read tool numbers them; such lines that each hold a '|' too, as the Read tool shows a
+# markdown table; and a JSON body, on one line, with a '|' near its start. BenchmarkRequestChecks is part 1's, as
+# committed. Three binaries, each built with `go test -c` from its tree: main (1810474, with BenchmarkScan copied in),
+# c38a76f (the first version of this change, the same) and the fix. 10 turns of BenchmarkScan, then 5 of
+# BenchmarkRequestChecks; each turn runs the three binaries one after another:
+#   <canary binary> -test.run '^$' -test.bench BenchmarkScan -test.benchtime 1s -test.count 1
+#   <gateway binary> -test.run '^$' -test.bench BenchmarkRequestChecks -test.benchtime 2s -test.count 1
+#
+# Medians, MB/s (higher is faster), and each as a share of main's:
+#
+#                                       main     c38a76f          the fix
+#   BenchmarkScan/prose                99.5      86.8 (0.87)      86.1 (0.87)
+#   BenchmarkScan/numbered             75.2      51.3 (0.68)      52.6 (0.70)
+#   BenchmarkScan/numbered-table       89.8      52.1 (0.58)      54.2 (0.60)
+#   BenchmarkScan/json                 80.0      71.9 (0.90)      69.5 (0.87)
+#   BenchmarkRequestChecks/8KiB         8.8      10.5 (1.19)       7.8 (0.88)
+#   BenchmarkRequestChecks/1024KiB      9.0       8.1 (0.90)       9.9 (1.09)
+#   BenchmarkRequestChecks/16384KiB     6.3       5.3 (0.84)       6.6 (1.05)
+#
+# Of these four, text with a line number and a '|' on every line is the slowest: about 0.6 of main's speed. Numbered
+# lines alone come to about 0.7, prose to about 0.87 and the JSON body to about 0.9. The fix is level with c38a76f
+# there, in these turns and in the paired ones below: inside a text column, with no xxd hex begun, its dump view keeps
+# bytes in a tight loop up to the next ':', '|' or line end, so reading the marks inside a column costs no more than
+# c38a76f's column did. The one-pass scanner (#10) is where the views' cost would go.
+#
+# BenchmarkRequestChecks ran while the load rose to 90 to 100: one binary's turns vary 3 times over, so it shows
+# nothing either way. Part 1 is its clean run, for c38a76f. Its body has no line break and no '|' once unescaped, so
+# the new views jump through it in the fix as in c38a76f, as they do through BenchmarkScan's JSON body.
+#
+# The same BenchmarkScan, paired: 12 turns of c38a76f then the fix (built from the same source as above), each
+#   <canary binary> -test.run '^$' -test.bench 'BenchmarkScan/(prose|numbered-table)' -test.benchtime 0.5s -test.count 1
+# Medians:
+#   BenchmarkScan/prose              c38a76f  89.2, the fix  91.7: the fix faster in 9 of 12 pairs
+#   BenchmarkScan/numbered-table     c38a76f  55.0, the fix  55.7: the fix faster in 7 of 12 pairs
+
+cpu: Apple M5 Pro
+load before: 10:31  up 1 day, 22:53, 2 users, load averages: 82.13 61.14 54.77
+main BenchmarkScan/prose-18         	     100	  10836946 ns/op	  96.76 MB/s
+main BenchmarkScan/numbered-18      	      85	  14025092 ns/op	  74.77 MB/s
+main BenchmarkScan/numbered-table-18         	      86	  11789439 ns/op	  88.94 MB/s
+main BenchmarkScan/json-18                   	      86	  13738356 ns/op	  76.33 MB/s
+c38 BenchmarkScan/prose-18         	     100	  12795036 ns/op	  81.95 MB/s
+c38 BenchmarkScan/numbered-18      	      58	  21267606 ns/op	  49.30 MB/s
+c38 BenchmarkScan/numbered-table-18         	      57	  18508118 ns/op	  56.66 MB/s
+c38 BenchmarkScan/json-18                   	      96	  13105559 ns/op	  80.01 MB/s
+fix BenchmarkScan/prose-18         	     100	  11018221 ns/op	  95.17 MB/s
+fix BenchmarkScan/numbered-18      	      70	  16641382 ns/op	  63.01 MB/s
+fix BenchmarkScan/numbered-table-18         	      79	  17745439 ns/op	  59.09 MB/s
+fix BenchmarkScan/json-18                   	      99	  14258682 ns/op	  73.54 MB/s
+main BenchmarkScan/prose-18         	     121	  10221671 ns/op	 102.58 MB/s
+main BenchmarkScan/numbered-18      	     100	  12192635 ns/op	  86.00 MB/s
+main BenchmarkScan/numbered-table-18         	     100	  10349196 ns/op	 101.32 MB/s
+main BenchmarkScan/json-18                   	     100	  10786543 ns/op	  97.21 MB/s
+c38 BenchmarkScan/prose-18         	     120	   9978265 ns/op	 105.09 MB/s
+c38 BenchmarkScan/numbered-18      	      75	  16932967 ns/op	  61.93 MB/s
+c38 BenchmarkScan/numbered-table-18         	      66	  18571360 ns/op	  56.46 MB/s
+c38 BenchmarkScan/json-18                   	      80	  13899296 ns/op	  75.44 MB/s
+fix BenchmarkScan/prose-18         	      86	  13876800 ns/op	  75.56 MB/s
+fix BenchmarkScan/numbered-18      	      63	  17120841 ns/op	  61.25 MB/s
+fix BenchmarkScan/numbered-table-18         	      75	  17170600 ns/op	  61.07 MB/s
+fix BenchmarkScan/json-18                   	      82	  13148389 ns/op	  79.75 MB/s
+main BenchmarkScan/prose-18         	     120	   9935628 ns/op	 105.54 MB/s
+main BenchmarkScan/numbered-18      	      80	  14008634 ns/op	  74.85 MB/s
+main BenchmarkScan/numbered-table-18         	     100	  10413325 ns/op	 100.70 MB/s
+main BenchmarkScan/json-18                   	     100	  11204787 ns/op	  93.58 MB/s
+c38 BenchmarkScan/prose-18         	     100	  11726506 ns/op	  89.42 MB/s
+c38 BenchmarkScan/numbered-18      	      69	  19739769 ns/op	  53.12 MB/s
+c38 BenchmarkScan/numbered-table-18         	      69	  24587967 ns/op	  42.65 MB/s
+c38 BenchmarkScan/json-18                   	      85	  15910866 ns/op	  65.90 MB/s
+fix BenchmarkScan/prose-18         	     100	  13084931 ns/op	  80.14 MB/s
+fix BenchmarkScan/numbered-18      	      72	  20120056 ns/op	  52.12 MB/s
+fix BenchmarkScan/numbered-table-18         	      66	  18766660 ns/op	  55.87 MB/s
+fix BenchmarkScan/json-18                   	      88	  14047555 ns/op	  74.65 MB/s
+main BenchmarkScan/prose-18         	     100	  10160018 ns/op	 103.21 MB/s
+main BenchmarkScan/numbered-18      	      91	  13138776 ns/op	  79.81 MB/s
+main BenchmarkScan/numbered-table-18         	     100	  10234091 ns/op	 102.46 MB/s
+main BenchmarkScan/json-18                   	     100	  11082338 ns/op	  94.62 MB/s
+c38 BenchmarkScan/prose-18         	     100	  10500695 ns/op	  99.86 MB/s
+c38 BenchmarkScan/numbered-18      	      79	  17963958 ns/op	  58.37 MB/s
+c38 BenchmarkScan/numbered-table-18         	      66	  17539321 ns/op	  59.78 MB/s
+c38 BenchmarkScan/json-18                   	      98	  12750199 ns/op	  82.24 MB/s
+fix BenchmarkScan/prose-18         	     100	  10004527 ns/op	 104.81 MB/s
+fix BenchmarkScan/numbered-18      	      75	  16567296 ns/op	  63.29 MB/s
+fix BenchmarkScan/numbered-table-18         	      74	  17113501 ns/op	  61.27 MB/s
+fix BenchmarkScan/json-18                   	      93	  11348071 ns/op	  92.40 MB/s
+main BenchmarkScan/prose-18         	     136	   8842136 ns/op	 118.59 MB/s
+main BenchmarkScan/numbered-18      	      96	  11297418 ns/op	  92.82 MB/s
+main BenchmarkScan/numbered-table-18         	     100	  11558807 ns/op	  90.72 MB/s
+main BenchmarkScan/json-18                   	     100	  11853188 ns/op	  88.46 MB/s
+c38 BenchmarkScan/prose-18         	     100	  10106079 ns/op	 103.76 MB/s
+c38 BenchmarkScan/numbered-18      	      81	  16337260 ns/op	  64.18 MB/s
+c38 BenchmarkScan/numbered-table-18         	      72	  19256160 ns/op	  54.45 MB/s
+c38 BenchmarkScan/json-18                   	      78	  14338963 ns/op	  73.13 MB/s
+fix BenchmarkScan/prose-18         	     109	  11574553 ns/op	  90.59 MB/s
+fix BenchmarkScan/numbered-18      	      68	  20919613 ns/op	  50.12 MB/s
+fix BenchmarkScan/numbered-table-18         	      66	  19957578 ns/op	  52.54 MB/s
+fix BenchmarkScan/json-18                   	      74	  16794365 ns/op	  62.44 MB/s
+main BenchmarkScan/prose-18         	     100	  10521168 ns/op	  99.66 MB/s
+main BenchmarkScan/numbered-18      	      82	  13869583 ns/op	  75.60 MB/s
+main BenchmarkScan/numbered-table-18         	     100	  12969884 ns/op	  80.85 MB/s
+main BenchmarkScan/json-18                   	      78	  14640551 ns/op	  71.62 MB/s
+c38 BenchmarkScan/prose-18         	     100	  10956532 ns/op	  95.70 MB/s
+c38 BenchmarkScan/numbered-18      	      73	  17486921 ns/op	  59.96 MB/s
+c38 BenchmarkScan/numbered-table-18         	      62	  19411804 ns/op	  54.02 MB/s
+c38 BenchmarkScan/json-18                   	      79	  14091456 ns/op	  74.41 MB/s
+fix BenchmarkScan/prose-18         	     100	  12275596 ns/op	  85.42 MB/s
+fix BenchmarkScan/numbered-18      	      73	  17684792 ns/op	  59.29 MB/s
+fix BenchmarkScan/numbered-table-18         	      73	  16103163 ns/op	  65.12 MB/s
+fix BenchmarkScan/json-18                   	     100	  12228731 ns/op	  85.75 MB/s
+main BenchmarkScan/prose-18         	     100	  10560230 ns/op	  99.30 MB/s
+main BenchmarkScan/numbered-18      	      92	  12545097 ns/op	  83.59 MB/s
+main BenchmarkScan/numbered-table-18         	     100	  11140902 ns/op	  94.12 MB/s
+main BenchmarkScan/json-18                   	      94	  13072141 ns/op	  80.22 MB/s
+c38 BenchmarkScan/prose-18         	     100	  12450915 ns/op	  84.22 MB/s
+c38 BenchmarkScan/numbered-18      	      52	  21466668 ns/op	  48.85 MB/s
+c38 BenchmarkScan/numbered-table-18         	      70	  23720011 ns/op	  44.21 MB/s
+c38 BenchmarkScan/json-18                   	      85	  16525669 ns/op	  63.45 MB/s
+fix BenchmarkScan/prose-18         	     100	  11813912 ns/op	  88.76 MB/s
+fix BenchmarkScan/numbered-18      	      68	  19752100 ns/op	  53.09 MB/s
+fix BenchmarkScan/numbered-table-18         	      62	  20302142 ns/op	  51.65 MB/s
+fix BenchmarkScan/json-18                   	      73	  16043437 ns/op	  65.36 MB/s
+main BenchmarkScan/prose-18         	      87	  13811221 ns/op	  75.92 MB/s
+main BenchmarkScan/numbered-18      	     100	  15175582 ns/op	  69.10 MB/s
+main BenchmarkScan/numbered-table-18         	      84	  12958682 ns/op	  80.92 MB/s
+main BenchmarkScan/json-18                   	     100	  17728370 ns/op	  59.15 MB/s
+c38 BenchmarkScan/prose-18         	     100	  12492002 ns/op	  83.94 MB/s
+c38 BenchmarkScan/numbered-18      	      51	  21151103 ns/op	  49.58 MB/s
+c38 BenchmarkScan/numbered-table-18         	      67	  20882748 ns/op	  50.21 MB/s
+c38 BenchmarkScan/json-18                   	      99	  15205923 ns/op	  68.96 MB/s
+fix BenchmarkScan/prose-18         	     100	  20899545 ns/op	  50.17 MB/s
+fix BenchmarkScan/numbered-18      	      38	  34382958 ns/op	  30.50 MB/s
+fix BenchmarkScan/numbered-table-18         	      46	  34123636 ns/op	  30.73 MB/s
+fix BenchmarkScan/json-18                   	      73	  16082742 ns/op	  65.20 MB/s
+main BenchmarkScan/prose-18         	     100	  11345982 ns/op	  92.42 MB/s
+main BenchmarkScan/numbered-18      	      78	  14809790 ns/op	  70.80 MB/s
+main BenchmarkScan/numbered-table-18         	      99	  12363569 ns/op	  84.81 MB/s
+main BenchmarkScan/json-18                   	      87	  13134301 ns/op	  79.84 MB/s
+c38 BenchmarkScan/prose-18         	     100	  16336441 ns/op	  64.19 MB/s
+c38 BenchmarkScan/numbered-18      	      51	  29637457 ns/op	  35.38 MB/s
+c38 BenchmarkScan/numbered-table-18         	      58	  75491857 ns/op	  13.89 MB/s
+c38 BenchmarkScan/json-18                   	      45	  23886406 ns/op	  43.90 MB/s
+fix BenchmarkScan/prose-18         	     100	  13362753 ns/op	  78.47 MB/s
+fix BenchmarkScan/numbered-18      	      49	  36427324 ns/op	  28.79 MB/s
+fix BenchmarkScan/numbered-table-18         	      52	  23149180 ns/op	  45.30 MB/s
+fix BenchmarkScan/json-18                   	      62	  24275411 ns/op	  43.20 MB/s
+main BenchmarkScan/prose-18         	     100	  14720528 ns/op	  71.23 MB/s
+main BenchmarkScan/numbered-18      	      78	  23916604 ns/op	  43.84 MB/s
+main BenchmarkScan/numbered-table-18         	      81	  13076800 ns/op	  80.19 MB/s
+main BenchmarkScan/json-18                   	      90	  16213991 ns/op	  64.67 MB/s
+c38 BenchmarkScan/prose-18         	     100	  13618939 ns/op	  76.99 MB/s
+c38 BenchmarkScan/numbered-18      	      67	  24821501 ns/op	  42.25 MB/s
+c38 BenchmarkScan/numbered-table-18         	      66	  27227259 ns/op	  38.51 MB/s
+c38 BenchmarkScan/json-18                   	      69	  14856697 ns/op	  70.58 MB/s
+fix BenchmarkScan/prose-18         	     100	  12094394 ns/op	  86.70 MB/s
+fix BenchmarkScan/numbered-18      	      67	  33247995 ns/op	  31.54 MB/s
+fix BenchmarkScan/numbered-table-18         	      48	  24043036 ns/op	  43.61 MB/s
+fix BenchmarkScan/json-18                   	      72	  17829981 ns/op	  58.81 MB/s
+main BenchmarkRequestChecks/8KiB-18         	    2946	    772422 ns/op	  11.07 MB/s
+main BenchmarkRequestChecks/1024KiB-18      	      38	  75652141 ns/op	  14.36 MB/s
+main BenchmarkRequestChecks/16384KiB-18     	       2	1288716020 ns/op	  13.48 MB/s
+c38 BenchmarkRequestChecks/8KiB-18         	    3842	    813760 ns/op	  10.51 MB/s
+c38 BenchmarkRequestChecks/1024KiB-18      	      33	  79259372 ns/op	  13.70 MB/s
+c38 BenchmarkRequestChecks/16384KiB-18     	       2	1819923792 ns/op	   9.55 MB/s
+fix BenchmarkRequestChecks/8KiB-18         	    3952	   1677375 ns/op	   5.10 MB/s
+fix BenchmarkRequestChecks/1024KiB-18      	      20	 207715371 ns/op	   5.23 MB/s
+fix BenchmarkRequestChecks/16384KiB-18     	       2	1479132875 ns/op	  11.75 MB/s
+main BenchmarkRequestChecks/8KiB-18         	    3937	    753385 ns/op	  11.35 MB/s
+main BenchmarkRequestChecks/1024KiB-18      	      19	 122527491 ns/op	   8.86 MB/s
+main BenchmarkRequestChecks/16384KiB-18     	       1	2745555666 ns/op	   6.33 MB/s
+c38 BenchmarkRequestChecks/8KiB-18         	    4698	   1036645 ns/op	   8.25 MB/s
+c38 BenchmarkRequestChecks/1024KiB-18      	      28	 181302653 ns/op	   5.99 MB/s
+c38 BenchmarkRequestChecks/16384KiB-18     	       1	3317715291 ns/op	   5.24 MB/s
+fix BenchmarkRequestChecks/8KiB-18         	    4675	   1098714 ns/op	   7.79 MB/s
+fix BenchmarkRequestChecks/1024KiB-18      	      36	  83697336 ns/op	  12.98 MB/s
+fix BenchmarkRequestChecks/16384KiB-18     	       1	3732533042 ns/op	   4.66 MB/s
+main BenchmarkRequestChecks/8KiB-18         	    4496	   1368305 ns/op	   6.25 MB/s
+main BenchmarkRequestChecks/1024KiB-18      	      18	 120186361 ns/op	   9.04 MB/s
+main BenchmarkRequestChecks/16384KiB-18     	       1	3101706416 ns/op	   5.60 MB/s
+c38 BenchmarkRequestChecks/8KiB-18         	    4248	    796955 ns/op	  10.73 MB/s
+c38 BenchmarkRequestChecks/1024KiB-18      	      36	 136426653 ns/op	   7.96 MB/s
+c38 BenchmarkRequestChecks/16384KiB-18     	       1	3275620292 ns/op	   5.30 MB/s
+fix BenchmarkRequestChecks/8KiB-18         	    4341	    672543 ns/op	  12.72 MB/s
+fix BenchmarkRequestChecks/1024KiB-18      	      37	 110062162 ns/op	   9.87 MB/s
+fix BenchmarkRequestChecks/16384KiB-18     	       1	2617651375 ns/op	   6.64 MB/s
+main BenchmarkRequestChecks/8KiB-18         	    4701	    968702 ns/op	   8.83 MB/s
+main BenchmarkRequestChecks/1024KiB-18      	      12	 184734570 ns/op	   5.88 MB/s
+main BenchmarkRequestChecks/16384KiB-18     	       1	3348395375 ns/op	   5.19 MB/s
+c38 BenchmarkRequestChecks/8KiB-18         	    4650	   2045892 ns/op	   4.18 MB/s
+c38 BenchmarkRequestChecks/1024KiB-18      	      20	 134025804 ns/op	   8.10 MB/s
+c38 BenchmarkRequestChecks/16384KiB-18     	       1	4935803292 ns/op	   3.52 MB/s
+fix BenchmarkRequestChecks/8KiB-18         	    4176	   1628579 ns/op	   5.25 MB/s
+fix BenchmarkRequestChecks/1024KiB-18      	      32	 234212013 ns/op	   4.64 MB/s
+fix BenchmarkRequestChecks/16384KiB-18     	       1	4132359583 ns/op	   4.20 MB/s
+main BenchmarkRequestChecks/8KiB-18         	    4507	   1626311 ns/op	   5.26 MB/s
+main BenchmarkRequestChecks/1024KiB-18      	      30	  73437368 ns/op	  14.79 MB/s
+main BenchmarkRequestChecks/16384KiB-18     	       2	1095058854 ns/op	  15.87 MB/s
+c38 BenchmarkRequestChecks/8KiB-18         	    4784	    607317 ns/op	  14.08 MB/s
+c38 BenchmarkRequestChecks/1024KiB-18      	      28	  82233001 ns/op	  13.21 MB/s
+c38 BenchmarkRequestChecks/16384KiB-18     	       2	1644575875 ns/op	  10.57 MB/s
+fix BenchmarkRequestChecks/8KiB-18         	    4557	    705996 ns/op	  12.12 MB/s
+fix BenchmarkRequestChecks/1024KiB-18      	      26	  89989228 ns/op	  12.07 MB/s
+fix BenchmarkRequestChecks/16384KiB-18     	       2	1187633375 ns/op	  14.63 MB/s
+load after: 10:37  up 1 day, 22:59, 2 users, load averages: 90.35 75.37 62.39
+
+# paired: c38a76f then the fix, 12 turns
+c38 BenchmarkScan/prose-18         	      44	  19108463 ns/op	  54.88 MB/s
+c38 BenchmarkScan/numbered-table-18         	      19	  39885206 ns/op	  26.29 MB/s
+fix BenchmarkScan/prose-18         	      54	  13813027 ns/op	  75.91 MB/s
+fix BenchmarkScan/numbered-table-18         	      33	  24518057 ns/op	  42.77 MB/s
+c38 BenchmarkScan/prose-18         	      50	  12890889 ns/op	  81.34 MB/s
+c38 BenchmarkScan/numbered-table-18         	      30	  23896092 ns/op	  43.88 MB/s
+fix BenchmarkScan/prose-18         	      43	  12165334 ns/op	  86.19 MB/s
+fix BenchmarkScan/numbered-table-18         	      33	  17313003 ns/op	  60.57 MB/s
+c38 BenchmarkScan/prose-18         	      55	  10910089 ns/op	  96.11 MB/s
+c38 BenchmarkScan/numbered-table-18         	      31	  18682613 ns/op	  56.13 MB/s
+fix BenchmarkScan/prose-18         	      54	  13324709 ns/op	  78.69 MB/s
+fix BenchmarkScan/numbered-table-18         	      31	  20334513 ns/op	  51.57 MB/s
+c38 BenchmarkScan/prose-18         	      50	  11702435 ns/op	  89.60 MB/s
+c38 BenchmarkScan/numbered-table-18         	      32	  19191882 ns/op	  54.64 MB/s
+fix BenchmarkScan/prose-18         	      58	  11050050 ns/op	  94.89 MB/s
+fix BenchmarkScan/numbered-table-18         	      38	  16996410 ns/op	  61.69 MB/s
+c38 BenchmarkScan/prose-18         	      49	  11254005 ns/op	  93.17 MB/s
+c38 BenchmarkScan/numbered-table-18         	      34	  17992770 ns/op	  58.28 MB/s
+fix BenchmarkScan/prose-18         	      52	  11090708 ns/op	  94.55 MB/s
+fix BenchmarkScan/numbered-table-18         	      34	  16570222 ns/op	  63.28 MB/s
+c38 BenchmarkScan/prose-18         	      57	  11126472 ns/op	  94.24 MB/s
+c38 BenchmarkScan/numbered-table-18         	      30	  17259350 ns/op	  60.75 MB/s
+fix BenchmarkScan/prose-18         	      60	  10475342 ns/op	 100.10 MB/s
+fix BenchmarkScan/numbered-table-18         	      36	  16308812 ns/op	  64.30 MB/s
+c38 BenchmarkScan/prose-18         	      56	  10776301 ns/op	  97.30 MB/s
+c38 BenchmarkScan/numbered-table-18         	      31	  19865798 ns/op	  52.78 MB/s
+fix BenchmarkScan/prose-18         	      55	  11839261 ns/op	  88.57 MB/s
+fix BenchmarkScan/numbered-table-18         	      25	  21788070 ns/op	  48.13 MB/s
+c38 BenchmarkScan/prose-18         	      50	  11814659 ns/op	  88.75 MB/s
+c38 BenchmarkScan/numbered-table-18         	      36	  18240090 ns/op	  57.49 MB/s
+fix BenchmarkScan/prose-18         	      51	  10807807 ns/op	  97.02 MB/s
+fix BenchmarkScan/numbered-table-18         	      33	  17498427 ns/op	  59.92 MB/s
+c38 BenchmarkScan/prose-18         	      58	  12258699 ns/op	  85.54 MB/s
+c38 BenchmarkScan/numbered-table-18         	      28	  19441577 ns/op	  53.94 MB/s
+fix BenchmarkScan/prose-18         	      57	  10670724 ns/op	  98.27 MB/s
+fix BenchmarkScan/numbered-table-18         	      30	  26468931 ns/op	  39.62 MB/s
+c38 BenchmarkScan/prose-18         	      57	  12334546 ns/op	  85.01 MB/s
+c38 BenchmarkScan/numbered-table-18         	      32	  18975990 ns/op	  55.26 MB/s
+fix BenchmarkScan/prose-18         	      54	  13297617 ns/op	  78.85 MB/s
+fix BenchmarkScan/numbered-table-18         	      21	  25167990 ns/op	  41.66 MB/s
+c38 BenchmarkScan/prose-18         	      50	  12723308 ns/op	  82.41 MB/s
+c38 BenchmarkScan/numbered-table-18         	      36	  20508110 ns/op	  51.13 MB/s
+fix BenchmarkScan/prose-18         	      50	  11572992 ns/op	  90.61 MB/s
+fix BenchmarkScan/numbered-table-18         	      37	  16862980 ns/op	  62.18 MB/s
+c38 BenchmarkScan/prose-18         	      45	  11460112 ns/op	  91.50 MB/s
+c38 BenchmarkScan/numbered-table-18         	      34	  18854748 ns/op	  55.61 MB/s
+fix BenchmarkScan/prose-18         	      60	  11300866 ns/op	  92.79 MB/s
+fix BenchmarkScan/numbered-table-18         	      32	  22805284 ns/op	  45.98 MB/s

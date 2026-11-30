@@ -1,0 +1,29 @@
+# #33 before the fix: only the first Content-Encoding and Content-Type values are checked, and every value goes to the agent
+# command: go test -race -count=1 -v -run TestReplyChecks ./internal/gateway/
+# code: a906cd8 internal/gateway/gateway.go, with the #33 test of this commit (git checkout a906cd8 -- internal/gateway/gateway.go)
+# go: go1.26.11 darwin/arm64, file written 2026-11-30T15:40Z from a run minutes before
+# fake keys only; the tests report key bytes as counts, never the bytes
+
+=== RUN   TestReplyChecks
+    gateway_test.go:559: gzip-identity: 200, Content-Encoding ["identity" "gzip"], Content-Type [], and 103 bytes of the key in the decoded body; want 502 upstream
+    gateway_test.go:559: two-content-types: 200, Content-Encoding [], Content-Type ["text/event-stream" "application/json"], and 103 bytes of the key in the decoded body; want 502 upstream
+    gateway_test.go:564: no llm_end record with outcome content_type
+    gateway_test.go:616: a stream with no newline at its end that splits the key across two events: at each of 454 read boundaries, cut with no part of the key passed
+    gateway_test.go:616: a stream that splits the key across two events: at each of 456 read boundaries, cut with no part of the key passed
+--- FAIL: TestReplyChecks (2.92s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	3.602s
+FAIL
+
+# the gateway's log lines (stderr), counted by text
+ 911 ALERT gw_<id>: reflect in the anthropic reply (stream); the stream was cut; bytes before the cut may have reached the agent
+   7 DENY gw_<id> status=502 what=upstream ptr=
+   3 DENY gw_<id> status=502 what=canary_reply ptr=
+   2 ALERT gw_<id>: reflect in the openai reply (body); none of it reached the agent
+   2 ALERT gw_<id>: reflect in the anthropic reply (body); none of it reached the agent
+   2 ALERT gw_<id>: canary_reply in the openai reply (body); none of it reached the agent
+   1 gw_<id>: upstream sent Content-Encoding "gzip"
+   1 gw_<id>: upstream 403: the key was refused
+   1 ALERT gw_<id>: reflect in the anthropic reply (header); none of it reached the agent
+   1 ALERT gw_<id>: canary_reply in the anthropic reply (stream); the stream was cut; bytes before the cut may have reached the agent
+   1 ALERT gw_<id>: canary_reply in the anthropic reply (body); none of it reached the agent

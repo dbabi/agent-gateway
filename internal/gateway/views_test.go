@@ -23,6 +23,23 @@ func TestUnescapeJSON(t *testing.T) {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
 	}
+	// decoded once, and again while escapes are left: a JSON document inside a JSON string, as OpenAI's tool-call
+	// arguments are, is whole only in the second view
+	for in, want := range map[string][]string{
+		`plain`:                     nil,
+		`a\nb`:                      {"a\nb"},
+		`"{\"a\":\"\\u0073k\\n\"}"`: {`"{"a":"\u0073k\n"}"`, "\"{\"a\":\"sk\n\"}\""},
+	} {
+		got := unescapedViews([]byte(in))
+		if len(got) != len(want) {
+			t.Fatalf("%q: %d views, want %d", in, len(got), len(want))
+		}
+		for i := range got {
+			if string(got[i]) != want[i] {
+				t.Errorf("%q: view %d is %q, want %q", in, i, got[i], want[i])
+			}
+		}
+	}
 }
 
 // The joined delta text of each vendor's stream, whatever the chunking.
@@ -35,9 +52,12 @@ func TestSSEText(t *testing.T) {
 		`data: {"type":"response.output_text.delta","delta":"three "}`, "",
 		`data: {"choices":[{"delta":{"content":"four "}}]}`, "",
 		`data: {"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"five"}}]}}]}`, "",
+		`data: {"choices":[{"delta":{"refusal":" six"}}]}`, "",
+		`data: {"choices":[{"delta":{"tool_calls":[{"function":{"name":" seven","arguments":" eight"}}]}}]}`, "",
+		`data: {"choices":[{"delta":{"function_call":{"name":" nine","arguments":" ten"}}}]}`, "",
 		`data: [DONE]`, ": comment", "id: 7", "data: not json", "",
 	}, "\r\n")
-	want := `one {"a":two three four five`
+	want := `one {"a":two three four five six seven eight nine ten`
 	for _, n := range []int{1, 3, 17, len(stream)} {
 		var s sseText
 		var got []byte
