@@ -171,10 +171,16 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	for _, s := range srvs {
-		s.Shutdown(sctx)
-	}
+	// every listener, the proxy's too, stops taking connections before any server drains, and the servers drain at
+	// once, so none keeps serving while another waits on a request in flight.
+	// shortcut: a proxy connection accepted before this can still send its CONNECT during the drain; the exit cuts its
+	// tunnel. Closing the proxy's open connections would need it to track them.
 	closeAll()
+	var wg sync.WaitGroup
+	for _, s := range srvs {
+		wg.Go(func() { s.Shutdown(sctx) })
+	}
+	wg.Wait()
 	gw.Flush() // the last second's count of suppressed refusals, before the stop record
 	al.Write(map[string]any{"type": "stop"})
 	return nil

@@ -1,0 +1,18 @@
+# go test -count=1 -run 'TestShutdownStopsEveryListener' -v ./cmd/agent-gateway/
+# before the fix: cmd/agent-gateway/main.go as at a9084ce, with this branch's test. serve() with two model-API
+# listeners and a proxy listener. The first holds a request in flight (a POST with the session key whose body never
+# comes), the second an idle keep-alive connection; then ctx ends. serve shut its servers down one at a time and
+# closed the proxy's listener last, so 1 s into the first server's drain the second listener and the proxy listener
+# still took connections, and the idle connection was still open.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 25.19 29.48 27.76
+=== RUN   TestShutdownStopsEveryListener
+2026/11/30 13:57:03 gateway on tcp:127.0.0.1:55500
+2026/11/30 13:57:03 gateway on tcp:127.0.0.1:55501
+2026/11/30 13:57:03 proxy on tcp:127.0.0.1:55502, 1 entries
+    main_test.go:449: the second listener still takes connections 1 s into the first listener's drain
+    main_test.go:449: the proxy listener still takes connections 1 s into the first listener's drain
+    main_test.go:457: the second listener's idle keep-alive connection, during the first listener's drain: read tcp 127.0.0.1:55504->127.0.0.1:55501: i/o timeout, want it closed
+--- FAIL: TestShutdownStopsEveryListener (2.24s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	2.891s
+FAIL

@@ -396,6 +396,79 @@ func TestShutdownHonorsBudget(t *testing.T) {
 	}
 }
 
+// Shutdown stops every listener at once (#53). serve shut its servers down one at a time and closed the proxy's
+// listeners only after the last, so while the first server drained a request, the other listeners took new
+// connections and CONNECTs, and the second server's idle keep-alive connection still answered.
+func TestShutdownStopsEveryListener(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "agent-gateway-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	key := canary.Mint()
+	c, err := config.Parse([]byte(fmt.Sprintf(`{"listen":["127.0.0.1:0","127.0.0.1:0"],"proxy_listen":["127.0.0.1:0"],
+		"audit_log":"%s/audit.jsonl","upstreams":{"anthropic":{"key_env":"AGW_TEST_KEY"}},"sessions":[{"name":"s1","key":"%s"}],
+		"proxy":{"allow":["registry.test:443"]}}`, dir, key)), func(string) string { return realKey })
+	if err != nil {
+		t.Fatal(err)
+	}
+	addrs := make(chan string, 3)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, c, func(_, a string) { addrs <- a }) }()
+	first, second, proxy := <-addrs, <-addrs, <-addrs
+	// the first listener: a request in flight until the test closes it, since its body never comes
+	held, err := net.Dial("tcp", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	fmt.Fprintf(held, "POST /anthropic/v1/messages HTTP/1.1\r\nHost: gw\r\nX-Api-Key: %s\r\nContent-Length: 100\r\n\r\n", key)
+	// the second: a keep-alive connection, idle after one request
+	idle, err := net.Dial("tcp", second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idle.Close()
+	io.WriteString(idle, "HEAD /anthropic/api/hello HTTP/1.1\r\nHost: gw\r\n\r\n")
+	br := bufio.NewReader(idle)
+	if resp, err := http.ReadResponse(br, &http.Request{Method: "HEAD"}); err != nil || resp.StatusCode != 200 || resp.Close {
+		t.Fatalf("the keep-alive request: %v %v", resp, err)
+	}
+	time.Sleep(100 * time.Millisecond) // the held request reaches its handler
+	cancel()
+	deadline := time.Now().Add(time.Second)
+	for _, l := range []struct{ name, addr string }{{"the second listener", second}, {"the proxy listener", proxy}} {
+		for {
+			c, err := net.Dial("tcp", l.addr)
+			if err != nil {
+				break
+			}
+			c.Close()
+			if time.Now().After(deadline) {
+				t.Errorf("%s still takes connections 1 s into the first listener's drain", l.name)
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	idle.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := br.ReadByte(); err != io.EOF {
+		t.Errorf("the second listener's idle keep-alive connection, during the first listener's drain: %v, want it closed", err)
+	}
+	select {
+	case <-done:
+		t.Fatal("serve returned with a request still in flight: there was no drain to test")
+	default:
+	}
+	held.Close() // the request ends, and so does the drain
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("serve did not stop")
+	}
+}
+
 // limit holds the n+1th connection until one closes.
 func TestLimit(t *testing.T) {
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")

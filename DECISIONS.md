@@ -134,5 +134,7 @@ Each decision, and why. Newest last.
     `Accept`, and closing the listener did not wake it. `http.Server.Shutdown` waits for `Serve` to return before it
     closes idle connections or reads its context, so with every slot held, `SIGTERM` waited for a connection to close:
     2 minutes for an idle keep-alive one, 60 s for a withheld body, past the 10 s budget and into a service manager's
-    `SIGKILL`. `limited.Close` now ends that wait. Shutdown then closes idle connections at once and gives requests in
-    flight the 10 s; the process exit cuts what is left.
+    `SIGKILL`. `limited.Close` now ends that wait. `serve` also closes every listener first, the proxy's too, and shuts
+    its servers down at once: one at a time, while the first drained a request, the others took new connections and
+    tunnels. Shutdown then closes idle connections at once and gives requests in flight the 10 s; the process exit cuts
+    what is left, tunnels included. A proxy connection accepted before the stop can still open its tunnel meanwhile.
