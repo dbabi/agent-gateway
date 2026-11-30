@@ -501,7 +501,7 @@ func TestCaps(t *testing.T) {
 	if status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("MODE:big"), nil)); status != 502 || what != "reply_bytes" {
 		t.Errorf("a big reply: %d %s", status, what)
 	}
-	resp := e.post(t, "/anthropic/v1/messages", msg("MODE:big-stream"), nil)
+	resp := e.post(t, "/anthropic/v1/messages", stream(msg("MODE:big-stream")), nil)
 	if b, err := io.ReadAll(resp.Body); err == nil || len(b) > 1<<20 {
 		t.Errorf("a big stream: %d bytes, err %v", len(b), err)
 	}
@@ -814,7 +814,7 @@ func TestReplyChecks(t *testing.T) {
 		}
 	}
 	for _, mode := range []string{"echo-key-stream", "canary-decoy-stream"} {
-		resp := e.post(t, "/anthropic/v1/messages", msg("MODE:"+mode), nil)
+		resp := e.post(t, "/anthropic/v1/messages", stream(msg("MODE:"+mode)), nil)
 		b, err := io.ReadAll(resp.Body)
 		if err == nil {
 			t.Errorf("%s: the stream was not cut", mode)
@@ -830,7 +830,7 @@ func TestReplyChecks(t *testing.T) {
 	// names and the deprecated function_call, which the SDKs join too (#34)
 	for _, mode := range []string{"chat-content-key-stream", "chat-refusal-key-stream", "chat-refusal-decoy-stream",
 		"chat-toolname-key-stream", "chat-toolname-decoy-stream", "chat-callname-key-stream", "chat-callargs-key-stream"} {
-		resp := e.post(t, "/openai/v1/chat/completions", openai("/openai/v1/chat/completions", "MODE:"+mode), nil)
+		resp := e.post(t, "/openai/v1/chat/completions", stream(openai("/openai/v1/chat/completions", "MODE:"+mode)), nil)
 		b, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		secret := realOpenAI
@@ -851,11 +851,11 @@ func TestReplyChecks(t *testing.T) {
 		})
 	})
 	split := textEvent("fine") + textEvent("then "+realAnthropic[:40]) + textEvent(realAnthropic[40:])
-	for name, stream := range map[string]string{"a stream": split, "a stream with no newline at its end": strings.TrimSuffix(split, "\n\n")} {
+	for name, reply := range map[string]string{"a stream": split, "a stream with no newline at its end": strings.TrimSuffix(split, "\n\n")} {
 		var leaks []string
-		for at := 1; at < len(stream); at++ {
-			replies <- io.MultiReader(strings.NewReader(stream[:at]), strings.NewReader(stream[at:])) // two reads, split at byte at
-			resp := f.post(t, "/anthropic/v1/messages", msg("hi"), nil)
+		for at := 1; at < len(reply); at++ {
+			replies <- io.MultiReader(strings.NewReader(reply[:at]), strings.NewReader(reply[at:])) // two reads, split at byte at
+			resp := f.post(t, "/anthropic/v1/messages", stream(msg("hi")), nil)
 			b, err := io.ReadAll(resp.Body)
 			resp.Body.Close()
 			if n := keyRun(b, realAnthropic); err == nil || n >= 8 {
@@ -864,10 +864,55 @@ func TestReplyChecks(t *testing.T) {
 		}
 		if len(leaks) > 0 {
 			t.Errorf("%s that splits the key across two events, read in two parts: %d of %d read boundaries passed part of the key: %s",
-				name, len(leaks), len(stream)-1, strings.Join(leaks[:min(len(leaks), 5)], ", "))
+				name, len(leaks), len(reply)-1, strings.Join(leaks[:min(len(leaks), 5)], ", "))
 		} else {
-			t.Logf("%s that splits the key across two events: at each of %d read boundaries, cut with no part of the key passed", name, len(stream)-1)
+			t.Logf("%s that splits the key across two events: at each of %d read boundaries, cut with no part of the key passed", name, len(reply)-1)
 		}
+	}
+	// The joined view reads a stream as the agent's SDK does, whatever the upstream's framing (#42): the reply to a
+	// stream request is SSE whatever its type, a line ends at CR, LF or CRLF, an event's data lines are joined, and a
+	// line it can't hold cuts the stream. In each framing, a secret split across two delta events is cut, and no part
+	// of the real key reaches the agent.
+	framed := make(chan *http.Response, 1)
+	g := newEnv(t, func(s *Server) {
+		s.Transport = roundTrip(func(*http.Request) (*http.Response, error) { return <-framed, nil })
+	})
+	for _, secret := range []string{realAnthropic, g.decoy} {
+		half := len(secret) / 2
+		events := func(last string) string {
+			return textEvent("fine") + textEvent("then "+secret[:half]) + textEvent(last)
+		}
+		for _, c := range []struct{ name, ct, body string }{
+			{"a stream request's reply labelled application/json", "application/json", events(secret[half:])},
+			{"lines that end in a bare CR", "text/event-stream", strings.ReplaceAll(events(secret[half:]), "\n", "\r")},
+			{"each event's data on two data lines", "text/event-stream",
+				strings.ReplaceAll(events(secret[half:]), `"index":0,`, `"index":0,`+"\ndata: ")},
+			// longer than maxLine by more than a read, so it passes maxLine before its end arrives
+			{"the last delta on a line past maxLine", "text/event-stream", events(secret[half:] + strings.Repeat(" ", maxLine+64<<10))},
+		} {
+			framed <- &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {c.ct}}, Body: io.NopCloser(strings.NewReader(c.body))}
+			resp := g.post(t, "/anthropic/v1/messages", stream(msg("hi")), nil)
+			b, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			kind := "the real key"
+			if secret != realAnthropic {
+				kind = "a canary"
+			}
+			// a canary's first part may go out before the cut (DECISIONS 5); the real key's never does
+			if first, rest := strings.Contains(string(b), secret[:half]), strings.Contains(string(b), secret[half:]); err == nil || rest ||
+				secret == realAnthropic && first {
+				t.Errorf("%s, %s split across two events: cut %v, its first half passed %v, its second %v", c.name, kind, err != nil, first, rest)
+			} else {
+				t.Logf("%s, %s split across two events: cut, its first half passed %v, its second false", c.name, kind, first)
+			}
+		}
+	}
+	// the reply to a request that asked for no stream gets the buffered checks, whatever its type: the agent's SDK
+	// reads it as JSON
+	framed <- &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}},
+		Body: io.NopCloser(strings.NewReader(`{"type":"error","error":{"message":"` + strings.Replace(realAnthropic, "-", "\\u002d", 1) + `"}}`))}
+	if status, w, _ := denial(t, g.post(t, "/anthropic/v1/messages", msg("hi"), nil)); status != 502 || w != "upstream" {
+		t.Errorf("a JSON reply with a \\u-escaped real key, labelled text/event-stream, to a request with no stream: %d %s, want 502 upstream", status, w)
 	}
 	// an upstream error passes as the vendor sent it
 	resp := e.post(t, "/anthropic/v1/messages", msg("MODE:status-429"), nil)
@@ -885,7 +930,7 @@ func TestReplyChecks(t *testing.T) {
 	}
 }
 
-// A line that stays open across many reads costs about what the same bytes cost as short lines: each read's bytes
+// A line that stays open across many reads costs about what the same bytes cost as short events: each read's bytes
 // are searched once for a line end, not the whole open line again (#31).
 func TestStreamLongLine(t *testing.T) {
 	replies := make(chan io.Reader, 1)
@@ -894,24 +939,25 @@ func TestStreamLongLine(t *testing.T) {
 			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(<-replies)}, nil
 		})
 	})
-	relay := func(stream string) time.Duration {
+	relay := func(reply string) time.Duration {
 		var reads []io.Reader // 1 KiB a read
-		for s := stream; s != ""; s = s[min(len(s), 1<<10):] {
+		for s := reply; s != ""; s = s[min(len(s), 1<<10):] {
 			reads = append(reads, strings.NewReader(s[:min(len(s), 1<<10)]))
 		}
 		replies <- io.MultiReader(reads...)
 		start := time.Now()
-		resp := f.post(t, "/anthropic/v1/messages", msg("hi"), nil)
+		resp := f.post(t, "/anthropic/v1/messages", stream(msg("hi")), nil)
 		n, err := io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
-		if err != nil || n != int64(len(stream)) {
-			t.Fatalf("%d of %d bytes relayed, %v", n, len(stream), err)
+		if err != nil || n != int64(len(reply)) {
+			t.Fatalf("%d of %d bytes relayed, %v", n, len(reply), err)
 		}
 		return time.Since(start)
 	}
 	long := "data: " + strings.Repeat("a", 2<<20) + "\n\n"
-	tl, ts := relay(long), relay(strings.Repeat(strings.Repeat("b", 1<<10-1)+"\n", len(long)>>10))
-	t.Logf("one 2 MiB line read 1 KiB at a time: %v; the same bytes in 1 KiB lines: %v", tl, ts)
+	// short events go out as they come, as short lines did before only whole events went out (#42)
+	tl, ts := relay(long), relay(strings.Repeat(strings.Repeat("b", 1<<10-2)+"\n\n", len(long)>>10))
+	t.Logf("one 2 MiB line read 1 KiB at a time: %v; the same bytes in 1 KiB events: %v", tl, ts)
 	if tl > 4*ts {
 		t.Errorf("the long line took %.1f times as long, want at most 4", float64(tl)/float64(ts))
 	}

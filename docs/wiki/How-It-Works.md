@@ -349,10 +349,10 @@ A match found later cuts the stream.
 |---|---|---|
 | 1 | Auth failure: the vendor answered 401 or 403. | 502 `upstream`, with no vendor byte |
 | 2 | Header scan: the vendor's `Agent-Gateway-*` headers are dropped. Every other header value is checked. | 502 `upstream` for the real key, 502 `canary_reply` for a canary, and an alert |
-| 3 | Encoding: `Content-Encoding` must be absent or one `identity` value, and `Content-Type` must name at most one type. A client may decode each coding listed, or read the body as any type listed. It reads two `Content-Type` lines as one value, joined by a comma, so a comma refuses the reply too. The type still picks step 5 or 6, not the request's `stream`: a reply labelled `text/event-stream` to a request without `stream` gets the stream checks, while the agent's SDK reads it as JSON ([#42](https://github.com/dbabi/agent-gateway/issues/42), [#56](https://github.com/dbabi/agent-gateway/issues/56)). | 502 `upstream` |
+| 3 | Encoding: `Content-Encoding` must be absent or one `identity` value, and `Content-Type` must name at most one type. A client may decode each coding listed, or read the body as any type listed. It reads two `Content-Type` lines as one value, joined by a comma, so a comma refuses the reply too. The type does not pick step 5 or 6: the request's `stream` does, since that is how the agent's SDK reads the reply. | 502 `upstream` |
 | 4 | Headers out: every header passes, except the connection-level ones (such as `Connection` and `Transfer-Encoding`), `Content-Length` and `Set-Cookie`. | none |
-| 5 | A buffered reply, one that is not SSE or not a 2xx: the gateway reads it whole, then checks it. | 502 `reply_bytes`, `upstream` or `canary_reply`. A key or a canary also raises an alert. |
-| 6 | A stream, a 2xx SSE reply: the status line goes out first. Each read is checked before it passes. | The stream is cut, and an alert is raised. |
+| 5 | A buffered reply: a 2xx to a request without `stream: true`, whatever its type, or any reply that is not a 2xx. The gateway reads it whole, then checks it. | 502 `reply_bytes`, `upstream` or `canary_reply`. A key or a canary also raises an alert. |
+| 6 | A stream: a 2xx to a request with `stream: true`, read as SSE whatever its type. The status line goes out first. Each read is checked before it passes. | The stream is cut, and an alert is raised. |
 
 The refusal's audit record tells the 502 `upstream` cases apart by its `name`: `auth`, `reflect` (the real key), `encoding`, `content_type`, `timeout` or `unreachable`.
 A vendor error such as a 429 reaches the agent as the vendor sent it, after the same checks.
@@ -388,7 +388,11 @@ Two encodings sit between those bytes and what the agent reads.
 | JSON-unescaped | `unescapeJSON` | JSON string escapes: `\n`, `\t`, `\r`, `\b`, `\f`, `\"`, `\\`, `\/` and `\uXXXX`, with surrogate pairs joined. An escape such as `\n` or `\u002d` inside a value breaks the raw form of a key. A buffered reply and a request body are decoded once and, while escapes are left, a second time (`unescapedViews`): OpenAI's tool-call arguments are a JSON document inside a JSON string. |
 | SSE-joined | `sseText.feed`, `deltaText` | The split into events. It joins the text of the delta events, as the agent's SDK does: Anthropic's `delta.text`, `delta.partial_json` and `delta.thinking`, OpenAI Responses' string `delta`, and Chat Completions' `choices[].delta.content`, `delta.refusal`, `tool_calls[].function.name` and `.arguments`, and the deprecated `function_call.name` and `.arguments`. |
 
-A line longer than 4 MiB is left out of the SSE-joined view. The raw view still scans it.
+The SSE-joined view reads the stream as the SSE spec and the SDKs do, whatever the upstream's framing.
+A line ends at CR, LF or CRLF.
+An event's `data:` lines are joined with LF, and the event is parsed when the empty line that ends it arrives.
+Data that is not one JSON document is also read line by line, as a client that parses each `data:` line alone reads it.
+A line, or an event's data, longer than 4 MiB cuts the stream (`event_bytes`): the view could not read it.
 
 Where each check runs:
 
@@ -406,13 +410,13 @@ Where each check runs:
 In a stream, bytes wait in the gateway in three cases:
 
 - The raw matcher holds back a tail that could start the real key.
-- Only whole lines go out. The SSE-joined view reads a line only when its newline arrives, so the rest of a line waits for it.
-  A read that ends inside a line passes none of that line.
+- Only whole events go out. The SSE-joined view reads an event only when the empty line that ends it arrives, so the rest of an event waits for it.
+  A read that ends inside an event passes none of that event. A client acts on an event only at its end too.
 - While the SSE-joined text ends in what could start the real key, nothing more goes out.
   If the next event completes the key, the stream is cut, and the held bytes never reach the agent.
   If it does not, the held bytes go out.
 
-When the stream ends, a last line with no newline is read into the SSE-joined view too.
+When the stream ends, a last line or event with no end is read into the SSE-joined view too.
 If it completes the key, the stream is cut.
 Otherwise everything held goes out, since nothing can complete the key any more.
 
@@ -434,6 +438,7 @@ What was held back stays held.
 | Cap | Config field | Default | Buffered reply | Stream |
 |---|---|---|---|---|
 | Reply bytes | `caps.max_reply_bytes` | 64 MiB | 502 `reply_bytes` | cut |
+| A stream's line, or an event's data | none | 4 MiB | none | cut (`event_bytes`) |
 | Wait for the reply's headers | none | 10 minutes | 502 `upstream` | 502 `upstream` |
 | Reply header bytes | none | 64 KiB | 502 `upstream` | 502 `upstream` |
 
@@ -450,13 +455,13 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 | `encoding` | The vendor sent a compressed reply, or more than one `Content-Encoding` value. |
 | `content_type` | The vendor sent more than one `Content-Type` value: two lines, or one line that lists two types. |
 | `reply_bytes` | The reply passed `caps.max_reply_bytes`. |
+| `event_bytes` | A stream's line, or an event's data, passed 4 MiB, more than the SSE-joined view holds. |
 | `upstream_read` | Reading a buffered reply failed. |
 | `upstream_cut` | The vendor's stream broke, so the agent's broke too. |
 | `client_gone` | The agent stopped reading, or went away mid-stream. |
 
 | Known limit | Issue |
 |---|---|
-| The SSE-joined view trusts the vendor's framing. A bare `\r`, an event with several `data:` lines, a long line, or a stream not labelled `text/event-stream` gets past it. | [#42](https://github.com/dbabi/agent-gateway/issues/42) |
 | The stream views decode text deltas twice. A backslash right before a decoy that starts with `n`, `t`, `r`, `b` or `f` hides it. | [#43](https://github.com/dbabi/agent-gateway/issues/43) |
 | The reflect matcher has no hex form. | [#55](https://github.com/dbabi/agent-gateway/issues/55) |
 | A JSON-escaped real key in a stream event that is not a delta, such as `message_start`, passes. | [#56](https://github.com/dbabi/agent-gateway/issues/56) |
@@ -618,7 +623,7 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 | `stop` | `serve` stops | none |
 | `llm` | The gateway allows or refuses a request. | `id`, `decision`. Allow: `session`, `vendor`, `endpoint`, `model`, `stream`, `server_tools`, `body.sha256`, `body.len`. Refusal: `status`, `what`, `vendor`, and when known `endpoint`, `session`, `ptr`, `name`. Refusals before the session check past 10 a second: only `decision` and `suppressed`, their count, with no `id`. |
 | `llm_end` | The vendor's reply ends. | `id`, `session`, `status` (the vendor's), `outcome`, `bytes` (what reached the agent), `ms` |
-| `alert` | A reply is refused or cut for the real key or a canary, or a stream for its size. | `id`, `session`, `reason` (`reflect`, `canary_reply` or `reply_bytes`), `where` (`header`, `body` or `stream`) |
+| `alert` | A reply is refused or cut for the real key or a canary, or a stream for its size or an event's. | `id`, `session`, `reason` (`reflect`, `canary_reply`, `reply_bytes` or `event_bytes`), `where` (`header`, `body` or `stream`) |
 | `connect` | The proxy allows or refuses a CONNECT. A tunnel refused at a ClientHello gets a second one, a refusal with `code` `sni_mismatch`, after its allow record. | `decision`, `session` (empty with no session key). Allow: `entry`, `addr`. Refusal: `code`, and when known `entry`, `what`. |
 | `connect_end` | A tunnel closes. A tunnel refused at a ClientHello has none. | `session`, `entry`, `up` and `down` (bytes), `ms` |
 | `audit_redacted` | A record held a forbidden value. | `of`: the `type` of the record it replaced |

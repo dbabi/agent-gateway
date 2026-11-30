@@ -227,7 +227,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
-	n, outcome := s.relay(r.Context(), w, q, up.Key, resp)
+	n, outcome := s.relay(r.Context(), w, q, c.Stream, up.Key, resp)
 	s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "status": resp.StatusCode,
 		"outcome": outcome, "bytes": n, "ms": time.Since(q.start).Milliseconds()})
 }
@@ -539,8 +539,8 @@ var hopHeaders = []string{"Connection", "Keep-Alive", "Proxy-Authenticate", "Pro
 // never reaches the agent: refused if it is found before the head goes out, else the stream is cut. A reply that
 // carries one of the session's canaries is refused or cut the same way. A stream that is cut, or that breaks
 // upstream, ends broken for the agent too. ctx is the agent's request's: once it is done, a read error means the
-// agent left.
-func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, key string, resp *http.Response) (int64, string) {
+// agent left. stream is whether the request asked for a stream.
+func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, stream bool, key string, resp *http.Response) (int64, string) {
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		log.Printf("%s: upstream %d: the key was refused", q.id, resp.StatusCode)
 		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "auth")
@@ -592,8 +592,9 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, key s
 			delete(h, k)
 		}
 	}
-	sse := strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
-	if !sse || resp.StatusCode/100 != 2 {
+	// the request, not the reply's type, says how the agent reads a 2xx reply: an SDK that asked for a stream reads it
+	// as SSE whatever its type, and one that did not reads it as JSON
+	if !stream || resp.StatusCode/100 != 2 {
 		b, err := io.ReadAll(io.LimitReader(resp.Body, s.Caps.MaxReply+1))
 		switch {
 		case err != nil:
@@ -646,7 +647,6 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, key s
 	var joined sseText
 	jm, js := newMatcher(key), q.session.Scanner()
 	var pending []byte
-	nl := -1 // where pending's last line ends, or -1
 	buf := make([]byte, 32<<10)
 	for {
 		k, err := resp.Body.Read(buf)
@@ -655,11 +655,12 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, key s
 			seen += int64(k)
 			sc.Write(buf[:k])
 			out, found := m.feed(buf[:k])
-			lines := joined.feed(buf[:k])
-			if end {
-				lines = append(lines, joined.feed([]byte("\n"))...) // a last line with no newline is read too, before it goes out
+			text, ok := joined.feed(buf[:k])
+			if end { // a last line or event with no end is read too, before it goes out
+				t, tok := joined.feed([]byte("\n\n"))
+				text, ok = append(text, t...), ok && tok
 			}
-			txt := unescapeJSON(lines)
+			txt := unescapeJSON(text)
 			_, jfound := jm.feed(txt)
 			js.Write(txt)
 			cut := ""
@@ -668,6 +669,8 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, key s
 				cut = "reflect"
 			case sc.Hit() != "", js.Hit() != "":
 				cut = "canary_reply"
+			case !ok:
+				cut = "event_bytes"
 			case seen > s.Caps.MaxReply:
 				cut = "reply_bytes"
 			}
@@ -676,18 +679,13 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, key s
 				abort(cut) // the agent sees a cut stream, never the bytes that held the match
 			}
 			// while the joined text ends in what could start the key, its events wait: the event that would
-			// complete it is cut, and the ones before it never reached the agent either. Only whole lines go out,
-			// since the joined view reads a line only at its end: the rest of a line waits for its newline. Only the
-			// new bytes are searched for one, so a line open across many reads is not searched again on each.
-			if i := bytes.LastIndexByte(out, '\n'); i >= 0 {
-				nl = len(pending) + i
-			}
+			// complete it is cut, and the ones before it never reached the agent either. Only whole events go out,
+			// since the joined view reads an event only at its end: the rest of an event waits for it.
 			pending = append(pending, out...)
-			if nl >= 0 && len(jm.tail) == 0 {
-				wn, werr := w.Write(pending[:nl+1])
+			if e := min(joined.end-n, int64(len(pending))); e > 0 && len(jm.tail) == 0 {
+				wn, werr := w.Write(pending[:e])
 				n += int64(wn)
-				pending = append(pending[:0], pending[nl+1:]...)
-				nl = -1
+				pending = append(pending[:0], pending[e:]...)
 				if werr != nil {
 					return n, "client_gone"
 				}

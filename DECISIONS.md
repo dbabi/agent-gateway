@@ -123,3 +123,14 @@ Each decision, and why. Newest last.
     cut does: the agent's read fails, as it would straight from the vendor. Held-back bytes stay held. If the agent's
     request is already over, the read failed because the agent left, and the outcome is `client_gone`, with no log
     line; otherwise it is `upstream_cut`.
+27. **The joined stream view reads SSE as the SDKs do, whatever the upstream's framing** (#42). It is the only check
+    for a value split across delta events, and it trusted the framing four ways. Now the checked request's `stream`,
+    not the reply's `Content-Type`, picks the stream checks: an SDK that asked for a stream parses SSE whatever the
+    type, and one that did not parses JSON, so that reply gets the buffered checks and their JSON-unescaped views.
+    A line ends at CR, LF or CRLF, an event's `data:` lines are joined with LF, and the event is parsed at the empty
+    line that ends it, as the SSE spec says. Data that is not one JSON document is also read line by line, as a client
+    that parses each `data:` line alone reads it. Since the view reads an event only at its end, only whole events go
+    out: a client acts on an event only at its end too. The view holds at most 4 MiB, the line it reads and the
+    event's data so far, checked on every append; past it the stream is cut (`event_bytes`), where before the line
+    was left out of the view and a held key prefix went out at the end. Limit: the view joins every delta in arrival
+    order, as one text, while an SDK joins them per content block or choice, and reads only the events it knows.
