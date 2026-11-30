@@ -85,7 +85,8 @@ It uses the vendor's own error envelope, so the agent's SDK raises its usual err
 - `ptr` is a JSON pointer to the refused field, such as `/messages/0/content/0/source/url`.
 - `X-Should-Retry` is `false`, except on a 429 and a 503 `body_slots`.
 - A refusal quotes the request only in the vendors' grammar: a beta name, a type name or `ptr`. `ptr` is built from the request's own key names. A `ptr`, name or wording that holds a real key, a session key or a canary, as `audit.Log.Holds` finds it, is left out.
-- A refusal made before the session check, 404 `endpoint` or 401 `session`, carries `Connection: close`, so one connection can't pipeline refusals. Past 10 a second, such a refusal gets no record or `DENY` line of its own: one `llm` record a second counts them in `suppressed`, with one `DENY suppressed=` line.
+- A refusal sent before the body is read whole, such as a 404, 401, 429, 503 `body_slots` or a body cap, carries `Connection: close`. The gateway also ends the connection's read deadline, so `net/http` does not wait for the rest of a body that the client holds back. So one connection can't pipeline refusals, or keep its slot with a body it never sends.
+- Past 10 a second, a refusal made before the session check, 404 `endpoint` or 401 `session`, gets no record or `DENY` line of its own: one `llm` record a second counts them in `suppressed`, with one `DENY suppressed=` line.
 
 For an Anthropic request with an image URL, the agent gets:
 
@@ -121,7 +122,8 @@ For an OpenAI request with the `web_search` server tool, the body is:
 `serve` in [cmd/agent-gateway/main.go](../../cmd/agent-gateway/main.go) puts each gateway listener behind `limit`.
 A listener serves at most `caps.max_conns` connections at once (default 64).
 Past that, the next connection waits until one closes.
-The HTTP server allows 30 s and 64 KiB for the request headers. It closes a keep-alive connection after 2 minutes idle.
+The HTTP server allows 30 s and 64 KiB for the request headers, and `caps.body_timeout_s` for the whole request (its read timeout). It closes a keep-alive connection after 2 minutes idle.
+It has no write timeout, which would cut a long stream. `readBody` sets its own read deadline, then lifts it, so a reply that outlasts the read timeout is not cut either.
 
 A listener is a Unix socket, or a loopback IP literal with a port.
 `config.Parse` refuses any other address, even `localhost`, and `bind` checks again.
@@ -133,7 +135,6 @@ The [Docker quickstart](../../README.md#quickstart-next-to-docker) uses it.
 
 | Known limit | Issue |
 |---|---|
-| A connection that sends its headers and then holds back the body keeps its place. Enough of them stall a listener, with no session key needed. | [#37](https://github.com/dbabi/agent-gateway/issues/37) |
 | `bind` removes any socket file already at its path, even a live one. So a second `serve` with the same config, or a failed bind, removes the socket of a gateway that is still running. | [#52](https://github.com/dbabi/agent-gateway/issues/52) |
 
 ### 2. Route
@@ -153,6 +154,7 @@ That refusal's record leaves the path out, so the audit log never holds text the
 
 `HEAD /anthropic/api/hello` is Claude Code's connection-warming probe.
 The gateway answers it before the session check, with an empty body, and writes no record.
+A probe that has a body gets 404 `endpoint`.
 
 ### 3. Session
 

@@ -145,6 +145,69 @@ func TestServe(t *testing.T) {
 	}
 }
 
+// A client that sends its headers and holds back the body never pins a connection slot (#37): a refusal before the
+// body is read closes the connection at once. A long stream still outlives the server's ReadTimeout.
+func TestWithheldBodyFreesSlot(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "agent-gateway-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for i := range 3 { // 1.8 s in all, past the 1 s ReadTimeout
+			fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"part%d\"}}\n\n", i)
+			w.(http.Flusher).Flush()
+			time.Sleep(600 * time.Millisecond)
+		}
+	}))
+	defer up.Close()
+	key := canary.Mint()
+	c, err := config.Parse([]byte(fmt.Sprintf(`{"listen":["127.0.0.1:0"],"audit_log":"%s/audit.jsonl",
+		"upstreams":{"anthropic":{"base_url":"http://upstream.test:%d","key_env":"AGW_TEST_KEY"}},
+		"unsafe_test_hosts":{"upstream.test":["127.0.0.1"]},"sessions":[{"name":"s1","key":"%s"}],
+		"caps":{"max_conns":2,"body_timeout_s":1}}`, dir, up.Listener.Addr().(*net.TCPAddr).Port, key)), func(string) string { return realKey })
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := make(chan string, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, c, func(_, a string) { addr <- a }) }()
+	gw := <-addr
+	defer func() { cancel(); <-done }()
+	for range 2 { // every slot: a keyless POST with a Content-Length, and no body
+		conn, err := net.Dial("tcp", gw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		fmt.Fprintf(conn, "POST /anthropic/v1/messages HTTP/1.1\r\nHost: gw\r\nContent-Length: 100\r\n\r\n")
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatalf("a withheld body got no refusal: %v", err)
+		}
+		if resp.StatusCode != 401 || !resp.Close {
+			t.Fatalf("a withheld body: %d, Connection: close %v", resp.StatusCode, resp.Close)
+		}
+	}
+	r, _ := http.NewRequest("POST", "http://"+gw+"/anthropic/v1/messages",
+		strings.NewReader(`{"model":"claude-opus-5-5","max_tokens":1,"stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+	r.Header.Set("X-Api-Key", key)
+	start := time.Now()
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(r)
+	if err != nil {
+		t.Fatalf("a valid request while withheld bodies held the slots: %v", err)
+	}
+	b, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	t.Logf("the valid request: %d, %d bytes in %v", resp.StatusCode, len(b), time.Since(start).Round(time.Millisecond))
+	if err != nil || resp.StatusCode != 200 || !strings.Contains(string(b), "part2") {
+		t.Fatalf("the stream: %d, %v, %d bytes", resp.StatusCode, err, len(b))
+	}
+}
+
 func TestRun(t *testing.T) {
 	var b bytes.Buffer
 	if err := run([]string{"mint"}, &b); err != nil || !canary.Valid(strings.TrimSpace(b.String())) {

@@ -57,7 +57,7 @@ Status: **next**. [Milestone 2 on GitHub](https://github.com/dbabi/agent-gateway
 The first code audit found 44 problems in v0: 12 high priority, 18 medium and 14 low. Until they are fixed, expect these limits:
 
 - Some splits and encodings of a secret get past the canary and real-key checks, for example [#31](https://github.com/dbabi/agent-gateway/issues/31), [#39](https://github.com/dbabi/agent-gateway/issues/39) and [#56](https://github.com/dbabi/agent-gateway/issues/56).
-- Any client that can reach a listener can stall other sessions, even with no session key ([#37](https://github.com/dbabi/agent-gateway/issues/37), [#49](https://github.com/dbabi/agent-gateway/issues/49)).
+- Any client that can reach the proxy's listener can stall other sessions' tunnels, even with no session key ([#49](https://github.com/dbabi/agent-gateway/issues/49)).
 - A proxy tunnel to an allowlisted host on a CDN can reach any other name on that CDN ([#36](https://github.com/dbabi/agent-gateway/issues/36)).
 - Turning on `mcp_servers`, or `mcp` in `server_tools`, also opens OpenAI's hosted `mcp` tool, with its config unchecked ([#35](https://github.com/dbabi/agent-gateway/issues/35)). Both are off by default.
 - An HTTP/1.1 download or upload through the proxy that takes longer than 5 minutes is cut ([#47](https://github.com/dbabi/agent-gateway/issues/47)). Raise `caps.proxy_idle_s` for longer ones.

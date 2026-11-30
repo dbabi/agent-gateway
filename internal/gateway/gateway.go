@@ -103,6 +103,7 @@ type req struct {
 	path    string
 	session *session.Session
 	start   time.Time
+	read    bool // the body was read whole: only then may the connection serve another request
 }
 
 func newID() string {
@@ -120,9 +121,9 @@ func vendorOf(p string) string {
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	q := &req{id: newID(), vendor: vendorOf(r.URL.Path), path: r.URL.Path, start: time.Now()}
-	if r.Method == http.MethodHead && r.URL.Path == schema.Hello && r.URL.RawQuery == "" {
+	if r.Method == http.MethodHead && r.URL.Path == schema.Hello && r.URL.RawQuery == "" && r.ContentLength == 0 {
 		w.Header().Set("Content-Length", "0")
-		return
+		return // a probe with a body is no probe: it gets the 404 below, which closes the connection
 	}
 	ep, ok := schema.Endpoints[r.URL.Path]
 	if !ok || r.Method != ep.Method || !(r.URL.RawQuery == "" || ep.BetaQuery && r.URL.RawQuery == "beta=true") {
@@ -163,6 +164,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := s.readBody(w, r, q.start)
+	q.read = err == nil
 	var c schema.Checked
 	var rj *schema.Rejection
 	if err == nil {
@@ -370,8 +372,8 @@ var rePtr = regexp.MustCompile(`^(?:/(?:[A-Za-z_$][A-Za-z0-9_$.-]{0,63}|[0-9]{1,
 // deny writes a refusal in the vendor's error envelope, with an Agent-Gateway-Denial header, and audits it. what,
 // ptr, wording and name come from closed vocabularies or grammar-checked request bytes: never a value. name is a
 // closed-vocabulary name (a model, a type, a beta) or a canary's slot. Request bytes that hold a key or a canary
-// (audit.Log.Holds) are dropped. A refusal made before a session is known closes the connection, and past
-// preAuthPerSec a second it is only counted (quota).
+// (audit.Log.Holds) are dropped. A refusal made before the body is read whole closes the connection, and one made
+// before a session is known is only counted past preAuthPerSec a second (quota).
 func (s *Server) deny(w http.ResponseWriter, q *req, status int, what, ptr, wording, name string) {
 	if !rePtr.MatchString(ptr) {
 		ptr = ""
@@ -423,8 +425,11 @@ func (s *Server) deny(w http.ResponseWriter, q *req, status int, what, ptr, word
 	h.Set("Content-Type", "application/json")
 	h.Set("X-Should-Retry", strconv.FormatBool(status == http.StatusTooManyRequests || what == "body_slots"))
 	h.Set("Content-Length", strconv.Itoa(len(body)))
-	if q.session == nil {
-		h.Set("Connection", "close") // one connection can't pipeline refusals
+	if !q.read {
+		// one connection can't pipeline refusals, and net/http, which drains an unread body before it reuses or
+		// closes a connection, must not wait for one the client holds back
+		h.Set("Connection", "close")
+		http.NewResponseController(w).SetReadDeadline(time.Now())
 	}
 	w.WriteHeader(status)
 	w.Write(body)

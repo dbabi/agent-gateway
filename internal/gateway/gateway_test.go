@@ -677,26 +677,33 @@ func TestAuditDown(t *testing.T) {
 }
 
 // A client with no key can't fill the disk (#28). A refusal made before a session is known closes its connection, so
-// one connection can't pipeline refusals. Past preAuthPerSec a second, such refusals get no record or log line of
-// their own, only a count in one record a second.
+// one connection can't pipeline refusals, even one whose body is held back (#37). Past preAuthPerSec a second, such
+// refusals get no record or log line of their own, only a count in one record a second.
 func TestDenyFloodBounded(t *testing.T) {
 	e := newEnv(t, nil)
 	addr := e.gw.Listener.Addr().String()
-	for _, c := range []struct{ method, path string }{{"GET", "/x"}, {"POST", "/anthropic/v1/messages"}} {
+	pre := []string{
+		"GET /x HTTP/1.1\r\nHost: gw\r\n\r\n",
+		"POST /anthropic/v1/messages HTTP/1.1\r\nHost: gw\r\nContent-Length: 0\r\n\r\n",
+		"POST /anthropic/v1/messages HTTP/1.1\r\nHost: gw\r\nContent-Length: 100\r\n\r\n", // and no body
+		"HEAD /anthropic/api/hello HTTP/1.1\r\nHost: gw\r\nContent-Length: 100\r\n\r\n",   // a probe has none
+	}
+	for _, raw := range pre {
+		head, _, _ := strings.Cut(raw, "\r\n")
 		conn, err := net.Dial("tcp", addr)
 		if err != nil {
 			t.Fatal(err)
 		}
-		fmt.Fprintf(conn, "%s %s HTTP/1.1\r\nHost: gw\r\nContent-Length: 0\r\n\r\n", c.method, c.path)
+		conn.SetDeadline(time.Now().Add(2 * time.Second))
+		io.WriteString(conn, raw)
 		br := bufio.NewReader(conn)
-		resp, err := http.ReadResponse(br, nil)
+		resp, err := http.ReadResponse(br, &http.Request{Method: strings.Fields(head)[0]})
 		if err != nil {
-			t.Fatalf("%s %s: %v", c.method, c.path, err)
-		}
-		io.Copy(io.Discard, resp.Body)
-		conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-		if _, err := br.ReadByte(); !resp.Close || err != io.EOF { // resp.Close: the reply said Connection: close
-			t.Errorf("%s %s: %d, Connection: close %v, then %v: the connection stayed open", c.method, c.path, resp.StatusCode, resp.Close, err)
+			t.Errorf("%s: no reply: %v", head, err)
+		} else if io.Copy(io.Discard, resp.Body); !resp.Close { // resp.Close: the reply said Connection: close
+			t.Errorf("%s: %d without Connection: close", head, resp.StatusCode)
+		} else if _, err := br.ReadByte(); err != io.EOF {
+			t.Errorf("%s: %d, then %v: the connection stayed open", head, resp.StatusCode, err)
 		}
 		conn.Close()
 	}
@@ -734,9 +741,10 @@ func TestDenyFloodBounded(t *testing.T) {
 	if audit > 16<<10 || stderr > 16<<10 {
 		t.Fatalf("%d audit bytes and %d stderr bytes in 1 s", audit, stderr)
 	}
-	// every refusal is counted, alone or in a suppressed record: 2 above, and one a connection (the last may be cut)
+	// every refusal is counted, alone or in a suppressed record: those above, and one a connection (the last may be cut)
+	want := len(pre) + conns
 	total := 0
-	for wait := time.Now().Add(3 * time.Second); total < 2+conns-1 && time.Now().Before(wait); time.Sleep(50 * time.Millisecond) {
+	for wait := time.Now().Add(3 * time.Second); total < want-1 && time.Now().Before(wait); time.Sleep(50 * time.Millisecond) {
 		total = 0
 		for _, ln := range strings.Split(strings.TrimSpace(e.log.String()), "\n") {
 			var r struct {
@@ -749,7 +757,7 @@ func TestDenyFloodBounded(t *testing.T) {
 			}
 		}
 	}
-	if total < 2+conns-1 || total > 2+conns {
-		t.Errorf("the audit log counts %d refusals before a session, want %d or %d", total, 2+conns-1, 2+conns)
+	if total < want-1 || total > want {
+		t.Errorf("the audit log counts %d refusals before a session, want %d or %d", total, want-1, want)
 	}
 }

@@ -90,3 +90,11 @@ Each decision, and why. Newest last.
     each secret that is a valid canary, the check now also runs that secret's scanner (built once, in `Forbid`) over
     the line, and `deny` runs the same check before its `DENY` line. It costs about 12 µs per record with 4 secrets
     (results/audit/ptr-split/bench.txt). A real key with bytes outside the canary alphabet is still found only whole.
+24. **A refusal before the body is read closes the connection at once, and the server has a read timeout** (#37).
+    `net/http` drains an unread body of up to 256 KiB before it reuses or closes a connection, even after a reply
+    with `Connection: close`, and with no read deadline it waited forever for a body the client held back. So a
+    keyless POST with a `Content-Length` and no body held its `max_conns` slot for good. Such a refusal (404, 401,
+    429, 503 `body_slots`, a body cap) now also ends the connection's read deadline, so the drain fails at once and
+    the connection closes. `HEAD /anthropic/api/hello` with a body is a 404, not the probe. The server's
+    `ReadTimeout` is `body_timeout_s`, a last bound for any body no handler reads; `readBody` lifts its own deadline
+    for the reply, so a stream outlives it. There is no `WriteTimeout`: it would cut a long stream.
