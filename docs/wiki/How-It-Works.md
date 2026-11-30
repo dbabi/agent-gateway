@@ -504,7 +504,7 @@ It reads the password of `Basic`, or its user name when the password is empty, o
 npm, pip, go and curl send it from `HTTPS_PROXY`, as in `HTTPS_PROXY=http://agent:<session key>@127.0.0.1:18121`.
 With no valid session key, the reply is 407, with `Proxy-Authenticate: Basic realm="agent-gateway"`.
 
-A connection takes one of the `caps.max_conns` slots only once its session key checks out, so a client with no key never holds one.
+A connection takes one of the `caps.max_conns` slots only once its session key checks out (with `require_session: false`, once its head is read), so a client that sends no head, or a wrong key, never holds one.
 Until its head comes, a connection waits among at most `caps.max_conns` others that have sent none yet. A new one closes the one that has waited longest: a client sends its CONNECT at once, so that one is likely to send none.
 So silent connections with no key can't starve a session of tunnels. The sessions share the slots, though: two sessions at the default `session_conns` (32) can fill the default 64.
 
