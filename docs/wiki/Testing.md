@@ -329,9 +329,9 @@ limactl stop agent-gateway
 | 3. Config | Makes two random keys in the vendors' formats, and mints a session key. Edits `examples/docker/gw.json` with `jq`: it sets the session key, points both vendors at the stand-in (`http://upstream.test:18129`), maps `upstream.test` and `registry.test` to `127.0.0.1` in `unsafe_test_hosts`, and adds `registry.test:18129` to the proxy allowlist. Runs `agent-gateway check` on the result. |
 | 4. Start | Runs the gateway container with the socket, audit and config volumes and the two keys. Runs the stand-in from the same image, in the gateway container's network namespace, on `127.0.0.1:18129`. The stand-in logs into the audit volume. |
 | 5. Claude Code | Runs `claude -p "Say hi, then run: echo hi"` in an agent container with `--network none`, the socket volume read-only, and `--group-add 10001`, the gateway's group, so it can use the sockets. Inside, `agent-gateway forward` puts the two sockets on the container's loopback, at ports 18120 and 18121. |
-| 6. Probes | Runs seven `curl` probes from a second agent container. See the table below. |
+| 6. Probes | Runs eight `curl` probes from a second agent container. See the table below. |
 | 7. Keep | Copies the audit log and the stand-in's log out of the gateway container, and saves the gateway's log and version. Fails if any file holds one of the three keys. |
-| 8. Judge | Passes only if the probes print exactly the expected text, Claude Code exited 0 and printed the stand-in's reply, a `/v1/messages` request reached the stand-in, and every request the stand-in saw carried the injected key. |
+| 8. Judge | Passes only if the probes print exactly the expected text, Claude Code exited 0 and printed the stand-in's reply, a `/v1/messages` request reached the stand-in, every request the stand-in saw carried the injected key, and the TLS probe's tunnel left a `connect_end` record with bytes both ways. |
 
 A passing run ends with `PASS: Claude Code in a --network none container reached the stand-in only through the gateway, with the key injected`.
 A failing run prints what failed, such as `probes differ from the expected`, then `FAIL: see <OUTDIR>`.
@@ -340,6 +340,7 @@ A failing run prints what failed, such as `probes differ from the expected`, the
 
 | Probe | Expected | Why |
 |---|---|---|
+| CONNECT to the allowlisted `registry.test:18129`, then TLS that names it | `200 000` | The proxy opens the tunnel (200), and the ClientHello names the host, so it goes on to the stand-in. The stand-in speaks plain HTTP and answers it with a 400, so curl's TLS fails (000). The judge also wants this tunnel's `connect_end` record, with bytes up and down: they went from the forwarder through the proxy's socket and the proxy to the stand-in, and back. The run in `results/` predates this probe. |
 | CONNECT to the allowlisted `registry.test:18129`, then a plain-HTTP `GET /v1/models` in the tunnel | `200 403` | The proxy opens the tunnel (200), then refuses the plain HTTP in it (403 `sni_mismatch`): a tunnel must start with a TLS ClientHello for its host. The run in `results/` predates this check and printed `200 401`, the stand-in's answer. |
 | CONNECT to `example.com:443` | `403 000` | The proxy refuses the CONNECT (403): the host is not on the allowlist. No request follows (000). |
 | CONNECT to `api.anthropic.com:443` | `403 000` | The proxy never forwards to an LLM vendor. |
