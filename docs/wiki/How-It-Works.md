@@ -183,7 +183,7 @@ So one session that stalls its bodies holds only its share, and the other sessio
 
 | Known limit | Issue |
 |---|---|
-| A panic in `readBody` or `schema.Validate` never gives back its body slot. After `caps.max_bodies` such panics, every request waits at this step for a slot that never comes back. | [#40](https://github.com/dbabi/agent-gateway/issues/40) |
+| A panic in `readBody` or `schema.Validate` never gives back its body slot or its session's share. After half of `caps.max_bodies` such panics in one session (at least 1), each later request of that session waits out the slot wait at this step, then gets 503 `body_slots`, with `X-Should-Retry: true`. After `caps.max_bodies` in all, every request does. | [#40](https://github.com/dbabi/agent-gateway/issues/40) |
 | The canary scan runs after the body slot is given back, so `max_bodies` does not bound it. | [#58](https://github.com/dbabi/agent-gateway/issues/58) |
 
 ### 5. Body caps

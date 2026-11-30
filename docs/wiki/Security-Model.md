@@ -291,7 +291,7 @@ Five can leak a secret, and two get past a check.
 | [#45] | Check bypass | `tool_choice.tools` is not checked. A server tool or MCP entry passes there under the default policy. The URL scan also skips some keys by name, not by position. |
 | [#46] | Check bypass | Once a server tool is allowed, its config is not checked. Container ids, `file_ids` and `vector_store_ids` pass inside it. |
 | [#50] | Check bypass | The address check passes some IPv6 forms of private IPv4: `::/96`, `::ffff:0:0:0/96`, and NAT64 prefixes other than `64:ff9b::/96`. It takes a forged DNS answer. |
-| [#40] | Outage | A panic while a body is read or checked never gives back its body slot. After 6 such panics, every request waits forever. |
+| [#40] | Outage | A panic while a body is read or checked never gives back its body slot, or its session's share of the slots. After 3 such panics in one session, each later request of that session waits out the slot wait, then gets a retryable `503 body_slots`. After 6 in all, every request does. |
 | [#48] | Outage | An accept error on the proxy, such as EMFILE (too many open files), stops the whole gateway with exit code 0. |
 | [#49] | Outage | Connections with no key can hold every proxy slot for 30 s at a time. Two sessions at the default caps also fill them. |
 | [#52] | Outage | A second `serve` with the same config, or a failed bind, deletes the running gateway's Unix socket. |
