@@ -1,0 +1,20 @@
+# go test -race -count=1 -v -run '^TestServeRetriesEMFILE$' ./internal/egress/
+# go test -race -count=1 -v -run '^TestListenerStops$' ./cmd/agent-gateway/
+# branch issue-47-egress at 516bae0 (#47's fix), with this branch's tests and the serve hook that passes each
+# listener; internal/egress/proxy.go and cmd/agent-gateway/main.go otherwise unfixed; go version go1.26.11 darwin/arm64
+=== RUN   TestServeRetriesEMFILE
+    egress_test.go:510: CONNECT pub.example:443: read tcp 127.0.0.1:55167->127.0.0.1:55166: i/o timeout
+    egress_test.go:504: Serve ended: accept tcp 127.0.0.1:55166: accept: too many open files
+--- FAIL: TestServeRetriesEMFILE (5.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	5.620s
+FAIL
+=== RUN   TestListenerStops
+2026/11/30 13:11:31 gateway on tcp:127.0.0.1:55291
+2026/11/30 13:11:31 proxy on tcp:127.0.0.1:55292, 0 entries
+2026/11/30 13:11:31 listener: accept tcp 127.0.0.1:55292: use of closed network connection
+    main_test.go:271: serve returned <nil> when the proxy's listener stopped, and took the gateway down with it
+--- FAIL: TestListenerStops (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.592s
+FAIL

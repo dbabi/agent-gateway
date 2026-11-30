@@ -13,10 +13,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -466,6 +468,68 @@ func TestProxyOneWayStream(t *testing.T) {
 		if !bytes.Equal(got, want) {
 			t.Errorf("%s: got %q, want %q", way, got, want)
 		}
+	}
+}
+
+// flaky is a listener whose first n Accepts fail as accept(2) does when the process is out of file descriptors.
+type flaky struct {
+	net.Listener
+	n atomic.Int32
+}
+
+func (l *flaky) Accept() (net.Conn, error) {
+	if l.n.Add(-1) >= 0 {
+		return nil, &net.OpError{Op: "accept", Net: "tcp", Addr: l.Addr(), Err: os.NewSyscallError("accept", syscall.EMFILE)}
+	}
+	return l.Listener.Accept()
+}
+
+// TestServeRetriesEMFILE: an accept error, such as EMFILE when the process is out of file descriptors, is retried
+// after a pause that doubles from 5 ms, as net/http's Serve does, so it never ends the proxy: only a closed listener
+// does (#48).
+func TestServeRetriesEMFILE(t *testing.T) {
+	h := newHarness(t, nil)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fl := &flaky{Listener: ln}
+	fl.n.Store(3) // pauses of 5, 10 and 20 ms
+	start := time.Now()
+	done := make(chan error, 1)
+	go func() { done <- h.p.Serve(fl) }()
+	defer func() {
+		select {
+		case err := <-done:
+			t.Logf("Serve ended: %v", err)
+		default:
+		}
+	}()
+	g := *h
+	g.addr = ln.Addr().String()
+	resp, c, br := g.connect(t, "pub.example:443", basic(h.key), record(sni("pub.example"))...)
+	took := time.Since(start)
+	defer c.Close()
+	echo := make([]byte, len(record(sni("pub.example"))))
+	if _, err := io.ReadFull(br, echo); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("after 3 EMFILEs: %s, echo %v", resp.Status, err)
+	}
+	if took < 35*time.Millisecond {
+		t.Errorf("served %v after Serve began, before its 35 ms of pauses", took)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("Serve ended: %v", err)
+	default:
+	}
+	ln.Close()
+	select {
+	case err := <-done:
+		if !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("Serve on a closed listener: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve went on after its listener closed")
 	}
 }
 

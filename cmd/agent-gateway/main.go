@@ -104,10 +104,10 @@ func run(args []string, out io.Writer) error {
 	return errors.New(usage)
 }
 
-// listening reports each listener's address once it is bound: the serve test's hook.
-type listening func(network, addr string)
+// listening reports each listener once it is bound: the serve test's hook.
+type listening func(network string, ln net.Listener)
 
-// serve runs the gateway and the proxy on c's listeners until ctx ends.
+// serve runs the gateway and the proxy on c's listeners until ctx ends or they have all stopped.
 func serve(ctx context.Context, c *config.Config, ready listening) error {
 	al, err := audit.Open(c.AuditLog)
 	if err != nil {
@@ -137,7 +137,7 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 		}
 		lns = append(lns, ln)
 		if ready != nil {
-			ready(l.Network, ln.Addr().String())
+			ready(l.Network, ln)
 		}
 		return ln, nil
 	}
@@ -169,10 +169,19 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 		}
 	}
 	al.Write(map[string]any{"type": "start", "version": version, "listeners": len(c.Listen), "proxy_listeners": len(c.ProxyListen)})
-	select {
-	case <-ctx.Done():
-	case err := <-errs:
-		log.Printf("listener: %v", err)
+	// A listener that stops on its own takes no other with it. serve goes on until ctx ends or the last one stops, and
+	// then returns the error, so the process does not exit 0. An accept error such as EMFILE stops none: it is retried.
+	var failed error
+wait:
+	for range cap(errs) {
+		select {
+		case <-ctx.Done():
+			break wait
+		case err := <-errs:
+			err = fmt.Errorf("listener stopped: %w", err)
+			log.Print(err)
+			failed = errors.Join(failed, err)
+		}
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -182,7 +191,7 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 	closeAll()
 	gw.Flush() // the last second's count of suppressed refusals, before the stop record
 	al.Write(map[string]any{"type": "stop"})
-	return nil
+	return failed
 }
 
 // bind listens on l. A Unix socket's stale file is removed only if it is a socket, and the new one gets mode.
@@ -253,7 +262,7 @@ func (c *limitedConn) Close() error {
 // forward relays each connection on ln to the Unix socket at path, as bytes.
 func forward(ln net.Listener, path string) error {
 	for {
-		c, err := ln.Accept()
+		c, err := egress.Accept(ln)
 		if err != nil {
 			return err
 		}

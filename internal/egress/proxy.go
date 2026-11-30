@@ -52,17 +52,28 @@ const (
 	helloTimeout   = 10 * time.Second // for a tunnel's first record, or Idle if that is shorter
 )
 
+// Accept is ln.Accept, but any error other than a closed listener, such as EMFILE when the process is out of file
+// descriptors, is logged and tried again after a pause that doubles from 5 ms to 1 s, as net/http's Serve does for
+// the errors it calls temporary: it delays a connection, and never ends an accept loop.
+func Accept(ln net.Listener) (net.Conn, error) {
+	var pause time.Duration
+	for {
+		c, err := ln.Accept()
+		if err == nil || errors.Is(err, net.ErrClosed) {
+			return c, err
+		}
+		pause = min(max(2*pause, 5*time.Millisecond), time.Second)
+		log.Printf("%v; retrying in %v", err, pause)
+		time.Sleep(pause)
+	}
+}
+
 // Serve accepts on ln until it is closed.
 func (p *Proxy) Serve(ln net.Listener) error {
 	p.once.Do(func() { p.slots = make(chan struct{}, max(p.MaxConns, 1)) })
 	for {
-		c, err := ln.Accept()
+		c, err := Accept(ln)
 		if err != nil {
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
-				time.Sleep(10 * time.Millisecond)
-				continue
-			}
 			return err
 		}
 		select {

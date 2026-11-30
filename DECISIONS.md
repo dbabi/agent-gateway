@@ -123,3 +123,11 @@ Each decision, and why. Newest last.
     the time of the last byte read or written. A read or write deadline that runs out before that time is
     `proxy_idle_s` old is set again to `proxy_idle_s` past it, so each deadline fires about once per idle timeout,
     and a tunnel closes `proxy_idle_s` after its last byte either way (results/egress/idle-one-way/).
+27. **An accept error never ends the proxy, and a listener that stops is no clean exit** (#48). `Proxy.Serve`
+    returned on any accept error but a timeout, such as EMFILE, and `serve` then shut every listener down, the
+    gateway's too, and returned nil, so the process exited 0. With a limit of 24 open files, 30 silent proxy
+    connections did exactly that (results/egress/accept-emfile/). `egress.Accept`, used by the proxy and by
+    `forward`, now tries any error but a closed listener again after a pause that doubles from 5 ms to 1 s, as
+    `net/http` does for the errors it calls temporary. A listener that still stops is logged and takes no other with
+    it: `serve` goes on until a signal or until the last listener stops, then returns the error, so the process exits
+    1 and a supervisor sees it.

@@ -134,6 +134,9 @@ A listener is a Unix socket, or a loopback IP literal with a port.
 In a container with `--network none`, `agent-gateway forward` relays a loopback port to the socket, byte for byte.
 The [Docker quickstart](../../README.md#quickstart-next-to-docker) uses it.
 
+An accept error, such as too many open files (EMFILE), does not stop a listener. The proxy and `forward` try again after a pause that doubles from 5 ms to 1 s (`egress.Accept`), on any error but a closed listener. The HTTP server does the same for EMFILE and the other errors that Go calls temporary.
+A listener that still stops takes no other with it. `serve` logs it and goes on until a signal comes or the last listener stops, then returns the error, so the process exits non-zero.
+
 | Known limit | Issue |
 |---|---|
 | A connection takes its place before its request headers are read, and they have 30 s. So clients with no session key can hold every place, 30 s at a time, with headers they never finish. | — |
@@ -593,7 +596,6 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 | Connections that send no head hold every connection slot for 30 s, with no session key needed. | [#49](https://github.com/dbabi/agent-gateway/issues/49) |
 | `CheckAddr` passes some IPv6 forms of private IPv4 addresses, and NAT64 prefixes other than `64:ff9b::/96`. | [#50](https://github.com/dbabi/agent-gateway/issues/50) |
 | Lookups use the name as written, so a search domain in `resolv.conf` can answer for it. | [#64](https://github.com/dbabi/agent-gateway/issues/64) |
-| An accept error other than a timeout, such as too many open files, stops the whole process with exit code 0. | [#48](https://github.com/dbabi/agent-gateway/issues/48) |
 
 ## The audit log
 
