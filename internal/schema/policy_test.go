@@ -285,9 +285,12 @@ func TestReplayTurn2(t *testing.T) {
 	}
 }
 
-// Codex 0.172's client tool_search passes; a server-run one, or a server tool inside a search result, does not.
+// Codex 0.172's client tool_search passes; a server-run one, a server tool inside a search result, or a search item
+// that does not say who ran it, does not.
 func TestClientToolSearch(t *testing.T) {
 	client := `{"type":"tool_search","execution":"client","description":"d","parameters":{"type":"object","properties":{"query":{"type":"string"}}}}`
+	turn := `{"model":"gpt-5.5","input":[{"type":"tool_search_call","call_id":"c","execution":"client","arguments":{"query":"q"},"status":"completed"},
+		{"type":"tool_search_output","call_id":"c","execution":"client","status":"completed","tools":[{"type":"function","name":"f","parameters":{"type":"object","properties":{"url":{}}}}]}]}`
 	for _, c := range []struct {
 		name, body string
 		pass       bool
@@ -295,13 +298,27 @@ func TestClientToolSearch(t *testing.T) {
 		{"client tool_search", `{"model":"gpt-5.5","input":"x","tools":[` + client + `]}`, true},
 		{"server tool_search", `{"model":"gpt-5.5","input":"x","tools":[{"type":"tool_search"}]}`, false},
 		{"tool_search, execution server", `{"model":"gpt-5.5","input":"x","tools":[{"type":"tool_search","execution":"server"}]}`, false},
-		{"a client search turn replayed", `{"model":"gpt-5.5","input":[{"type":"tool_search_call","call_id":"c","execution":"client","arguments":{"query":"q"},"status":"completed"},
-			{"type":"tool_search_output","call_id":"c","execution":"client","status":"completed","tools":[{"type":"function","name":"f","parameters":{"type":"object","properties":{"url":{}}}}]}]}`, true},
+		{"a client search turn replayed", turn, true},
 		{"a server tool in a search result", `{"model":"gpt-5.5","input":[{"type":"tool_search_output","call_id":"c","execution":"client","tools":[{"type":"web_search"}]}]}`, false},
 		{"a server search call replayed", `{"model":"gpt-5.5","input":[{"type":"tool_search_call","call_id":"c","execution":"server"}]}`, false},
 	} {
 		if _, r := Validate(resp, []byte(c.body), &Policy{}); (r == nil) != c.pass {
 			t.Errorf("%s: %+v, want pass=%v", c.name, r, c.pass)
+		}
+	}
+	// #63: a search item that does not say who ran it may be taken for the vendor's own search, so it is refused, even
+	// with tool_search allowed
+	for ptr, b := range map[string]string{
+		"/input/0/execution": strings.Replace(turn, `"execution":"client","arguments"`, `"arguments"`, 1),
+		"/input/1/execution": strings.Replace(turn, `"execution":"client","status"`, `"status"`, 1),
+	} {
+		for _, pol := range []*Policy{{}, {ServerTools: []string{"tool_search"}}} {
+			_, r := Validate(resp, []byte(b), pol)
+			if r == nil || r.What != "field" || r.Ptr != ptr {
+				t.Errorf("no execution at %s, under %v: refusal %+v, want field at %s", ptr, pol.families(), r, ptr)
+				continue
+			}
+			t.Logf("no execution at %s, under %v: refused, %+v", ptr, pol.families(), *r)
 		}
 	}
 }

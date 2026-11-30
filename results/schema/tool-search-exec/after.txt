@@ -1,0 +1,23 @@
+# go test -count=1 -run 'TestClientToolSearch|TestReplay' -v ./internal/schema/
+# after (#63): a tool_search_call or tool_search_output input item with no execution is refused, 400 field at its
+# execution with the wording "Field required", under the default policy and with tool_search allowed. With execution it
+# is checked as before: "client" under the default policy, "client" or "server" with tool_search allowed. Codex 0.172.0
+# always sends it: its protocol's ToolSearchCall and ToolSearchOutput have `execution: String`, never skipped
+# (codex-rs/protocol/src/models.rs at rust-v0.172.0, read on github.com). TestReplay passes as before: the corpus still
+# holds no Codex search turn, since none was recorded (scripts/e2e-cli.sh was not run). Fake ids only.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 46.66 34.16 25.68
+
+=== RUN   TestReplayTurn2
+--- PASS: TestReplayTurn2 (0.00s)
+=== RUN   TestClientToolSearch
+    policy_test.go:321: no execution at /input/0/execution, under []: refused, {What:field Ptr:/input/0/execution Name: Wording:input.0.execution: Field required Limit:0}
+    policy_test.go:321: no execution at /input/0/execution, under [tool_search]: refused, {What:field Ptr:/input/0/execution Name: Wording:input.0.execution: Field required Limit:0}
+    policy_test.go:321: no execution at /input/1/execution, under []: refused, {What:field Ptr:/input/1/execution Name: Wording:input.1.execution: Field required Limit:0}
+    policy_test.go:321: no execution at /input/1/execution, under [tool_search]: refused, {What:field Ptr:/input/1/execution Name: Wording:input.1.execution: Field required Limit:0}
+--- PASS: TestClientToolSearch (0.00s)
+=== RUN   TestReplay
+--- PASS: TestReplay (0.00s)
+=== RUN   TestReplayPins
+--- PASS: TestReplayPins (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/schema	0.455s

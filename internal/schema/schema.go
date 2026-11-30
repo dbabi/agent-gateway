@@ -667,7 +667,8 @@ var (
 		"function_call_output":    {"type": nil, "id": str, "call_id": str, "output": parts, "status": str},
 		"custom_tool_call":        {"type": nil, "id": str, "call_id": str, "name": str, "input": str, "status": str, "namespace": str},
 		"custom_tool_call_output": {"type": nil, "id": str, "call_id": str, "output": parts},
-		// a client tool_search turn, replayed: Codex ran the search and sends back the tools it found
+		// a client tool_search turn, replayed: Codex ran the search and sends back the tools it found. Each item must say
+		// execution "client" (responsesBody refuses one that says none)
 		"tool_search_call":   {"type": nil, "id": str, "call_id": str, "execution": oneOf("client"), "arguments": anyv, "status": str},
 		"tool_search_output": {"type": nil, "id": str, "call_id": str, "execution": oneOf("client"), "status": str, "tools": nil}, // responsesBody checks its tools
 		"reasoning": {"type": nil, "id": str, "summary": list(obj{"type": oneOf("summary_text"), "text": str}.spec()),
@@ -751,10 +752,15 @@ func responsesBody(allowed func(string) bool, used *[]string) obj {
 		if ok && m["type"] == nil && m["role"] != nil {
 			return items["message"].check(m, p) // an easy message: role and content, no type
 		}
-		if t, _ := m["type"].(string); items[t] == nil { // a client item first (#44), then a server tool's own
+		t, _ := m["type"].(string)
+		if items[t] == nil { // a client item first (#44), then a server tool's own
 			if o := replayOf(m, responsesReplays, allowed); o != nil {
 				return o.check(m, p) // replayed since store is false
 			}
+		}
+		if _, ok := m["execution"]; !ok && (t == "tool_search_call" || t == "tool_search_output") {
+			// a search says who ran it (#63): the vendor may take one that does not for its own
+			return &Rejection{What: "field", Ptr: p.key("execution").ptr(), Wording: p.key("execution").at("Field required")}
 		}
 		return tagged("block_type", items)(v, p)
 	}

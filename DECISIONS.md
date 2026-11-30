@@ -273,3 +273,12 @@ Each decision, and why. Newest last.
     whole (37), so each batch that goes out, and the rest at the stream's end, is now checked first with its JSON
     escapes decoded once and twice, by the reflect matcher and a canary scanner, as a buffered reply is. It needs no
     hold-back of its own: no byte goes out before its event is checked, and a JSON escape never spans two lines.
+41. **A tool search item says who ran the search** (#63). A `tool_search_call` or `tool_search_output` input item had
+    its `execution` checked only when it had one, so an item with none passed the default policy, while a
+    `tool_search` tools entry passes as the client's only with `"execution":"client"` (14). OpenAI's SDK makes the
+    field optional in an input item, and an item that does not say who ran the search is the vendor's to read. Now an
+    item with no `execution` is refused, 400 `field` ("Field required"), whatever the policy; with `tool_search`
+    allowed, one may still say `server` (26). Codex 0.172.0 always sends it: its protocol's `ToolSearchCall` and
+    `ToolSearchOutput` hold `execution: String`, never skipped. Limit: no recorded Codex turn ran a search, so the
+    replay corpus pins neither item, and `TestReplay` does not require them. Recording one takes a stand-in that
+    answers Codex with a search, and an e2e run.

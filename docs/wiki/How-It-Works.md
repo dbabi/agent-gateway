@@ -224,6 +224,7 @@ Once the body is in, `readBody` lifts the read deadline, so a long reply is not 
 |---|---|---|---|
 | A key outside the closed schema | `field` | 400, `Extra inputs are not permitted` | nothing |
 | A value of the wrong type, or outside its list | `field` | 400 | nothing |
+| A `tool_search_call` or `tool_search_output` item with no `execution` | `field` | 400, `Field required` | nothing |
 | A body that fails check 1 or 2 | `field` | 400 | nothing |
 | One of the six fields of check 3 | `field` | 403 | `policy.mcp_servers`, for Anthropic's `mcp_servers` only |
 | The URL of an image or a document | `url_field` | 403 | `policy.url_images`, `policy.url_documents` |
@@ -241,6 +242,7 @@ A later turn sends back the blocks and items that an allowed server tool made, a
 Each has a closed schema of its own, by family: `anthropicReplays`, `anthropicCites`, `responsesReplays` and `responsesAnnotations` in [internal/schema/schema.go](../../internal/schema/schema.go).
 A type the client itself sends, such as Codex's `tool_search_call`, is checked as the client's first.
 OpenAI's server-run search shares those types: with `tool_search` allowed, a `tool_search_call` or `tool_search_output` may say `"execution":"server"` and have no `call_id`.
+Either item must say `execution`: one that says none may be taken for the vendor's own search, so it is refused with 400 `field`, whatever the policy.
 A block or item of a family that the policy does not allow is refused like any unknown type.
 
 One policy applies to every session. A policy per session is planned ([#16](https://github.com/dbabi/agent-gateway/issues/16)).
