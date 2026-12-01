@@ -10,9 +10,10 @@ fixed: the value-count cap, a wait for a full body slot and the proxy's refusal 
 test now (`results/gateway/cap-coverage/`). So is #69: the gateway image holds the gateway alone, and the stand-in has
 a build target of its own. So is #71: `scripts/e2e-cli.sh` fails if the stand-in saw the session key in any request
 (`results/harness/placeholder-check/`). So are #58 (the body slots bound the canary scans), #59 (each vendor gets only
-its own beta header) and #60 (a body that can't be read gets 400 and a record), each with a regression test that
-failed before its fix, and the test gaps #61 (the reply tests cover both vendors, and every line of the reply relay)
-and #67 (`TestCaps` needs its 408, and a stream outlives the body timeout). The other 6 findings are open in
+its own beta header) and #60 (a body that can't be read gets 400 and a record, and an upstream error that quotes a
+secret stays off stderr), each with a regression test that failed before its fix, and the test gaps #61 (the reply
+tests cover both vendors, and every line of the reply relay) and #67 (`TestCaps` needs its 408, and a stream outlives
+the body timeout). The other 6 findings are open in
 [milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Work is tracked in issues and on the project board;
 the wiki is synced from `docs/wiki`.
 

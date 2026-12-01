@@ -167,9 +167,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		ok = false
 	}
 	if !ok {
-		if r.Context().Err() == nil {
-			s.deny(w, q, http.StatusServiceUnavailable, "body_slots", "", "", "")
+		if r.Context().Err() != nil {
+			panic(http.ErrAbortHandler) // the agent left: no reply at all, as for client_gone below
 		}
+		s.deny(w, q, http.StatusServiceUnavailable, "body_slots", "", "", "")
 		return
 	}
 	var c schema.Checked
@@ -227,7 +228,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	if err != nil && r.Context().Err() != nil { // the agent's leaving canceled the upstream request
 		s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "outcome": "client_gone",
 			"bytes": 0, "ms": time.Since(q.start).Milliseconds()})
-		return
+		// no reply at all: net/http cancels the context of an agent that only half-closed too, and would answer it,
+		// still reading, with an empty 200
+		panic(http.ErrAbortHandler)
 	}
 	if err != nil {
 		what := "unreachable"
@@ -235,7 +238,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout() {
 			what = "timeout"
 		}
-		log.Printf("%s: %s %s: %v", q.id, ep.Vendor, ep.Path, err)
+		log.Printf("%s: %s %s: %s", q.id, ep.Vendor, ep.Path, s.errText(err))
 		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", what)
 		return
 	}
@@ -621,11 +624,21 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 			delete(h, k)
 		}
 	}
+	var n, seen int64
+	// abort ends the reply broken, as a break on the vendor's side would: the agent's read fails, so it can't take what
+	// it got for the whole reply. Before the head goes out, the agent gets no reply at all.
+	abort := func(outcome string) {
+		s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "status": resp.StatusCode,
+			"outcome": outcome, "bytes": n, "ms": time.Since(q.start).Milliseconds()})
+		panic(http.ErrAbortHandler)
+	}
 	// the request, not the reply's type, says how the agent reads a 2xx reply: an SDK that asked for a stream reads it
 	// as SSE whatever its type, and one that did not reads it as JSON
 	if !stream || resp.StatusCode/100 != 2 {
 		b, err := io.ReadAll(io.LimitReader(resp.Body, s.Caps.MaxReply+1))
 		switch {
+		case err != nil && ctx.Err() != nil: // the agent's leaving ended the read: no refusal, and no log line
+			abort("client_gone")
 		case err != nil:
 			clear()
 			s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "unreachable")
@@ -664,14 +677,6 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 	w.WriteHeader(resp.StatusCode)
 	rc := http.NewResponseController(w)
 	rc.Flush()
-	var n, seen int64
-	// abort ends the stream broken, as a break on the vendor's side would: the agent's read fails, so it can't take
-	// what it got for the whole reply
-	abort := func(outcome string) {
-		s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "status": resp.StatusCode,
-			"outcome": outcome, "bytes": n, "ms": time.Since(q.start).Milliseconds()})
-		panic(http.ErrAbortHandler)
-	}
 	// the joined text of the delta events, what the client reads once it joins them: as each event's JSON decodes it,
 	// for text, and decoded again (jm2, js2), as a tool reads partial_json and arguments, which are JSON
 	var joined sseText
@@ -746,7 +751,7 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 				outcome := "client_gone" // the agent's leaving ended the upstream request
 				if ctx.Err() == nil {
 					outcome = "upstream_cut"
-					log.Printf("%s: stream: %v", q.id, err)
+					log.Printf("%s: stream: %s", q.id, s.errText(err))
 				}
 				abort(outcome) // what was held back stays held
 			}
@@ -755,6 +760,20 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 	}
 	return n, "ok"
 }
+
+// errText is an upstream error's text for the process log, unless it holds a secret in a form the audit log finds:
+// Go's HTTP client quotes the upstream's bytes in its errors (a malformed status line, a header line with no colon, a
+// bad chunked trailer), and an upstream may send the injected key back there. It quotes them with %q, so the text is
+// read with %q's escapes dropped too, as the canary scan drops the bytes they stand for.
+func (s *Server) errText(err error) string {
+	if t := err.Error(); !s.Audit.Holds(t) && !s.Audit.Holds(reEscape.ReplaceAllString(t, "")) {
+		return t
+	}
+	return "an error that quotes a secret value, left out"
+}
+
+// reEscape is an escape %q writes for a byte or rune it does not print as is.
+var reEscape = regexp.MustCompile(`\\(?:x[0-9a-f]{2}|u[0-9a-f]{4}|U[0-9a-f]{8}|[abfnrtv])`)
 
 // alert logs and audits a reply the gateway refused or cut: the real key reflected, a canary, too many bytes, or an
 // event the joined view can't read.

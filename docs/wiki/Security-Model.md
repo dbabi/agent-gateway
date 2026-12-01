@@ -88,7 +88,7 @@ It listens only on Unix sockets and loopback, and it connects only to the upstre
 A canary can still leave in a tunnel, or in a form the scan does not cover: see [By design](#by-design).
 
 The audit log and the gateway's stderr stay on the box.
-Neither should hold a secret value. The audit log checks every line, and a refusal leaves out any part of the request that holds one, in the forms the canary scan finds. A form it misses, such as a value split by letters or digits that no view drops ([By design](#by-design)), can still get into a refusal's `ptr`.
+Neither should hold a secret value. The audit log checks every line, and a refusal leaves out any part of the request that holds one, in the forms the canary scan finds. So does a log line about an upstream's error, which Go's HTTP client builds from the upstream's bytes. A form it misses, such as a value split by letters or digits that no view drops ([By design](#by-design)), can still get into a refusal's `ptr`.
 
 ## Who attacks, and how
 

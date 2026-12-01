@@ -471,7 +471,7 @@ When the vendor has answered, or the agent has gone away before it did, the requ
 | `event_lines` | A stream's event has `data:` lines that read as one text joined and as another one by one. |
 | `upstream_read` | Reading a buffered reply failed. |
 | `upstream_cut` | The vendor's stream broke, so the agent's broke too. |
-| `client_gone` | The agent stopped reading, or went away mid-stream, or before the vendor answered, which cancels the vendor request. That last record has no `status`. |
+| `client_gone` | The agent stopped reading, or went away mid-stream, or before the vendor answered, which cancels the vendor request. That last record has no `status`. An agent that went away before the head went out gets no reply at all: the connection is aborted, since net/http also takes a client that only half-closed, and may still read, for gone. |
 
 | Known limit | Issue |
 |---|---|
@@ -654,6 +654,7 @@ These lines come from the [Docker quickstart run](../../results/docker-quickstar
 
 The process log on stderr is a separate stream.
 It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway (past 10 a second, refusals before the session check share one `DENY suppressed=` line a second), and an `ALERT` line for each `alert` record.
+A line about an upstream error leaves the error's text out if it holds a secret: Go's HTTP client quotes the upstream's bytes in it, such as a malformed status line.
 
 | Known limit | Issue |
 |---|---|

@@ -311,4 +311,20 @@ Each decision, and why. Newest last.
     and the record stays. The error itself is not logged: a chunked body's trailer error can quote the client's bytes.
     And a vendor request that failed because the agent left (its context canceled) wrote neither a refusal nor an
     end, so the `allow` record stood alone. It now gets an `llm_end` record, `client_gone`, with no `status` and no
-    log line, as a stream the agent leaves does (36) (results/gateway/bad-chunk/).
+    log line, as a stream the agent leaves does (36) (results/gateway/bad-chunk/). It also gets no reply at all: the
+    connection is aborted (`http.ErrAbortHandler`), as it is for an agent that leaves while it waits for a body slot.
+    net/http cancels a request's context when the client only half-closes too, as `agent-gateway forward` does once
+    its input ends, and writing nothing let net/http answer that client, still reading, with an empty `200 OK`. An
+    agent that leaves after the vendor's head and before a buffered body ends as `client_gone` too, aborted the same
+    way: before, its read error got 502 `upstream`, `unreachable`, and a `DENY` line, which any agent could make by
+    leaving (results/gateway/review-fixes/60-mutants.txt).
+46. **An upstream's error reaches stderr only if it holds no secret** (#60). `send`'s error and a stream's read error
+    were logged as they were, and Go's HTTP client quotes the upstream's bytes in them: a malformed status line, a
+    header line with no colon, a bad chunked trailer line. An upstream that sent the injected key back there put the
+    real key on stderr, on main too. Now such a line has the error's text only if `audit.Log.Holds` finds no secret
+    in it, as a refusal leaves out the client's text that holds one (23, 24); else it says the text was left out.
+    Holds finds the real keys, the session keys and the canaries raw, JSON-escaped and in the canary scanner's forms.
+    Go quotes the bytes with `%q`, whose escapes for control bytes (`\x01`) are letters and digits that would split
+    a key for the scanner, so the text is also read with them dropped. Logging only the class (`unreachable`,
+    `timeout`) would have closed this too, but it drops the dial, DNS and TLS errors an operator needs, which quote
+    no reply byte (results/gateway/review-fixes/60-mutants.txt).

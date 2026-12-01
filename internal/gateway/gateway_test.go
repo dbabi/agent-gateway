@@ -602,13 +602,16 @@ func TestCapsStreamOutlivesBodyTimeout(t *testing.T) {
 }
 
 // A body that can't be read gets 400 field at / and a deny record of its session, not an empty 200 with no record
-// (#60): one with a bad chunk size line, and one the client ends short with its half of the connection closed.
+// (#60): one with a bad chunk size line, one the client ends short with its half of the connection closed, and one
+// whose chunked trailer line is the session key, which Go's error for it quotes: the error stays off stderr, which
+// newEnv checks.
 func TestBadChunkDenied(t *testing.T) {
 	e := newEnv(t, nil)
 	head := "POST /anthropic/v1/messages HTTP/1.1\r\nHost: gw\r\nX-Api-Key: " + e.key + "\r\nContent-Type: application/json\r\n"
 	for name, raw := range map[string]string{
-		"a bad chunk size line":   head + "Transfer-Encoding: chunked\r\n\r\nzz\r\n",
-		"a body the client ended": head + "Content-Length: 100\r\n\r\n" + msg("hi")[:10],
+		"a bad chunk size line":                  head + "Transfer-Encoding: chunked\r\n\r\nzz\r\n",
+		"a body the client ended":                head + "Content-Length: 100\r\n\r\n" + msg("hi")[:10],
+		"a trailer line that is the session key": head + "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n" + e.key + "\r\n\r\n",
 	} {
 		conn, err := net.Dial("tcp", e.gw.Listener.Addr().String())
 		if err != nil {
@@ -640,8 +643,8 @@ func TestBadChunkDenied(t *testing.T) {
 		}
 	}
 	t.Logf("audit:\n%s", e.log)
-	if denies != 2 || e.up.n() != 0 {
-		t.Errorf("%d deny records with status 400, what field, ptr / and session s1, want 2; the upstream got %d requests", denies, e.up.n())
+	if denies != 3 || e.up.n() != 0 {
+		t.Errorf("%d deny records with status 400, what field, ptr / and session s1, want 3; the upstream got %d requests", denies, e.up.n())
 	}
 }
 
@@ -1792,6 +1795,79 @@ func TestUpstreamCutErrors(t *testing.T) {
 	if got != "client_gone" || strings.Contains(g.log.String(), `"decision":"deny"`) {
 		t.Errorf("the agent went away before the upstream answered: outcome %s, want client_gone and no deny record", got)
 	}
+	// So does one that goes away after the upstream's head, before its buffered body: no refusal that blames the
+	// upstream, and no DENY line, which any agent could make by leaving.
+	head := make(chan struct{})
+	bf := newEnv(t, func(s *Server) {
+		s.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+			close(head)
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}},
+				Body: io.NopCloser(ctxReader{r.Context()})}, nil
+		})
+	})
+	ctx, cancel = context.WithCancel(context.Background())
+	go func() { <-head; cancel() }()
+	r, _ = http.NewRequestWithContext(ctx, "POST", bf.gw.URL+"/anthropic/v1/messages", strings.NewReader(msg("hi")))
+	r.Header.Set("X-Api-Key", bf.key)
+	if resp, err := http.DefaultClient.Do(r); err == nil {
+		resp.Body.Close()
+		t.Fatalf("a request whose agent left before its buffered reply: %d", resp.StatusCode)
+	}
+	got = end(bf.log)
+	t.Logf("the agent went away before the buffered body: outcome %s, audit:\n%sstderr:\n%s", got, bf.log, bf.stderr)
+	if got != "client_gone" || strings.Contains(bf.log.String(), `"decision":"deny"`) || strings.Contains(bf.stderr.String(), "DENY") {
+		t.Errorf("the agent went away before the buffered body: outcome %s, want client_gone, no deny record and no DENY line", got)
+	}
+	// An agent that half-closes its side after its request is still there to read, but net/http cancels its context as
+	// for one that left. It gets no reply at all, never an empty 200, whether it waits for the upstream or, as a GET,
+	// for a body slot: here its session's only one, held by a body that stalls.
+	hc := newEnv(t, func(s *Server) {
+		s.Caps.MaxBodies = 2 // a share of 1
+		s.Transport = roundTrip(func(r *http.Request) (*http.Response, error) { <-r.Context().Done(); return nil, r.Context().Err() })
+	})
+	halfClose := func(raw string) string {
+		conn, err := net.Dial("tcp", hc.gw.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		io.WriteString(conn, raw)
+		conn.(*net.TCPConn).CloseWrite()
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			return "no reply"
+		}
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Sprintf("%d with %d bytes", resp.StatusCode, len(b))
+	}
+	hdr := "Host: gw\r\nX-Api-Key: " + hc.key + "\r\n"
+	got = halfClose("POST /anthropic/v1/messages HTTP/1.1\r\n" + hdr + fmt.Sprintf("Content-Length: %d\r\n\r\n", len(msg("hi"))) + msg("hi"))
+	t.Logf("a whole POST, then a half-close: %s, outcome %s", got, end(hc.log))
+	if got != "no reply" || end(hc.log) != "client_gone" {
+		t.Errorf("a whole POST, then a half-close: %s, outcome %s; want no reply, and client_gone", got, end(hc.log))
+	}
+	pr, pw := io.Pipe()
+	defer pw.CloseWithError(errors.New("done"))
+	go func() {
+		r, _ := http.NewRequest("POST", hc.gw.URL+"/anthropic/v1/messages", pr)
+		r.Header.Set("X-Api-Key", hc.key)
+		if resp, err := http.DefaultClient.Do(r); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	go pw.Write([]byte("{"))
+	share := hc.server.shares[hc.server.Sessions.Find(hc.key)]
+	for deadline := time.Now().Add(5 * time.Second); len(share) < 1; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("after 5 s, the stalled body holds no body slot")
+		}
+	}
+	got = halfClose("GET /openai/v1/models HTTP/1.1\r\n" + hdr + "\r\n")
+	t.Logf("a GET that waits for a body slot, then a half-close: %s", got)
+	if got != "no reply" {
+		t.Errorf("a GET that waits for a body slot, then a half-close: %s, want no reply", got)
+	}
 }
 
 // The upstream refusing the key is the gateway's own error: the vendor's wording never reaches the agent. So are no
@@ -1818,6 +1894,71 @@ func TestUpstreamAuth(t *testing.T) {
 	status, what, _ = denial(t, g.post(t, "/anthropic/v1/messages", msg("hi"), nil))
 	if status != 502 || what != "upstream" || !strings.Contains(g.log.String(), `"name":"unreachable"`) {
 		t.Fatalf("an upstream that can't be reached: %d %s, audit:\n%s", status, what, g.log)
+	}
+}
+
+// An upstream that sends the injected key back where Go's HTTP client quotes it in its error (a status line, a header
+// line with no colon, a stream's chunked trailer line) never puts the key on stderr, which newEnv checks (#60), nor the
+// key split by the escapes Go's quoting writes for control bytes: the error's text is left out of its log line. The
+// agent gets 502 upstream, or its stream is cut.
+func TestUpstreamErrorNotLogged(t *testing.T) {
+	chunk := func(s string) string { return fmt.Sprintf("%x\r\n%s\r\n", len(s), s) }
+	for _, c := range []struct {
+		name   string
+		stream bool
+		reply  func(key string) string
+	}{
+		{"a status line that is the key", false, func(k string) string { return "HTTP/1.1 " + k + "\r\n\r\n" }},
+		// Go quotes the line with %q, so each control byte becomes \x01, and its letters and digits split the key
+		{"a status line that is the key with a control byte between each two of its bytes", false, func(k string) string {
+			return "HTTP/1.1 " + strings.Join(strings.Split(k, ""), "\x01") + "\r\n\r\n"
+		}},
+		{"a header line with no colon that is the key", false, func(k string) string { return "HTTP/1.1 200 OK\r\n" + k + "\r\n\r\n" }},
+		{"a stream's chunked trailer line that is the key", true, func(k string) string {
+			return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n" + chunk(textEvent("hi")) +
+				"0\r\n" + k + "\r\n\r\n"
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0") // a stand-in that writes its reply as raw bytes
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			go func() {
+				for {
+					conn, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					go func() {
+						defer conn.Close()
+						if r, err := http.ReadRequest(bufio.NewReader(conn)); err == nil {
+							io.Copy(io.Discard, r.Body)
+							io.WriteString(conn, c.reply(r.Header.Get("X-Api-Key")))
+						}
+					}()
+				}
+			}()
+			e := newEnv(t, func(s *Server) {
+				s.Upstreams["anthropic"] = Upstream{Base: &url.URL{Scheme: "http", Host: ln.Addr().String()}, Key: realAnthropic}
+			})
+			body, want := msg("hi"), "502 upstream, cut false"
+			if c.stream {
+				body, want = stream(body), "200 , cut true"
+			}
+			resp := e.post(t, "/anthropic/v1/messages", body, nil)
+			b, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			what, _, _ := strings.Cut(strings.TrimPrefix(resp.Header.Get("Agent-Gateway-Denial"), "what="), " ")
+			got := fmt.Sprintf("%d %s, cut %v", resp.StatusCode, what, err != nil)
+			logged := strings.Contains(e.stderr.String(), "an error that quotes a secret value, left out")
+			t.Logf("%s, %d bytes of the key in a row reached the agent, the log line says its error is left out: %v", got,
+				keyRun(b, realAnthropic), logged)
+			if got != want || keyRun(b, realAnthropic) >= 8 || !logged {
+				t.Errorf("%s, and its log line says its error is left out: %v; want %s, and it does", got, logged, want)
+			}
+		})
 	}
 }
 
