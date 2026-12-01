@@ -1081,6 +1081,8 @@ func TestAddedSession(t *testing.T) {
 // session's too, gets 403 wrong_session, which names no session, and an alert record that names both; its deny record
 // has the socket and no session. Any other key gets 401 session and no alert: a minted key, the real key, the socket's
 // own session's decoy, and its own key once it is revoked. The shared listener still takes every live session's key.
+// The socket's refusals and their DENY lines are under its quota, and its alerts under one of their own (#97): once
+// 401s have spent the first, a wrong_session still gets its alert, and every refusal past the quota is counted.
 func TestSessionSocket(t *testing.T) {
 	e := newEnv(t, nil)
 	st := e.server.Sessions
@@ -1095,7 +1097,14 @@ func TestSessionSocket(t *testing.T) {
 	if revoked, err := st.Revoke("wp-charlie"); !revoked || err != nil {
 		t.Fatalf("Revoke: %v %v", revoked, err)
 	}
-	sa := httptest.NewServer(e.server.SessionHandler(st.Find(ka)))
+	// the quotas (#97), with no refill: 10 records each, then a count
+	var mu sync.Mutex
+	var suppressed []string
+	quota := func(of string) *audit.Quota {
+		return audit.NewQuota(10, 0, func(n int) { mu.Lock(); suppressed = append(suppressed, fmt.Sprint(of, " ", n)); mu.Unlock() })
+	}
+	denyQ, alertQ := quota("deny"), quota("alert")
+	sa := httptest.NewServer(e.server.SessionHandler(st.Find(ka), denyQ, alertQ))
 	t.Cleanup(sa.Close)
 	post := func(base, key string) *http.Response {
 		t.Helper()
@@ -1184,19 +1193,111 @@ func TestSessionSocket(t *testing.T) {
 	if n := strings.Count(e.stderr.String(), "ALERT "); n != len(want) || !strings.Contains(e.stderr.String(), "wrong_session: a key or canary of session wp-bravo (live true) on session wp-alpha's gw.sock") {
 		t.Errorf("stderr: %d ALERT lines, want %d, with the owner and the socket", n, len(want))
 	}
-	// the alert is never under the quota: once refusals with no session have used up the second's records, a
-	// wrong_session still gets its alert
-	for range 2 * preAuthPerSec {
+	// the socket's quotas (#97): 9 refusals so far, so of 20 more with no key only the first gets a record and a DENY
+	// line, and the rest are counted. The alerts have a quota of their own, so the next wrong_session still gets its
+	// alert, though not its deny record.
+	for range 20 {
 		denial(t, post(sa.URL, canary.Mint()))
 	}
 	denial(t, post(sa.URL, kb))
+	denyQ.Flush()
+	alertQ.Flush()
+	records := 0
+	for _, ln := range strings.Split(e.log.String(), "\n") {
+		if strings.Contains(ln, `"decision":"deny"`) && strings.Contains(ln, `"socket":"wp-alpha"`) {
+			records++
+		}
+	}
+	lines := strings.Count(e.stderr.String(), "DENY gw_")
+	mu.Lock()
+	got := fmt.Sprint(suppressed)
+	mu.Unlock()
+	t.Logf("30 refusals and 6 alerts on the socket, under quotas of 10 each: %d deny records, %d DENY lines, %d alert records, suppressed %s",
+		records, lines, strings.Count(e.log.String(), `"reason":"wrong_session"`), got)
 	if n := strings.Count(e.log.String(), `"reason":"wrong_session"`); n != len(want)+1 {
-		t.Errorf("a wrong_session past the quota: %d alert records, want %d", n, len(want)+1)
+		t.Errorf("a wrong_session once 401s spent the refusals' quota: %d alert records, want %d", n, len(want)+1)
+	}
+	if records != 10 || lines != 10 || got != "[deny 20]" {
+		t.Errorf("30 refusals under a quota of 10: %d records and %d DENY lines, suppressed %s; want 10, 10 and [deny 20]", records, lines, got)
 	}
 	for _, k := range []string{ka, da, kb, db, kc} {
 		if strings.Contains(e.log.String(), k) || strings.Contains(e.stderr.String(), k) {
 			t.Error("the audit log or stderr holds an added session's value")
 		}
+	}
+}
+
+// A session's canary refusals on its own socket are under its alerts' quota, not its refusals' (#97): once the
+// session's own flood of 401s has spent the refusals' quota, a request that carries its canary still gets its 403
+// canary record in full, with its DENY line, and so does a reply that carries its key, 502 canary_reply, beside its
+// alert. The 401s past the refusals' quota are only counted.
+func TestSessionSocketCanary(t *testing.T) {
+	e := newEnv(t, nil)
+	var mu sync.Mutex
+	counted := map[string]int{}
+	quota := func(of string) *audit.Quota { // 2 records each, and no refill
+		return audit.NewQuota(2, 0, func(n int) { mu.Lock(); counted[of] += n; mu.Unlock() })
+	}
+	deny, alerts := quota("deny"), quota("alerts")
+	sock := httptest.NewServer(e.server.SessionHandler(e.server.Sessions.Find(e.key), deny, alerts))
+	t.Cleanup(sock.Close)
+	post := func(key, body string) *http.Response {
+		t.Helper()
+		r, _ := http.NewRequest("POST", sock.URL+"/anthropic/v1/messages", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Api-Key", key)
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatalf("POST: %v", err)
+		}
+		return resp
+	}
+	for range 10 {
+		if status, what, _ := denial(t, post(canary.Mint(), msg("hi"))); status != 401 || what != "session" {
+			t.Fatalf("a key of no session: %d %s, want 401 session", status, what)
+		}
+	}
+	if status, what, _ := denial(t, post(e.key, msg("my token is "+e.decoy))); status != 403 || what != "canary" {
+		t.Errorf("its canary in a request: %d %s, want 403 canary", status, what)
+	}
+	if status, what, _ := denial(t, post(e.key, msg("MODE:canary-body"))); status != 502 || what != "canary_reply" {
+		t.Errorf("its key in a reply: %d %s, want 502 canary_reply", status, what)
+	}
+	deny.Flush()
+	alerts.Flush()
+	type rec struct {
+		Type, Decision, What, Name, Session, Socket, Endpoint, ID, Reason string
+		Status                                                            int
+	}
+	var denies []rec
+	alerted := false
+	for _, ln := range strings.Split(strings.TrimSpace(e.log.String()), "\n") {
+		var r rec
+		json.Unmarshal([]byte(ln), &r)
+		switch {
+		case r.Decision == "deny":
+			if !strings.HasPrefix(r.ID, "gw_") {
+				t.Errorf("a deny record with no id: %s", ln)
+			}
+			r.ID = ""
+			denies = append(denies, r)
+		case r.Type == "alert" && r.Reason == "canary_reply" && r.Session == "s1":
+			alerted = true
+		}
+	}
+	want := []rec{
+		{"llm", "deny", "session", "", "", "s1", "/v1/messages", "", "", 401}, {"llm", "deny", "session", "", "", "s1", "/v1/messages", "", "", 401},
+		{"llm", "deny", "canary", "canaries[0]", "s1", "s1", "/v1/messages", "", "", 403},
+		{"llm", "deny", "canary_reply", "key", "s1", "s1", "/v1/messages", "", "", 502},
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	t.Logf("10 refusals of no session, then a canary in a request and one in a reply, under quotas of 2 each: %d deny records, "+
+		"counted %v, %d DENY lines", len(denies), counted, strings.Count(e.stderr.String(), "DENY gw_"))
+	if !slices.Equal(denies, want) || !alerted || counted["deny"] != 8 || counted["alerts"] != 0 ||
+		strings.Count(e.stderr.String(), "DENY gw_") != 4 || !strings.Contains(e.stderr.String(), "what=canary ptr=") {
+		t.Errorf("the deny records %+v, want %+v; the canary_reply alert %v; counted %v, want 8 refusals and no alert; DENY lines: %d, want 4",
+			denies, want, alerted, counted, strings.Count(e.stderr.String(), "DENY gw_"))
 	}
 }
 

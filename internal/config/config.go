@@ -111,7 +111,7 @@ type Config struct {
 	Listen, ProxyListen []Listener
 	SocketMode          os.FileMode
 	AuditLog            string
-	AuditMaxBytes       int64 // 0: the log never rotates; hello (#15) lists deny_bounds only when it does
+	AuditMaxBytes       int64 // 0: the log never rotates; hello lists deny_bounds only when it does, with session_dir
 	AuditKeep           int
 	Upstreams           map[string]gateway.Upstream
 	Sessions            *session.Store

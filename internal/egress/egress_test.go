@@ -534,7 +534,7 @@ func TestProxyRefusals(t *testing.T) {
 	} {
 		resp, conn, br := h.connect(t, c.target, c.auth)
 		b, _ := io.ReadAll(resp.Body)
-		// ServeConn closes the connection only after it gives back its slots: at EOF the next row finds them free
+		// serveConn closes the connection only after it gives back its slots: at EOF the next row finds them free
 		if _, err := io.Copy(io.Discard, br); err != nil {
 			t.Errorf("%s: %v, want EOF", c.name, err)
 		}
@@ -596,7 +596,7 @@ func TestProxySessionSocket(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { ln.Close() })
-		go h.p.ServeSession(ln, h.p.Sessions.Find(ka))
+		go h.p.ServeSession(ln, h.p.Sessions.Find(ka), nil, nil)
 		hs := *h
 		hs.addr = ln.Addr().String()
 		type alert struct {
@@ -656,7 +656,9 @@ func TestProxySessionSocket(t *testing.T) {
 				}
 				alerts = append(alerts, alert{r.Owner, r.Live})
 			case r.Type == "connect" && r.Decision == "deny" && r.Socket != "":
-				if r.Socket != "wp-alpha" || r.Session == nil || *r.Session != "" {
+				// a refusal of the key on the socket has no session, and a later one has the socket's own (#97)
+				keyed := r.Code != "wrong_session" && r.Code != "proxy_auth"
+				if r.Socket != "wp-alpha" || r.Session == nil || (*r.Session == "wp-alpha") != keyed {
 					t.Errorf("require_session %v: a deny record on the socket: %s", require, ln)
 				}
 				denies[r.Code]++
@@ -671,6 +673,57 @@ func TestProxySessionSocket(t *testing.T) {
 				t.Errorf("require_session %v: the audit log holds a session's value", require)
 			}
 		}
+	}
+}
+
+// A session's own proxy socket puts its refusals' records under one quota and its wrong_session alerts under another
+// (#97): of 4 CONNECTs with no key under a quota of 2, two get a record and two are counted; of 3 with another
+// session's key, under an alert quota of 1, one gets its alert and two are counted, and their refusals, the quota
+// spent, are counted too. Every refusal still gets its answer.
+func TestProxySessionSocketQuotas(t *testing.T) {
+	h := newHarness(t, nil)
+	ka, kb := canary.Mint(), canary.Mint()
+	h.p.Audit.Forbid(ka, kb)
+	for _, s := range []session.Session{{Name: "wp-alpha", Key: ka}, {Name: "wp-bravo", Key: kb}} {
+		if added, err := h.p.Sessions.Add(s, 0); !added || err != nil {
+			t.Fatalf("Add %s: %v %v", s.Name, added, err)
+		}
+	}
+	var mu sync.Mutex
+	counted := map[string]int{}
+	quota := func(burst int, of string) *audit.Quota {
+		return audit.NewQuota(burst, 0, func(n int) { mu.Lock(); counted[of] += n; mu.Unlock() })
+	}
+	deny, alerts := quota(2, "deny"), quota(1, "alert")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go h.p.ServeSession(ln, h.p.Sessions.Find(ka), deny, alerts)
+	hs := *h
+	hs.addr = ln.Addr().String()
+	for _, c := range []struct {
+		auth   string
+		n      int
+		status int
+	}{{"", 4, 407}, {basic(kb), 3, 403}} {
+		for range c.n {
+			resp, conn, _ := hs.connect(t, "pub.example:443", c.auth)
+			conn.Close()
+			if resp.StatusCode != c.status {
+				t.Errorf("%d, want %d", resp.StatusCode, c.status)
+			}
+		}
+	}
+	deny.Flush()
+	alerts.Flush()
+	records, alertRecs := strings.Count(h.log.String(), `"decision":"deny"`), strings.Count(h.log.String(), `"type":"alert"`)
+	mu.Lock()
+	defer mu.Unlock()
+	t.Logf("7 refusals and 3 alerts under quotas of 2 and 1: %d deny records, %d alert records, counted %v", records, alertRecs, counted)
+	if records != 2 || alertRecs != 1 || counted["deny"] != 5 || counted["alert"] != 2 {
+		t.Errorf("%d deny records and %d alert records, counted %v; want 2, 1 and map[alert:2 deny:5]", records, alertRecs, counted)
 	}
 }
 

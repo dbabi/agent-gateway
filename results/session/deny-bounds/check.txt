@@ -1,0 +1,53 @@
+# scripts/check.sh > out 2>&1; echo $?   (exit 0; no pipe, so the exit status is the script's)
+# on this branch, after the merge with main's e0b8adc, Apple M5 Pro, go1.26.11 darwin/arm64, load averages 13.66 18.50 18.70 at the start
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	17.695s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	2.904s
+ok  	github.com/dbabi/agent-gateway/internal/audit	4.091s
+ok  	github.com/dbabi/agent-gateway/internal/canary	3.076s
+ok  	github.com/dbabi/agent-gateway/internal/config	1.464s
+ok  	github.com/dbabi/agent-gateway/internal/egress	10.802s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	25.950s
+ok  	github.com/dbabi/agent-gateway/internal/schema	7.241s
+ok  	github.com/dbabi/agent-gateway/internal/session	2.122s
+shellcheck: ok
+
+# staticcheck and govulncheck, by hand, as CI's lint job runs them: staticcheck is the v0.8.2 binary in $HOME/go/bin,
+# and govulncheck v1.10.0 came from the module cache: GOPROXY=file://$HOME/go/pkg/mod/cache/download GONOSUMDB=*
+# GOFLAGS=-mod=mod
+# staticcheck ./...   (staticcheck 2026.2.2 (0.8.2))
+# exit 0
+# GOOS=linux staticcheck ./...   (the same binary, run for the Linux files)
+# exit 0
+# go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+No vulnerabilities found.
+# exit 0
+
+# again after the merge with main's 63eb2fc (#94): scripts/check.sh > out 2>&1; echo $?   (exit 0)
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	18.013s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.716s
+ok  	github.com/dbabi/agent-gateway/internal/audit	3.019s
+ok  	github.com/dbabi/agent-gateway/internal/canary	3.989s
+ok  	github.com/dbabi/agent-gateway/internal/config	2.515s
+ok  	github.com/dbabi/agent-gateway/internal/egress	12.003s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	31.108s
+ok  	github.com/dbabi/agent-gateway/internal/schema	9.584s
+ok  	github.com/dbabi/agent-gateway/internal/session	3.308s
+shellcheck: ok
+
+# again with the canary refusals under the alerts' quota: scripts/check.sh > out 2>&1; echo $?   (exit 0; load averages 19.08 23.15 25.07 at the start)
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	18.097s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.660s
+ok  	github.com/dbabi/agent-gateway/internal/audit	3.164s
+ok  	github.com/dbabi/agent-gateway/internal/canary	3.777s
+ok  	github.com/dbabi/agent-gateway/internal/config	2.222s
+ok  	github.com/dbabi/agent-gateway/internal/egress	12.142s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	29.269s
+ok  	github.com/dbabi/agent-gateway/internal/schema	9.000s
+ok  	github.com/dbabi/agent-gateway/internal/session	3.539s
+shellcheck: ok

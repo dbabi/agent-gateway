@@ -179,7 +179,7 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 		// no bind changes the umask while another does: every bind above ends before the admin socket serves, and each
 		// later one runs under socks.mu
 		socks = &sockets{dir: c.SessionDir, uids: c.RelayUIDs, n: c.MaxConns, all: make(chan struct{}, c.SocketsConns),
-			peer: peer, gw: gw, proxy: sp, c: c, open: map[string]*sessionSockets{}}
+			peer: peer, gw: gw, proxy: sp, c: c, al: al, open: map[string]*sessionSockets{}}
 		adm.socks = socks
 		log.Printf("session sockets under %s, for peer uids %v", c.SessionDir, c.RelayUIDs)
 	}
@@ -255,6 +255,9 @@ wait:
 	wg.Wait()
 	if adm != nil {
 		adm.stop() // no admin record after the stop record
+	}
+	if socks != nil {
+		socks.flush() // the session sockets' counts of suppressed records, as gw.Flush does for the shared listeners
 	}
 	gw.Flush() // the last second's count of suppressed refusals, before the stop record
 	al.Write(map[string]any{"type": "stop"})

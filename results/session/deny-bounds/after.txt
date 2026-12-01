@@ -1,0 +1,53 @@
+# go test -race -count=1 -v -run '^(TestQuota|TestHelloFeatures|TestSessionDenyBounds|TestSessionSocket|TestSessionSocketCanary|TestProxySessionSocket|TestProxySessionSocketQuotas|TestSessionSockets|TestAdmin)$' ./cmd/agent-gateway/ ./internal/audit/ ./internal/egress/ ./internal/gateway/
+# after the fix (#97): #97's new tests, and those it edits or whose code it changes (TestSessionSocket checks the
+# socket's quotas; TestSessionSocketCanary that a canary refusal is under the alerts' quota, apart from the 401s';
+# TestProxySessionSocket's refusals on the socket name it; TestSessionSockets and TestAdmin serve the changed sockets
+# and hello). On the branch after its merge with main's 63eb2fc (#94). Lines the gateway logs are left out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 24.12 24.75 25.78
+=== RUN   TestAdmin
+--- PASS: TestAdmin (0.02s)
+=== RUN   TestHelloFeatures
+--- PASS: TestHelloFeatures (0.00s)
+=== RUN   TestSessionDenyBounds
+    denybounds_test.go:217: no key: 44050 refusals in 5 s, 0 other outcomes
+    denybounds_test.go:217: wp-bravo's key: 31234 refusals in 5 s, 0 other outcomes
+    denybounds_test.go:222: wp-alpha's own key during the floods: served in at most 43ms
+    denybounds_test.go:264: the audit log: 20 deny records (9 of gw.sock, with 9 DENY lines), 11 suppressed records counting 75264 more, at most 1.001s apart; 15 alerts (15 ALERT lines), 6 suppressed records counting 31219 more, at most 1.001s apart; 34741 bytes in all
+--- PASS: TestSessionDenyBounds (10.22s)
+=== RUN   TestSessionSockets
+    sockets_test.go:240: the revoke's ack, with a tunnel and a request open on wp-alpha's sockets, after 1.175ms
+    sockets_test.go:268: wp-ttl's sockets and dir gone 1.886s after its add with ttl_s 1
+--- PASS: TestSessionSockets (2.02s)
+PASS
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	13.879s
+=== RUN   TestQuota
+--- PASS: TestQuota (1.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/audit	2.767s
+=== RUN   TestProxySessionSocket
+--- PASS: TestProxySessionSocket (0.01s)
+=== RUN   TestProxySessionSocketQuotas
+    egress_test.go:724: 7 refusals and 3 alerts under quotas of 2 and 1: 2 deny records, 1 alert records, counted map[alert:2 deny:5]
+--- PASS: TestProxySessionSocketQuotas (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/egress	1.577s
+=== RUN   TestSessionSocket
+    gateway_test.go:1215: 30 refusals and 6 alerts on the socket, under quotas of 10 each: 10 deny records, 10 DENY lines, 6 alert records, suppressed [deny 20]
+--- PASS: TestSessionSocket (0.03s)
+=== RUN   TestSessionSocketCanary
+    gateway_test.go:1295: 10 refusals of no session, then a canary in a request and one in a reply, under quotas of 2 each: 4 deny records, counted map[deny:8], 4 DENY lines
+--- PASS: TestSessionSocketCanary (0.01s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	2.013s
+
+# the flood test 3 times more, and the unit tests 10 times, with the race detector:
+# go test -race -count=3 -run '^TestSessionDenyBounds$' ./cmd/agent-gateway/
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	32.164s
+# go test -race -count=10 -run '^(TestQuota|TestHelloFeatures|TestSessionSocket|TestSessionSocketCanary|TestProxySessionSocketQuotas)$' ./internal/audit/ ./cmd/agent-gateway/ ./internal/gateway/ ./internal/egress/
+ok  	github.com/dbabi/agent-gateway/internal/audit	11.344s
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	1.385s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	2.550s
+ok  	github.com/dbabi/agent-gateway/internal/egress	1.740s
+# GOOS=linux GOARCH=amd64 go test -c -o /dev/null ./cmd/agent-gateway/ && GOOS=linux go vet ./...
+ok: compiled and vetted for linux
+# load averages after: 22.63 24.21 25.50

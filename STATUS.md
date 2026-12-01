@@ -18,14 +18,15 @@ beta header) and #60 (a body that can't be read gets 400 and a record, and an up
 stays off stderr), each with a regression test that failed before its fix, and the test gaps #61 (the reply tests
 cover both vendors, and every line of the reply relay) and #67 (`TestCaps` needs its 408, and a stream outlives the
 body timeout). No other finding is open in
-[milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Of what warmpool's egress needs, #85, #83, #15 and #82
-are done: the audit log rotates under `audit_max_bytes` and `audit_keep`, so its size is bounded
+[milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Of what warmpool's egress needs, #85, #83, #15, #82
+and #97 are done: the audit log rotates under `audit_max_bytes` and `audit_keep`, so its size is bounded
 (`results/audit/rotation/`); a DNS answer that is one of the box's own addresses, in the network of one of its global
 addresses, or in the new `deny_prefixes` is refused (`results/egress/own-addrs/`); on Linux, an admin socket adds,
 revokes and lists sessions while the gateway runs (`results/session/admin-socket/`, `results/audit/forbid-count/bench.txt`);
-and with `session_dir`, each session added there gets its own two sockets, which take only its key
-(`results/session/session-sockets/`). Its `hello` lists `admin`, `body_shares` and `own_addrs`, and `session_sockets`
-with `session_dir`; `deny_bounds` (#97) is left.
+with `session_dir`, each session added there gets its own two sockets, which take only its key
+(`results/session/session-sockets/`); and those sockets bound the records their refusals and alerts write
+(`results/session/deny-bounds/`). Its `hello` lists `admin`, `body_shares` and `own_addrs`, then `session_sockets` with
+`session_dir`, and `deny_bounds` with `audit_max_bytes` too: every feature warmpool's egress design asks of it.
 Work is tracked in issues and on the project board; the wiki is synced from `docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)
@@ -71,6 +72,13 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   1 ms. Evidence: `results/session/session-sockets/` (the new tests failed on the base, where any live key worked on any
   listener; 12 mutants each caught) and the e2e run `results/e2e-cli/20261201T044512Z/`, which covers the shared
   listeners only: the session sockets are tested by the unit tests, through the whole binary.
+- **Deny bounds on each session's sockets** (#97): the records of its refusals, and their DENY lines, come 10 at once
+  and then 1 a second, and its alerts, `wrong_session` alerts and canary refusals, as many again, apart, so 401s can't
+  hide a key replay or an exfiltration attempt. A suppressed record a second counts the rest. 10 s of flood on one
+  session's sockets, about 75,000 refusals, wrote 20 deny records, 15 alerts and 17 suppressed records, where the base
+  wrote 88,008 records and 103,634 alerts, and the session's own key was served within 43 ms throughout. Evidence:
+  `results/session/deny-bounds/` (12 mutants each caught) and the e2e run `results/e2e-cli/20261201T053639Z/`, which
+  covers the shared listeners only.
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks of a
   16 MiB body that still holds an escape after one JSON decode, so gets a third scan
   ([#32](https://github.com/dbabi/agent-gateway/issues/32)), run at 29 to 58 MB/s on a host at load average 47 to 69,

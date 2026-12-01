@@ -18,11 +18,17 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/dbabi/agent-gateway/internal/audit"
 	"github.com/dbabi/agent-gateway/internal/config"
 	"github.com/dbabi/agent-gateway/internal/egress"
 	"github.com/dbabi/agent-gateway/internal/gateway"
 	"github.com/dbabi/agent-gateway/internal/session"
 )
+
+// denyBurst bounds the deny records of one session's two sockets: that many at once, then one a second. Their alerts,
+// the wrong_session alerts and the records of canary refusals, get a bucket of the same size, apart, so the other
+// refusals can't use up a key replay's or an exfiltration attempt's (#97).
+const denyBurst = 10
 
 // sockets are the session sockets: two for each live session the admin socket added.
 type sockets struct {
@@ -34,21 +40,24 @@ type sockets struct {
 	gw    *gateway.Server
 	proxy *egress.Proxy
 	c     *config.Config
+	al    *audit.Log // for the suppressed records
 
 	mu   sync.Mutex // every bind after start runs under it, so no two change the umask at once
 	open map[string]*sessionSockets
 	done bool // serve is stopping: no more sockets
 }
 
-// sessionSockets are one session's two sockets.
+// sessionSockets are one session's two sockets, and the quotas both share on their records.
 type sessionSockets struct {
-	ss       *session.Session
-	dir      string
-	srv      *http.Server // gw's
-	gw, prox *peered
+	ss           *session.Session
+	dir          string
+	srv          *http.Server // gw's
+	gw, prox     *peered
+	deny, alerts *audit.Quota
 }
 
-// close unlinks both sockets, closes every connection they took, then removes the dir.
+// close unlinks both sockets, closes every connection they took, then removes the dir and writes the counts the
+// quotas still hold.
 func (o *sessionSockets) close() {
 	o.srv.Close() // the gateway's listener, and every connection its server holds
 	o.gw.closeAll()
@@ -56,6 +65,8 @@ func (o *sessionSockets) close() {
 	if err := os.Remove(o.dir); err != nil {
 		log.Printf("session sockets: %v", err)
 	}
+	o.deny.Flush()
+	o.alerts.Flush()
 }
 
 // ensure makes ss's two sockets and serves them, unless they are open already, as for a repeated add. It returns once
@@ -97,18 +108,20 @@ func (s *sockets) ensure(ss *session.Session) error {
 		os.Remove(dir)
 		return err
 	}
-	srv := httpServer(s.gw.SessionHandler(ss), s.c)
+	deny := audit.NewQuota(denyBurst, 1, func(n int) { s.suppressed(ss.Name, "", n) })
+	alerts := audit.NewQuota(denyBurst, 1, func(n int) { s.suppressed(ss.Name, "alerts", n) })
+	srv := httpServer(s.gw.SessionHandler(ss, deny, alerts), s.c)
 	// one request per connection, as agentbox's brokers serve: each request costs the relay a new connection, so its
 	// rate of them bounds the gateway's requests and refusals too
 	srv.SetKeepAlivesEnabled(false)
-	s.open[ss.Name] = &sessionSockets{ss: ss, dir: dir, srv: srv, gw: gl, prox: pl}
+	s.open[ss.Name] = &sessionSockets{ss: ss, dir: dir, srv: srv, gw: gl, prox: pl, deny: deny, alerts: alerts}
 	go func() {
 		if err := srv.Serve(gl); !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("session %s: gw.sock stopped: %v", ss.Name, err)
 		}
 	}()
 	go func() {
-		if err := s.proxy.ServeSession(pl, ss); !errors.Is(err, net.ErrClosed) {
+		if err := s.proxy.ServeSession(pl, ss, deny, alerts); !errors.Is(err, net.ErrClosed) {
 			log.Printf("session %s: proxy.sock stopped: %v", ss.Name, err)
 		}
 	}()
@@ -125,10 +138,29 @@ func (s *sockets) listen(path string) (*peered, error) {
 		all: s.all, done: make(chan struct{}), conns: map[*peeredConn]bool{}}, nil
 }
 
-// prune closes the sockets of each session that is no longer live: revoked, or past its TTL.
+// suppressed writes how many records of session name's sockets their quota kept out: refusals, or, of "alerts",
+// wrong_session alerts and canary refusals; one record and one log line a second while it lasts.
+func (s *sockets) suppressed(name, of string, n int) {
+	rec := map[string]any{"type": "suppressed", "socket": name, "n": n}
+	what := "DENY suppressed=%d refusals on session %s's sockets, past %d at once and then 1 a second"
+	if of != "" {
+		rec["of"] = of
+		what = "ALERT suppressed=%d alerts on session %s's sockets, past %d at once and then 1 a second"
+	}
+	if err := s.al.Write(rec); err != nil {
+		log.Printf("audit: %v", err)
+	}
+	log.Printf(what, n, name, denyBurst)
+}
+
+// prune closes the sockets of each session that is no longer live: revoked, or past its TTL. Once stop has run, the
+// shutdown has them.
 func (s *sockets) prune(st *session.Store) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.done {
+		return
+	}
 	for name, o := range s.open {
 		if st.Find(o.ss.Key) != o.ss {
 			o.close()
@@ -149,8 +181,18 @@ func (s *sockets) stop() []*http.Server {
 		o.prox.Close()
 		srvs = append(srvs, o.srv)
 	}
-	s.open = nil // prune finds nothing to close: the shutdown has them
 	return srvs
+}
+
+// flush writes the counts every session's quotas still hold: serve calls it once the shutdown has drained, before the
+// stop record, since the process may exit before their timers fire.
+func (s *sockets) flush() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, o := range s.open {
+		o.deny.Flush()
+		o.alerts.Flush()
+	}
 }
 
 // checkDir refuses dir unless it is a dir, not a symlink, owned by this process's uid, with no bits for its group or

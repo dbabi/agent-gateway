@@ -31,8 +31,9 @@ const (
 
 // features are what hello offers: a caller adds no session to a gateway that lacks one it needs. Each names a change
 // that warmpool's egress design requires (its docs/design/egress.md, 4.6): this admin socket (#15), a body share per
-// session (#29) and the box's own addresses refused (#83). newAdmin adds session_sockets (#82) when session_dir is set;
-// deny_bounds (#97) is not here yet.
+// session (#29) and the box's own addresses refused (#83). newAdmin adds session_sockets (#82) when session_dir is set,
+// and then deny_bounds (#97) when the audit log rotates too: the session sockets' records are bounded, and so is the
+// log.
 var features = []string{"admin", "body_shares", "own_addrs"}
 
 // admin serves the admin socket.
@@ -53,6 +54,9 @@ func newAdmin(c *config.Config, al *audit.Log) *admin {
 	feats := features
 	if c.SessionDir != "" {
 		feats = append(slices.Clip(features), "session_sockets")
+		if c.AuditMaxBytes > 0 {
+			feats = append(feats, "deny_bounds")
+		}
 	}
 	a := &admin{st: c.Sessions, al: al, uids: c.AdminUIDs, peer: peer,
 		hello: map[string]any{"ok": true, "proto": 1, "version": version, "features": feats, "test_hosts": len(c.TestHosts)}}

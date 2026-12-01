@@ -191,9 +191,10 @@ func (a *adminClient) call(t *testing.T, req string) string {
 // rec is the audit record fields these tests read.
 type rec struct {
 	Type, Decision, Session, What, Code, Ptr string
-	Reason, Where, Socket, Owner             string // an alert's
-	Status, UID                              int
+	Reason, Where, Socket, Owner, Of         string // an alert's, and a suppressed record's
+	Status, UID, N, Suppressed               int
 	Admin, Live                              bool
+	TS                                       string
 }
 
 func records(t *testing.T, dir string) ([]rec, []byte) {
