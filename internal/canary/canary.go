@@ -317,9 +317,6 @@ const maxText = 256 + 2
 // keeps for it stay few.
 const maxGroup = 2 * 256
 
-// reads reports whether the dump view reads b. Outside a dump and a text column, only a '|' or a ':' can start one.
-func (l *line) reads(b byte) bool { return l.st != dumpScan || l.text != 0 || b == ':' || b == '|' }
-
 // dump reads b for the dump view, which keeps the text column of each hex dump line, the dumped bytes shown as text:
 // what follows a '|' (hexdump -C), or what follows ": ", hex digits and single spaces, then two spaces (xxd). It
 // returns h with b kept if b is text, or less the digits it kept last if they turn out to be a group. A value dumped

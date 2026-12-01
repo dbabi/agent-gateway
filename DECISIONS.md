@@ -632,6 +632,12 @@ Each decision, and why. Newest last.
     has bytes of its own, the numbered view copies the raw view's past each line's start. The dump view reads only from
     each `:` or `|` on. The views, tails and search points are 57's, so `FuzzOracle` still finds each canary exactly
     where the scanner before 57 did: 2.4 million inputs in 3 minutes (`results/canary/speed/fuzz.txt`).
+    No test pinned a text column's cap in the dump view's new loop, `dumps`: `TestScanLarge` read a test helper that
+    went a byte at a time, so `dumps` could keep a whole piece after a `|` and every test passed (from the review). Now
+    that check reads `dumps`, and two `FuzzOracle` seeds put a key's first piece past a column's 258 bytes, after text
+    and after bytes that look like `xxd` hex, where a column with no cap joins it to the next line's `xxd` text. Each
+    fails on a mutant that stops a column's bytes counting, in `dumps` or in `dump`
+    (`results/canary/speed/mutants.txt`).
     `unescapeJSON` copies the bytes between escapes whole. A form decoded with no `\b`, `\f`, `\u`, `\x` or `\X` has
     the hex digits of the form before it, `0x` prefixes and all: no other escape holds a hex digit or stands for one,
     or for an `x` after a `0`. So `requestCanary` calls the new `Set.ResetHex` for it, and the hex view reads nothing.

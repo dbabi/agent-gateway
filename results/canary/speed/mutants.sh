@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# mutants.sh: each mutant of the hex view's skip and of the JSON decoder's count in an array, run against the test that
-# pins it, then the tree as it is. It edits the tree in place with sed and puts every file back on exit.
+# mutants.sh: each mutant of the hex view's skip, of the JSON decoder's count in an array and of a text column's cap, run
+# against the test that pins it, then the tree as it is. It edits the tree in place with sed and puts every file back on
+# exit.
 #
 #   results/canary/speed/mutants.sh
 set -uo pipefail
@@ -26,6 +27,9 @@ run '\f left neutral' internal/gateway/views.go "s/$rule/c == 'b' || c == 'u' ||
 run '\x and \X left neutral' internal/gateway/views.go "s/$rule/c == 'b' || c == 'f' || c == 'u'/" TestRequestCanaryHexEscapes ./internal/gateway/
 run 'Reset keeps a ResetHex skip' internal/canary/canary.go 's/	s.split, s.sameHex = \[nViews\]bool{}, false/	s.split = [nViews]bool{}/' TestRequestCanaryHexEscapes ./internal/gateway/
 run "an array counts an element at a '}'" internal/schema/json.go "s/		if d.space() == len(d.b) || d.b\[d.i\] == '}' {/		if d.space() == len(d.b) {/" FuzzDecodeOracle ./internal/schema/
+run "dumps counts no text toward a column's cap" internal/canary/canary.go 's/^\t\t\t\tn--$/\t\t\t\t\/\/ n--/' 'TestScanLarge|FuzzOracle' ./internal/canary/
+run "dump counts no byte toward a column's cap" internal/canary/canary.go 's/^\t\t\tl.text--$/\t\t\t\/\/ l.text--/' FuzzOracle ./internal/canary/
 echo "## no mutant"
 go test -count=1 -run 'TestRequestCanaryHexEscapes' ./internal/gateway/ 2>&1 | grep -E '^ok|^FAIL'
 go test -count=1 -run 'FuzzDecodeOracle' ./internal/schema/ 2>&1 | grep -E '^ok|^FAIL'
+go test -count=1 -run 'TestScanLarge|FuzzOracle' ./internal/canary/ 2>&1 | grep -E '^ok|^FAIL'
