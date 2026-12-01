@@ -1,0 +1,18 @@
+# each run's own binary, built in step 1 from its clone of e14cccd, on the audit log the run left:
+#   cd /tmp/agent-gateway-design-qs-20261201T111656Z-<n>/agent-gateway && bin/agent-gateway audit verify .run/audit.jsonl; echo "exit $?"
+
+## run 1: e14cccd
+audit verify: ok: 6 records in 1 files, seq 1 to 6; the last record's sha256 is 4bdc8321a933549f95370d0cfe4cb88a2398a0fa3308a4ed875d8663118c7bc1
+exit 0
+
+## run 2: e14cccd
+audit verify: ok: 6 records in 1 files, seq 1 to 6; the last record's sha256 is 30eb69949b7cc5dd60223cb8305dad885a01926372b2f8d4d7b3da7d6b80a0e9
+exit 0
+
+## run 3: e14cccd
+audit verify: ok: 6 records in 1 files, seq 1 to 6; the last record's sha256 is b5008700a5aa362f02896628dae62e17fd001a791e00b42bd236e41a295b3bca
+exit 0
+
+## run 4: e14cccd
+audit verify: ok: 6 records in 1 files, seq 1 to 6; the last record's sha256 is 214422f35de75036b72d412f9a73c3bc04c599bb75599a96b3e8e58a5002a7f7
+exit 0

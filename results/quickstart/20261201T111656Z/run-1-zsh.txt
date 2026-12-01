@@ -1,0 +1,100 @@
+# Quickstart run 2026-12-01T11:16:59Z
+# The sh blocks of README.md's Quickstart, part "A first reply", run verbatim and in order in one shell, from an empty dir.
+# machine: Apple M5 Pro, macOS 26.7.3, 18 CPUs
+# load before: 58.49 59.42 41.42
+# shell: zsh 5.9; go version go1.26.11 darwin/arm64; git version 2.54.0 (Apple Git-157); curl 8.7.1
+# env: GOCACHE=/tmp/agent-gateway-design-qs-20261201T111656Z-1/.gocache (empty at start), GOPROXY=off, GOTOOLCHAIN=local
+
+## step 1
+$ git clone https://github.com/dbabi/agent-gateway.git
+$ cd agent-gateway
+$ go build -o bin/ ./cmd/agent-gateway ./cmd/fake-upstream
+Cloning into 'agent-gateway'...
+-- step 1 took 13.17 s; 13.21 s since the first command
+
+## step 2
+$ mkdir -p -m 700 .run
+$ bin/fake-upstream -listen 127.0.0.1:18129 -keys anthropic=fake-anthropic-key,openai=fake-openai-key \
+$   -log .run/upstream.jsonl 2>.run/upstream.err &
+$ UPSTREAM=$!
+-- step 2 took 0.04 s; 13.40 s since the first command
+
+## step 3
+$ bin/agent-gateway mint > .run/session.key
+$ SESSION=$(cat .run/session.key)
+$ echo fake-anthropic-key > .run/anthropic.key
+$ echo fake-openai-key > .run/openai.key
+$ cat > .run/gw.json <<EOF
+$ {
+$   "listen": ["127.0.0.1:18120"],
+$   "proxy_listen": ["127.0.0.1:18121"],
+$   "audit_log": "$PWD/.run/audit.jsonl",
+$   "upstreams": {
+$     "anthropic": {"base_url": "http://upstream.test:18129", "key_file": "$PWD/.run/anthropic.key"},
+$     "openai": {"base_url": "http://upstream.test:18129", "key_file": "$PWD/.run/openai.key"}
+$   },
+$   "unsafe_test_hosts": {"upstream.test": ["127.0.0.1"]},
+$   "sessions": [{"name": "agent-1", "key": "$SESSION"}],
+$   "proxy": {"allow": ["registry.npmjs.org:443"]}
+$ }
+$ EOF
+$ bin/agent-gateway check -config .run/gw.json
+2026/12/01 11:17:13 WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production
+config ok: 1 listeners, 1 proxy listeners, 1 proxy entries
+-- step 3 took 1.10 s; 14.57 s since the first command
+
+## step 4
+$ bin/agent-gateway serve -config .run/gw.json 2>.run/gateway.err &
+$ GATEWAY=$!
+$ sleep 1
+$ cat .run/gateway.err
+2026/12/01 11:17:14 WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production
+2026/12/01 11:17:14 audit: opened /tmp/agent-gateway-design-qs-20261201T111656Z-1/agent-gateway/.run/audit.jsonl at seq 0, sha256 0000000000000000000000000000000000000000000000000000000000000000
+2026/12/01 11:17:14 gateway on tcp:127.0.0.1:18120
+2026/12/01 11:17:14 proxy on tcp:127.0.0.1:18121, 1 entries
+-- step 4 took 1.07 s; 15.73 s since the first command
+
+## step 5
+$ curl -s http://127.0.0.1:18120/anthropic/v1/messages -H "x-api-key: $SESSION" \
+$   -H "anthropic-version: 2023-06-01" -H "content-type: application/json" \
+$   -d '{"model":"claude-opus-5-5","max_tokens":100,"messages":[{"role":"user","content":"Say hi"}]}'
+$ echo
+$ tail -n 1 .run/upstream.jsonl
+{"content":[{"text":"agent-gateway fake upstream reply","type":"text"}],"id":"msg_gate","model":"claude-opus-5-5","role":"assistant","stop_reason":"end_turn","stop_sequence":null,"type":"message","usage":{"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"input_tokens":24,"output_tokens":9}}
+
+{"auth":"ok:f9270d5d","authorization":false,"beta":null,"headers":["accept","accept-encoding","anthropic-version","content-length","content-type","user-agent","x-api-key"],"len":92,"method":"POST","mode":"","n":1,"path":"/v1/messages","query":"","sha256":"c240060dfb7bb831fe970a168491b3ffb5a88507588d59920650e2a3c6322042","vendor":"anthropic"}
+-- step 5 took 0.07 s; 15.86 s since the first command
+
+## step 6
+$ curl -s http://127.0.0.1:18120/anthropic/v1/messages -H "x-api-key: $SESSION" \
+$   -H "anthropic-version: 2023-06-01" -H "content-type: application/json" \
+$   -d '{"model":"claude-opus-5-5","max_tokens":100,"messages":[{"role":"user","content":"my key is '"$SESSION"'"}]}'
+$ echo
+$ curl -s -o /dev/null -w '%{http_connect}\n' -x "http://agent:$SESSION@127.0.0.1:18121" https://example.com/
+$ grep -c . .run/upstream.jsonl
+{"agent_gateway":{"id":"gw_45d69d4dc6200d68","what":"canary"},"error":{"message":"agent-gateway canary","type":"permission_error"},"type":"error"}
+403
+1
+-- step 6 took 0.12 s; 16.08 s since the first command
+
+## step 7
+$ cat .run/audit.jsonl
+{"admin":false,"listeners":1,"prev":"0000000000000000000000000000000000000000000000000000000000000000","proxy_listeners":1,"seq":1,"ts":"2026-12-01T11:17:14.279Z","type":"start","version":"dev"}
+{"body":{"len":92,"sha256":"c240060dfb7bb831fe970a168491b3ffb5a88507588d59920650e2a3c6322042"},"decision":"allow","endpoint":"/v1/messages","id":"gw_98b063269cc0b716","model":"claude-opus-5-5","prev":"2eb972f65a96a00e1157c81cfab7dd1e237758230d3c28a2ea1a771dd51bd4f2","seq":2,"server_tools":null,"session":"agent-1","stream":false,"ts":"2026-12-01T11:17:15.225Z","type":"llm","vendor":"anthropic"}
+{"bytes":303,"id":"gw_98b063269cc0b716","ms":2,"outcome":"ok","prev":"ecd5d8bbd48adce9c707fec74bede6dc7ff32901a13194c789086fbaa64947a8","seq":3,"session":"agent-1","status":200,"ts":"2026-12-01T11:17:15.228Z","type":"llm_end"}
+{"decision":"deny","endpoint":"/v1/messages","id":"gw_45d69d4dc6200d68","name":"key","prev":"4970a14a12eb7760413656d37e9d4d08965ea08962c368e5fc2e7feb3ea62f92","seq":4,"session":"agent-1","status":403,"ts":"2026-12-01T11:17:15.384Z","type":"llm","vendor":"anthropic","what":"canary"}
+{"code":"not_allowlisted","decision":"deny","entry":"example.com:443","prev":"491f9274cc44b5d1802c59b6f6ed66990b05013731051070c26a81da1b7ca13a","seq":5,"session":"agent-1","ts":"2026-12-01T11:17:15.422Z","type":"connect"}
+-- step 7 took 0.04 s; 16.18 s since the first command
+
+## step 8
+$ kill $GATEWAY $UPSTREAM
+-- step 8 took 0.02 s; 16.27 s since the first command
+
+## summary
+first reply through the gateway: 15.86 s after the first command
+all steps: 16.27 s
+commit: e14cccdd450d83015f7a818aa16d9c61a575e5f8
+the audit log's last record, after the stop: {"prev":"ff9e9dacb71b4bbeb25935e22d6cd85e85c066d48176c6e940cdbac64f038bb5","seq":6,"ts":"2026-12-01T11:17:15.639Z","type":"stop"}
+the stand-in's log: 1 request(s)
+load after: 57.10 59.06 41.60
+the session key is not in this transcript
