@@ -1,8 +1,11 @@
 package session
 
 import (
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dbabi/agent-gateway/internal/canary"
 )
@@ -68,5 +71,170 @@ func TestStoreRefuses(t *testing.T) {
 	}
 	if _, err := NewStore(nil, 0, 1); err == nil {
 		t.Error("a zero cap was accepted")
+	}
+}
+
+// An added session (#15) is findable at once, with the store's caps. The same add again is a no-op that changes
+// nothing, its TTL included. A taken name, a value another session holds, a real key, a bad name and a short key are
+// refused, and no refusal quotes a value.
+func TestStoreAdd(t *testing.T) {
+	cfg, decoy, real := canary.Mint(), "ghp_"+strings.Repeat("D3", 18), canary.Mint()
+	st, err := NewStore([]Session{{Name: "cfg", Key: cfg, Canaries: []string{decoy}}}, 2, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, c := canary.Mint(), canary.Mint()
+	if added, err := st.Add(Session{Name: "wp-1", Key: k, Canaries: []string{c}}, time.Hour, real); !added || err != nil {
+		t.Fatalf("Add: %v %v", added, err)
+	}
+	s := st.Find(k)
+	if s == nil || s.Name != "wp-1" || cap(s.llm) != 2 || cap(s.conns) != 3 || st.Find(c) != nil {
+		t.Fatal("Find(wp-1's key): no session, or another, or its caps are not the store's") // never %v: it holds the key
+	}
+	exp := s.expires
+	if added, err := st.Add(Session{Name: "wp-1", Key: k, Canaries: []string{c}}, 2*time.Hour, real); added || err != nil {
+		t.Fatalf("the same add again: %v %v, want a no-op", added, err)
+	}
+	if st.Find(k) != s || !s.expires.Equal(exp) || len(st.List()) != 1 {
+		t.Fatal("the same add again changed the session")
+	}
+	const badName = "a session name is 1 to 48 of a-z, 0-9 and -"
+	for name, tc := range map[string]struct {
+		s    Session
+		want string
+	}{
+		"another key":          {Session{Name: "wp-1", Key: canary.Mint(), Canaries: []string{c}}, "session wp-1: the name is taken"},
+		"other canaries":       {Session{Name: "wp-1", Key: k}, "session wp-1: the name is taken"},
+		"a config name":        {Session{Name: "cfg", Key: cfg, Canaries: []string{decoy}}, "session cfg: the name is taken"},
+		"a live key":           {Session{Name: "wp-2", Key: k}, "session wp-2: value 0 is used twice"},
+		"a live canary":        {Session{Name: "wp-2", Key: canary.Mint(), Canaries: []string{c}}, "session wp-2: value 1 is used twice"},
+		"a config canary":      {Session{Name: "wp-2", Key: decoy}, "session wp-2: value 0 is used twice"},
+		"a value twice":        {Session{Name: "wp-2", Key: real + "x", Canaries: []string{real + "x"}}, "session wp-2: value 1 is used twice"},
+		"a real key":           {Session{Name: "wp-2", Key: real}, "session wp-2: value 0 is a real upstream key"},
+		"a real key as canary": {Session{Name: "wp-2", Key: canary.Mint(), Canaries: []string{real}}, "session wp-2: value 1 is a real upstream key"},
+		"uppercase":            {Session{Name: "Wp-2", Key: canary.Mint()}, badName},
+		"an underscore":        {Session{Name: "wp_2", Key: canary.Mint()}, badName},
+		"49 characters":        {Session{Name: strings.Repeat("w", 49), Key: canary.Mint()}, badName},
+		"no name":              {Session{Key: canary.Mint()}, badName},
+		"a short key":          {Session{Name: "wp-2", Key: "short"}, "session wp-2: value 0 is not 24 to 512 URL-safe characters (mint one with agent-gateway mint)"},
+		"a key with a space":   {Session{Name: "wp-2", Key: "has spaces in it and is long"}, "session wp-2: value 0 is not 24 to 512 URL-safe characters (mint one with agent-gateway mint)"},
+	} {
+		added, err := st.Add(tc.s, 0, real)
+		if added || err == nil || err.Error() != tc.want {
+			t.Errorf("%s: %v %v, want %q", name, added, err, tc.want)
+		}
+		for _, v := range append(tc.s.Secrets(), real) {
+			if err != nil && len(v) >= canary.MinLen && strings.Contains(err.Error(), v) {
+				t.Errorf("%s: the error quotes a value", name)
+			}
+		}
+	}
+	if len(st.List()) != 1 || st.Find(cfg) == nil {
+		t.Errorf("after the refusals: %v, config session found %v", st.List(), st.Find(cfg) != nil)
+	}
+}
+
+// A revoked key is refused at once, and its tomb keeps its values taken: no new add may use them. Its name is free.
+// A config session can't be revoked, and a revoke of an unknown or ended name is no error.
+func TestStoreRevoke(t *testing.T) {
+	cfg := canary.Mint()
+	st, err := NewStore([]Session{{Name: "cfg", Key: cfg}}, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, c := canary.Mint(), canary.Mint()
+	for _, s := range []Session{{Name: "wp-1", Key: k, Canaries: []string{c}}, {Name: "wp-2", Key: canary.Mint()}} {
+		if added, err := st.Add(s, 0); !added || err != nil {
+			t.Fatalf("Add %s: %v %v", s.Name, added, err)
+		}
+	}
+	if revoked, err := st.Revoke("wp-1"); !revoked || err != nil {
+		t.Fatalf("Revoke: %v %v", revoked, err)
+	}
+	if st.Find(k) != nil {
+		t.Fatal("a revoked key was found")
+	}
+	for _, n := range []string{"wp-1", "nope"} {
+		if revoked, err := st.Revoke(n); revoked || err != nil {
+			t.Errorf("Revoke(%s): %v %v, want an ack", n, revoked, err)
+		}
+	}
+	if revoked, err := st.Revoke("cfg"); revoked || err == nil || err.Error() != "session cfg is in the config file" || st.Find(cfg) == nil {
+		t.Errorf("Revoke(cfg): %v %v", revoked, err)
+	}
+	if l := st.List(); len(l) != 1 || l[0].Name != "wp-2" {
+		t.Errorf("List after the revoke: %v", l)
+	}
+	for _, s := range []Session{{Name: "wp-3", Key: k}, {Name: "wp-3", Key: canary.Mint(), Canaries: []string{c}}} {
+		if added, err := st.Add(s, 0); added || err == nil || !strings.HasSuffix(err.Error(), "is used twice") {
+			t.Errorf("an add that reuses a revoked value: %v %v, want used twice", added, err)
+		}
+	}
+	k2 := canary.Mint()
+	if added, err := st.Add(Session{Name: "wp-1", Key: k2}, 0); !added || err != nil || st.Find(k2) == nil {
+		t.Errorf("the revoked name with a new key: %v %v", added, err)
+	}
+}
+
+// A key is refused from the instant its TTL runs out, before any Sweep. Sweep then ends it, once, and its tomb keeps
+// its values taken for TombTTL, after which Sweep returns them, and they may be added again. Past MaxTombs, one Sweep
+// drops the oldest tomb first.
+func TestStoreTTL(t *testing.T) {
+	st, err := NewStore(nil, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	st.now = func() time.Time { return now }
+	k, c := canary.Mint(), canary.Mint()
+	if added, err := st.Add(Session{Name: "t-1", Key: k, Canaries: []string{c}}, time.Minute); !added || err != nil {
+		t.Fatalf("Add: %v %v", added, err)
+	}
+	exp := now.Add(time.Minute)
+	if l := st.List(); len(l) != 1 || !l[0].Expires.Equal(exp) {
+		t.Fatalf("List: %v", l)
+	}
+	now = exp.Add(-time.Nanosecond)
+	if st.Find(k) == nil {
+		t.Fatal("1 ns before its expiry, the key was refused")
+	}
+	now = exp
+	if st.Find(k) != nil || len(st.List()) != 0 {
+		t.Fatal("at its expiry, before a Sweep, the key was found or listed")
+	}
+	if ended, dropped := st.Sweep(); !slices.Equal(ended, []string{"t-1"}) || dropped != nil {
+		t.Fatalf("Sweep at the expiry: ended %v, dropped %d values", ended, len(dropped))
+	}
+	if ended, _ := st.Sweep(); ended != nil {
+		t.Fatalf("a second Sweep ended %v again", ended)
+	}
+	now = exp.Add(TombTTL - time.Nanosecond)
+	if _, dropped := st.Sweep(); dropped != nil {
+		t.Fatalf("1 ns before the tomb's time, Sweep dropped %d values", len(dropped))
+	}
+	if added, err := st.Add(Session{Name: "t-2", Key: k}, 0); added || err == nil {
+		t.Fatalf("the key while its tomb lasts: %v %v", added, err)
+	}
+	now = exp.Add(TombTTL)
+	if _, dropped := st.Sweep(); !slices.Equal(dropped, []string{k, c}) {
+		t.Fatalf("Sweep at the tomb's time dropped %d values, want its key and canary", len(dropped))
+	}
+	if added, err := st.Add(Session{Name: "t-2", Key: k}, 0); !added || err != nil {
+		t.Fatalf("the key once its tomb is dropped: %v %v", added, err)
+	}
+	keys := make([]string, MaxTombs+1)
+	for i := range keys {
+		keys[i] = canary.Mint()
+		name := "m-" + strconv.Itoa(i)
+		if added, err := st.Add(Session{Name: name, Key: keys[i]}, 0); !added || err != nil {
+			t.Fatalf("Add %s: %v %v", name, added, err)
+		}
+		if revoked, err := st.Revoke(name); !revoked || err != nil {
+			t.Fatalf("Revoke %s: %v %v", name, revoked, err)
+		}
+	}
+	if _, dropped := st.Sweep(); !slices.Equal(dropped, keys[:1]) || len(st.tombs) != MaxTombs {
+		t.Fatalf("MaxTombs+1 tombs, then a Sweep: dropped %d values (the oldest tomb's: %v), %d tombs left", len(dropped),
+			slices.Equal(dropped, keys[:1]), len(st.tombs))
 	}
 }

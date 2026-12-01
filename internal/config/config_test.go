@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,12 +16,19 @@ var (
 	k2 = canary.Mint()
 )
 
+// listen and sessions are base()'s members of those names, which a case may replace whole.
+const listen = `"listen":["unix:/tmp/gw.sock","127.0.0.1:18120","[::1]:18120"]`
+
+func sessions() string {
+	return `"sessions":[{"name":"one","key":"` + k1 + `","canaries":["ghp_` + strings.Repeat("Ab", 18) + `"]},{"name":"two","key":"` + k2 + `"}]`
+}
+
 func base() string {
-	return `{"listen":["unix:/tmp/gw.sock","127.0.0.1:18120","[::1]:18120"],"proxy_listen":["127.0.0.1:18121"],
+	return `{` + listen + `,"proxy_listen":["127.0.0.1:18121"],
 	"audit_log":"/tmp/audit.jsonl",
 	"upstreams":{"anthropic":{"key_env":"A_KEY"},"openai":{"base_url":"http://stand-in.test:18129/v1x","key_env":"O_KEY"}},
 	"unsafe_test_hosts":{"stand-in.test":["127.0.0.1"]},
-	"sessions":[{"name":"one","key":"` + k1 + `","canaries":["ghp_` + strings.Repeat("Ab", 18) + `"]},{"name":"two","key":"` + k2 + `"}],
+	` + sessions() + `,
 	"policy":{"server_tools":["web_search"],"url_images":true},
 	"caps":{"max_body_bytes":1024,"session_requests":2,"proxy_idle_s":9},
 	"proxy":{"allow":["registry.npmjs.org:443","PyPI.org:443"],"nat64_prefixes":["2a00:1:64::/96"]}}`
@@ -91,6 +99,10 @@ func TestParseRefuses(t *testing.T) {
 		"a NAT64 prefix of /33":    {`"2a00:1:64::/96"`, `"2a00:1:64::/33"`},
 		"an IPv4 NAT64 prefix":     {`"2a00:1:64::/96"`, `"10.0.0.0/8"`},
 		"a NAT64 address, no /len": {`"2a00:1:64::/96"`, `"2a00:1:64::1"`},
+		"a TCP admin_listen":       {`"audit_log"`, `"admin_listen":"127.0.0.1:18122","admin_uids":[0],"audit_log"`},
+		"a relative admin socket":  {`"audit_log"`, `"admin_listen":"unix:admin.sock","admin_uids":[0],"audit_log"`},
+		"admin_listen, no uids":    {`"audit_log"`, `"admin_listen":"unix:/tmp/admin.sock","audit_log"`},
+		"a negative admin uid":     {`"audit_log"`, `"admin_listen":"unix:/tmp/admin.sock","admin_uids":[-1],"audit_log"`},
 	} {
 		b := strings.Replace(base(), edit[0], edit[1], 1)
 		if b == base() {
@@ -100,8 +112,10 @@ func TestParseRefuses(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	if _, err := Parse([]byte(strings.Replace(base(), `"sessions":[{"name":"one"`, `"sessions":[],"x":[{"name":"one"`, 1)), env); err == nil {
-		t.Error("no sessions: accepted")
+	// no sessions: the sessions check, not an unknown field, refuses it (#70's case)
+	if _, err := Parse([]byte(strings.Replace(base(), sessions(), `"sessions":[]`, 1)), env); err == nil ||
+		err.Error() != "config: sessions: at least one session is required" {
+		t.Errorf("no sessions: %v", err)
 	}
 	// a real key reused as a session key
 	b := strings.Replace(base(), k2, "sk-proj-real-0123456789abcdef", 1)
@@ -110,6 +124,27 @@ func TestParseRefuses(t *testing.T) {
 	}
 	if _, err := Parse([]byte(base()), func(k string) string { return map[string]string{"A_KEY": "bad\x01key", "O_KEY": "x"}[k] }); err == nil {
 		t.Error("a key with a control byte: accepted")
+	}
+}
+
+// The admin socket (#15): with admin_listen and admin_uids, listen and sessions may be empty, and the store starts
+// empty. Without admin_listen, each is required again, each by its own check.
+func TestParseAdmin(t *testing.T) {
+	bare := strings.Replace(strings.Replace(base(), listen, `"listen":[]`, 1), sessions(), `"sessions":[]`, 1)
+	c, err := Parse([]byte(strings.Replace(bare, `"audit_log"`, `"admin_listen":"unix:/tmp/admin.sock","admin_uids":[0,1000],"audit_log"`, 1)), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.AdminListen != "/tmp/admin.sock" || !slices.Equal(c.AdminUIDs, []uint32{0, 1000}) || len(c.Listen) != 0 || len(c.Sessions.All()) != 0 {
+		t.Errorf("admin_listen %q, admin_uids %v, %d listeners, %d sessions", c.AdminListen, c.AdminUIDs, len(c.Listen), len(c.Sessions.All()))
+	}
+	for _, tc := range []struct{ cfg, want string }{
+		{bare, "config: listen: at least one listener is required"},
+		{strings.Replace(base(), sessions(), `"sessions":[]`, 1), "config: sessions: at least one session is required"},
+	} {
+		if _, err := Parse([]byte(tc.cfg), env); err == nil || err.Error() != tc.want {
+			t.Errorf("no admin_listen: %v, want %q", err, tc.want)
+		}
 	}
 }
 

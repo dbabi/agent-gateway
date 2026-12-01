@@ -35,6 +35,10 @@ type File struct {
 	// UnsafeTestHosts answers these names with these loopback addresses, with no DNS and no public-address check: for
 	// stand-in upstreams in tests. Never in production.
 	UnsafeTestHosts map[string][]string `json:"unsafe_test_hosts"`
+	// AdminListen is the admin socket, "unix:/path", which adds, revokes and lists sessions at run time, for callers
+	// whose uid is in AdminUIDs. With it, listen and sessions may be empty.
+	AdminListen string   `json:"admin_listen"`
+	AdminUIDs   []uint32 `json:"admin_uids"`
 }
 
 // Upstream is one vendor.
@@ -103,6 +107,8 @@ type Config struct {
 	NAT64               []netip.Prefix
 	ProxyIdle           time.Duration
 	TestHosts           map[string][]netip.Addr
+	AdminListen         string // the admin socket's path, or "" for none
+	AdminUIDs           []uint32
 	Warnings            []string
 }
 
@@ -134,7 +140,20 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 	}
 	c := &Config{Upstreams: map[string]gateway.Upstream{}, TestHosts: map[string][]netip.Addr{}}
 	var err error
-	if len(f.Listen) == 0 {
+	if f.AdminListen != "" {
+		l, err := listeners("admin_listen", []string{f.AdminListen})
+		if err != nil {
+			return nil, err
+		}
+		if l[0].Network != "unix" {
+			return nil, fmt.Errorf("config: admin_listen: %q: want unix:/path: the admin socket checks its peer's uid, which only a Unix socket has", f.AdminListen)
+		}
+		if len(f.AdminUIDs) == 0 { // no default uid: a missing list fails closed
+			return nil, errors.New("config: admin_uids: at least one uid is required with admin_listen")
+		}
+		c.AdminListen, c.AdminUIDs = l[0].Addr, f.AdminUIDs
+	}
+	if len(f.Listen) == 0 && c.AdminListen == "" {
 		return nil, errors.New("config: listen: at least one listener is required")
 	}
 	if c.Listen, err = listeners("listen", f.Listen); err != nil {
@@ -195,7 +214,7 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 		secrets = append(secrets, key)
 		c.Upstreams[v] = gateway.Upstream{Base: bu, Key: key}
 	}
-	if len(f.Sessions) == 0 {
+	if len(f.Sessions) == 0 && c.AdminListen == "" {
 		return nil, errors.New("config: sessions: at least one session is required")
 	}
 	cp := f.Caps
@@ -238,7 +257,7 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 	if c.Sessions, err = session.NewStore(ss, reqs, conns); err != nil {
 		return nil, fmt.Errorf("config: sessions: %w", err)
 	}
-	for _, s := range ss {
+	for _, s := range ss { // an added session's values get the same check in Store.Add
 		for _, k := range secrets {
 			if k != "" && slices.Contains(s.Secrets(), k) {
 				return nil, fmt.Errorf("config: session %s: a real upstream key used as a session value", s.Name)

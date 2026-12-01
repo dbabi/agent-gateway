@@ -1,6 +1,7 @@
 // Package audit is the gateway's one audit log: JSON lines, one record per decision, appended to a file. A record
 // never holds a secret value: callers put only closed-vocabulary words, names, sizes and hashes in it, and the log
-// itself refuses to write a line that holds any value it was told is secret (Forbid), as a second line of defence.
+// itself refuses to write a line that holds any value it was told is secret (Forbid), as a second line of defence,
+// until every Forbid of that value is undone (Unforbid).
 package audit
 
 import (
@@ -21,9 +22,15 @@ type Log struct {
 	mu     sync.Mutex
 	w      io.Writer
 	c      io.Closer
-	secret []string
-	scans  []*canary.Scanner // one for each secret that is a valid canary, used under mu
+	secret map[string]*forbidden
 	now    func() time.Time
+}
+
+// forbidden is one forbidden value: the Forbids of it not yet undone, and its scanner if it is a valid canary (nil
+// otherwise), used under mu.
+type forbidden struct {
+	n  int
+	sc *canary.Scanner
 }
 
 // Open appends to the file at path, creating it 0600.
@@ -32,24 +39,41 @@ func Open(path string) (*Log, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Log{w: f, c: f, now: time.Now}, nil
+	return &Log{w: f, c: f, secret: map[string]*forbidden{}, now: time.Now}, nil
 }
 
 // New appends to w.
-func New(w io.Writer) *Log { return &Log{w: w, now: time.Now} }
+func New(w io.Writer) *Log { return &Log{w: w, secret: map[string]*forbidden{}, now: time.Now} }
 
-// Forbid adds values no line may ever hold: the real keys, the session keys and canaries. Values shorter than 8 bytes
-// are ignored, since they would match ordinary text. A value that is a valid canary is also found in the forms the
-// canary scanner finds: split by other bytes, in base64 and in hex.
+// Forbid adds values no line may hold: the real keys, the session keys and canaries. Values shorter than 8 bytes are
+// ignored, since they would match ordinary text. A value that is a valid canary is also found in the forms the canary
+// scanner finds: split by other bytes, in base64 and in hex. Each Forbid of a value counts: see Unforbid.
 func (l *Log) Forbid(values ...string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, v := range values {
-		if len(v) >= 8 {
-			l.secret = append(l.secret, v)
+		if len(v) < 8 {
+			continue
 		}
-		if sc := canary.New(v); sc != nil {
-			l.scans = append(l.scans, sc)
+		f := l.secret[v]
+		if f == nil {
+			f = &forbidden{sc: canary.New(v)}
+			l.secret[v] = f
+		}
+		f.n++
+	}
+}
+
+// Unforbid undoes one Forbid of each value. A value stays forbidden until every Forbid of it is undone, so one
+// holder's Unforbid never frees a value that another holder still forbids. A value not forbidden is ignored.
+func (l *Log) Unforbid(values ...string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, v := range values {
+		if f := l.secret[v]; f != nil {
+			if f.n--; f.n == 0 {
+				delete(l.secret, v)
+			}
 		}
 	}
 }
@@ -94,16 +118,21 @@ func (l *Log) Holds(s string) bool {
 // holds checks s for each secret raw and JSON-escaped, and, for a secret that is a valid canary, in the canary
 // scanner's views too: split by bytes outside its alphabet (a '/' between JSON pointer segments), base64 and hex.
 func (l *Log) holds(s string) bool {
-	for _, v := range l.secret {
+	if len(s) < 8 { // no forbidden value fits: deny asks about empty fields on every refusal, and the list grows with sessions
+		return false
+	}
+	for v := range l.secret {
 		if strings.Contains(s, v) || strings.Contains(s, jsonEscaped(v)) {
 			return true
 		}
 	}
 	b := []byte(s)
-	for _, sc := range l.scans {
-		sc.Reset()
-		if sc.Write(b); sc.Hit() {
-			return true
+	for _, f := range l.secret {
+		if sc := f.sc; sc != nil {
+			sc.Reset()
+			if sc.Write(b); sc.Hit() {
+				return true
+			}
 		}
 	}
 	return false

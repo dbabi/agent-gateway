@@ -135,11 +135,11 @@ Status: planned. [Milestone 3 on GitHub](https://github.com/dbabi/agent-gateway/
 
 Status: planned. [Milestone 4 on GitHub](https://github.com/dbabi/agent-gateway/milestone/4)
 
-> Gate: a session minted over the admin socket works until its TTL and is refused after it and after a revoke; a per-session policy opens a server tool for one session only; a config reload keeps live streams.
+> Gate: a session added over the admin socket works until its TTL and is refused after it and after a revoke; a per-session policy opens a server tool for one session only; a config reload keeps live streams.
 
 | Issue | What it adds |
 |---|---|
-| [#15](https://github.com/dbabi/agent-gateway/issues/15) | Short-lived session keys. A private admin Unix socket offers `session.mint` (name, TTL, decoys), `session.revoke` and `session.list`. Today sessions live in the config file, so a new session needs a config edit and a restart. |
+| [#15](https://github.com/dbabi/agent-gateway/issues/15) | **Fixed.** Sessions added at run time. A private admin Unix socket (Linux, callers by uid) offers `session.add` (name, the caller's key, canaries, an optional TTL), `session.revoke` and `session.list`, so a new session needs no config edit and no restart ([results/session/admin-socket/](../../results/session/admin-socket/)). |
 | [#16](https://github.com/dbabi/agent-gateway/issues/16) | A policy per session, so one agent can use `web_search` while another cannot. Today one policy applies to every session. |
 | [#17](https://github.com/dbabi/agent-gateway/issues/17) | `SIGHUP` reloads the sessions, policy, caps and proxy allowlist. A bad config is refused, and the old one stays. Today a config change needs a restart, which cuts every live stream and tunnel. |
 

@@ -10,8 +10,10 @@ fixed: the value-count cap, a wait for a full body slot and the proxy's refusal 
 test now (`results/gateway/cap-coverage/`). So is #69: the gateway image holds the gateway alone, and the stand-in has
 a build target of its own. So is #71: `scripts/e2e-cli.sh` fails if the stand-in saw the session key in any request
 (`results/harness/placeholder-check/`). The other 11 findings are open in
-[milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Work is tracked in issues and on the project board;
-the wiki is synced from `docs/wiki`.
+[milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Of milestone 4, #15 is done: on Linux, an admin
+socket adds, revokes and lists sessions while the gateway runs, for warmpool's egress (`results/session/admin-socket/`,
+`results/audit/forbid-count/bench.txt`). Work is tracked in issues and on the project board; the wiki is synced from
+`docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)
 
@@ -40,6 +42,11 @@ the wiki is synced from `docs/wiki`.
   refused (`not_tls`). Evidence: `scripts/docker-quickstart.sh` and `results/docker-quickstart/20261130T194701Z/`. The VM was deleted afterwards. To run it again:
   `limactl start --name agent-gateway scripts/vm/lima.yaml`, then the command at the top of the script. It is due a
   run: since #69 the stand-in runs from its own image (`docker build --target fake-upstream`), which no run has built.
+- **Sessions at run time, over the admin socket** (Linux, #15): a session is added with the caller's key, listed,
+  served on the model API and the proxy, and refused at once after its revoke or its TTL. No added key reaches the
+  audit log, and a peer outside `admin_uids` gets no reply. Evidence: `results/session/admin-socket/` (#15's tests, six
+  mutants each caught, a session added after start got 503 `body_slots` before the fix), and an e2e run on the branch,
+  `results/e2e-cli/20261201T033306Z/`. The real `SO_PEERCRED` path runs in CI only (`TestPeerUID`, Linux).
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks run at
   about 24 MB/s on a loaded shared host, and at about two thirds of that on a body that still holds an escape after one
   JSON decode, which gets a third scan ([#32](https://github.com/dbabi/agent-gateway/issues/32),
@@ -52,13 +59,11 @@ the wiki is synced from `docs/wiki`.
    The line views from #39 cost most where every line starts with a number and holds a `|`, as the Read tool shows a
    markdown table: such text scans at about 0.6 of its speed before them (`results/canary/separators/bench.txt`).
    About half a day.
-2. **Short-lived per-session keys**: a `session.mint` op on an admin socket, with a TTL, so sessions don't have to
-   live in the config file (brief: later).
-3. **A policy file per session**, instead of one global policy (brief: later).
-4. **Prometheus metrics**: requests, denials by `what`, upstream latency, open tunnels (brief: later).
-5. **Unescape across event boundaries**: a JSON escape split across two `partial_json` deltas is not decoded in the
+2. **A policy file per session**, instead of one global policy (brief: later).
+3. **Prometheus metrics**: requests, denials by `what`, upstream latency, open tunnels (brief: later).
+4. **Unescape across event boundaries**: a JSON escape split across two `partial_json` deltas is not decoded in the
    joined-stream view (DECISIONS 6).
-6. **Run against the real vendors**, once the owner provides keys. Everything so far used fake keys and stand-ins.
+5. **Run against the real vendors**, once the owner provides keys. Everything so far used fake keys and stand-ins.
 
 ## Blocked / for the owner
 

@@ -98,7 +98,7 @@ The shell fills in `$PWD` and the session key. The file then holds the session k
 
 - The other fields keep their defaults: `socket_mode`, `policy`, `caps`, `proxy.require_session`, `unsafe_test_hosts` (none) and `upstreams.<vendor>.base_url` (`https://api.anthropic.com` and `https://api.openai.com`). The default policy refuses server tools (tools the vendor runs, such as web search), URL images, URL PDFs and MCP servers. It allows only the models on the built-in model allowlist.
 - An unknown field is refused. [Configuration](Configuration.md) has every field.
-- The gateway reads the config only when it starts. To add a session, edit the file and restart `serve`. Reload on `SIGHUP` ([#17](https://github.com/dbabi/agent-gateway/issues/17)) and short-lived session keys over an admin socket ([#15](https://github.com/dbabi/agent-gateway/issues/15)) are planned.
+- The gateway reads the config only when it starts. To add a session to it, edit the file and restart `serve`. On Linux, the [admin socket](Configuration.md#the-admin-socket) adds and revokes sessions while the gateway runs, with no restart ([#15](https://github.com/dbabi/agent-gateway/issues/15)). Reload on `SIGHUP` is planned ([#17](https://github.com/dbabi/agent-gateway/issues/17)).
 
 Any process on this machine can connect to a loopback port, including another user's. Without the session key it gets only refusals, but it can still hold the gateway's connections, 30 seconds at a time, with request headers it never finishes. On a shared machine, use [Part 2](#part-2-the-docker-quickstart).
 
