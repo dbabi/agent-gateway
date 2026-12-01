@@ -362,7 +362,7 @@ Each decision, and why. Newest last.
     later, whose requests all waited out the slot wait for 503 `body_slots`. `listen` and `sessions` may be empty when
     `admin_listen` is set. New records: `session_add`, `session_revoke` and `session_expire`, and `admin` on the start
     record. Evidence: `results/session/admin-socket/` (#15's tests, six mutants each caught, `TestAddedSession` before
-    and after, and a macOS run that refuses every peer) and the e2e run `results/e2e-cli/20261201T033306Z/`. Limits:
+    and after, and a macOS run that refuses every peer) and the e2e run `results/e2e-cli/20261201T041459Z/`, after the merge with #83 and #85. Limits:
     Linux only, for `SO_PEERCRED`. Added sessions and tombs live in memory only, so after a restart the caller adds its
     sessions again. Requests and tunnels already in flight on the shared listeners outlive a revoke (#82). An ended
     key's refusal is the plain 401 `session` or 407 `proxy_auth`, under the quota of 10 records a second (21). Once its
