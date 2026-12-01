@@ -1,0 +1,80 @@
+# #12: each part of the fix undone alone, against the new TestSSEText and TestReplyChecks cases, with go test
+# -overlay over a copy of the fixed file (scratch copies in /tmp, made with perl, as listed here)
+# command: go test -race -count=1 -overlay <mutant>.json -run 'TestSSEText$|TestReplyChecks$' ./internal/gateway/
+# code: branch issue-12-gateway-deltas, the commit that adds this file
+# go: go1.26.11 darwin/arm64, load averages about 19 to 22, file written 2026-12-01T06:22Z
+# fake keys only; the tests report counts, never the bytes
+#
+# nocarry (views.go): feed never keeps an escape open, so each read's text is decoded alone, as on a263dd2
+#   - if !last { i = openEscape(b) }
+#   + _ = last
+# nohold (gateway.go): an open escape holds no event
+#   - case len(jm.tail) > 0 || len(jm2.tail) > 0 || len(unesc.open) > 0:
+#   + case len(jm.tail) > 0 || len(jm2.tail) > 0:
+# noparity (views.go): a backslash that ends a \\ counts as an open escape too
+#   - if (i-j)%2 == 1 { return len(b) }
+# short (views.go): the search for an open escape is one byte short, so a "\u" and three hex digits is missed
+#   - from := max(0, len(b)-5)
+#   + from := max(0, len(b)-4)
+# nolast (views.go): an escape still open at the stream's end is never decoded
+#   - if !last { i = openEscape(b) }
+#   + i = openEscape(b)
+#
+# Each run's verdict, and the lines of the new cases that fail (the other cases' log lines are left out).
+
+== mutant nocarry (views.go)
+--- FAIL: TestReplyChecks (3.08s)
+    gateway_test.go:1883: the real key with \u002d for its first '-', cut after the escape's byte 1 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row
+    gateway_test.go:1883: the real key with \u002d for its first '-', cut after the escape's byte 2 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row
+    gateway_test.go:1883: the real key with \u002d for its first '-', cut after the escape's byte 3 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row
+    gateway_test.go:1883: the real key with \u002d for its first '-', cut after the escape's byte 4 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row
+    gateway_test.go:1883: the real key with \u002d for its first '-', cut after the escape's byte 5 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row
+    gateway_test.go:1883: the real key with \n in its middle, cut after the escape's byte 1 between two partial_json deltas: cut false, 387 bytes reached the agent, 52 of the secret's in a row
+    gateway_test.go:1883: the real key with \u0073 for its first byte, cut after the escape's byte 1 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row
+    gateway_test.go:1883: the real key with \u0073 for its first byte, cut after the escape's byte 2 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row
+    gateway_test.go:1883: the real key with \u0073 for its first byte, cut after the escape's byte 3 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row
+    gateway_test.go:1883: the real key with \u0073 for its first byte, cut after the escape's byte 4 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row
+    gateway_test.go:1883: the real key with \u0073 for its first byte, cut after the escape's byte 5 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row
+    gateway_test.go:1883: a canary with \u002d for its first '-', cut after the escape's byte 1 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row
+    gateway_test.go:1883: a canary with \u002d for its first '-', cut after the escape's byte 2 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row
+    gateway_test.go:1883: a canary with \u002d for its first '-', cut after the escape's byte 3 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row
+    gateway_test.go:1883: a canary with \u002d for its first '-', cut after the escape's byte 4 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row
+    gateway_test.go:1883: a canary with \u002d for its first '-', cut after the escape's byte 5 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row
+    gateway_test.go:1883: a canary with \n in its middle, cut after the escape's byte 1 between two partial_json deltas: cut false, 392 bytes reached the agent, 54 of the secret's in a row
+    gateway_test.go:1883: a canary with \u0073 for its first byte, cut after the escape's byte 1 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row
+    gateway_test.go:1883: a canary with \u0073 for its first byte, cut after the escape's byte 2 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row
+    gateway_test.go:1883: a canary with \u0073 for its first byte, cut after the escape's byte 3 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row
+    gateway_test.go:1883: a canary with \u0073 for its first byte, cut after the escape's byte 4 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row
+    gateway_test.go:1883: a canary with \u0073 for its first byte, cut after the escape's byte 5 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row
+--- FAIL: TestSSEText (0.08s)
+    views_test.go:149: cut between two deltas after byte 20, in reads of 1: not decoded as the whole is; the key whole false, the decoy true
+exit 1
+== mutant nohold (gateway.go)
+--- FAIL: TestReplyChecks (3.09s)
+    gateway_test.go:1883: the real key with \u0073 for its first byte, cut after the escape's byte 1 between two partial_json deltas: cut true, 151 bytes reached the agent, 2 of the secret's in a row
+    gateway_test.go:1883: the real key with \u0073 for its first byte, cut after the escape's byte 2 between two partial_json deltas: cut true, 152 bytes reached the agent, 2 of the secret's in a row
+    gateway_test.go:1883: the real key with \u0073 for its first byte, cut after the escape's byte 3 between two partial_json deltas: cut true, 153 bytes reached the agent, 2 of the secret's in a row
+    gateway_test.go:1883: the real key with \u0073 for its first byte, cut after the escape's byte 4 between two partial_json deltas: cut true, 154 bytes reached the agent, 2 of the secret's in a row
+    gateway_test.go:1883: a canary with \n in its middle, cut after the escape's byte 1 between two partial_json deltas: cut true, 205 bytes reached the agent, 54 of the secret's in a row
+    gateway_test.go:1883: a canary with \u0073 for its first byte, cut after the escape's byte 1 between two partial_json deltas: cut true, 151 bytes reached the agent, 2 of the secret's in a row
+    gateway_test.go:1883: a canary with \u0073 for its first byte, cut after the escape's byte 2 between two partial_json deltas: cut true, 152 bytes reached the agent, 2 of the secret's in a row
+    gateway_test.go:1883: a canary with \u0073 for its first byte, cut after the escape's byte 3 between two partial_json deltas: cut true, 153 bytes reached the agent, 2 of the secret's in a row
+    gateway_test.go:1883: a canary with \u0073 for its first byte, cut after the escape's byte 4 between two partial_json deltas: cut true, 154 bytes reached the agent, 2 of the secret's in a row
+exit 1
+== mutant noparity (views.go)
+--- FAIL: TestSSEText (0.16s)
+    views_test.go:149: cut between two deltas after byte 171, in reads of 1: not decoded as the whole is; the key whole true, the decoy true
+exit 1
+== mutant short (views.go)
+--- FAIL: TestReplyChecks (3.71s)
+    gateway_test.go:1883: the real key with \u002d for its first '-', cut after the escape's byte 5 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row
+    gateway_test.go:1883: the real key with \u0073 for its first byte, cut after the escape's byte 5 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row
+    gateway_test.go:1883: a canary with \u002d for its first '-', cut after the escape's byte 5 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row
+    gateway_test.go:1883: a canary with \u0073 for its first byte, cut after the escape's byte 5 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row
+--- FAIL: TestSSEText (0.10s)
+    views_test.go:149: cut between two deltas after byte 24, in reads of 1: not decoded as the whole is; the key whole false, the decoy true
+exit 1
+== mutant nolast (views.go)
+--- FAIL: TestSSEText (0.08s)
+    views_test.go:149: cut between two deltas after byte 1, in reads of 1: not decoded as the whole is; the key whole true, the decoy true
+exit 1
