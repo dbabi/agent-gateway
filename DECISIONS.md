@@ -281,4 +281,4 @@ Each decision, and why. Newest last.
     allowed, one may still say `server` (26). Codex 0.172.0 always sends it: its protocol's `ToolSearchCall` and
     `ToolSearchOutput` hold `execution: String`, never skipped. Limit: no recorded Codex turn ran a search, so the
     replay corpus pins neither item, and `TestReplay` does not require them. Recording one takes a stand-in that
-    answers Codex with a search, and an e2e run.
+    answers Codex with a search, and an e2e run, and #63 stays open for it.
