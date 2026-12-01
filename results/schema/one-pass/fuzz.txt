@@ -1,0 +1,79 @@
+# Issue #10, second pass: FuzzDecodeOracle, the one-pass decodeLimited against the token walk and encoding/json decode
+# it replaced (internal/schema/json_oracle_test.go), for 3 minutes on every core. For each body that is UTF-8, as
+# Validate requires first, both must give the same tree, or both refuse it, and a refusal for a cap must be one for the
+# same cap: the real caps, or up to 15 levels and 255 values, which the fuzzer picks. The seeds are FuzzValidate's
+# (the replay corpus and the bodies of the schema tests) and the edge cases in the test. Fake bodies only.
+#
+#   go test -run '^$' -fuzz '^FuzzDecodeOracle$' -fuzztime 3m ./internal/schema/
+#
+# go version go1.26.11 darwin/arm64, Apple M5 Pro, on a263dd2 with this change, at 2026-12-01T07:12:40Z. Its first
+# run, of 2 minutes, found one difference, which the decoder no longer has: a '}' where an array's next element would
+# start, which the walk's More reads as the end, so it counted no element there (results/canary/speed/mutants.txt).
+# load before:  0:12  up 2 days, 12:34, 2 users, load averages: 79.29 64.18 66.43
+fuzz: elapsed: 0s, gathering baseline coverage: 0/505 completed
+fuzz: elapsed: 0s, gathering baseline coverage: 505/505 completed, now fuzzing with 18 workers
+fuzz: elapsed: 3s, execs: 681206 (226993/sec), new interesting: 4 (total: 509)
+fuzz: elapsed: 6s, execs: 1235877 (184917/sec), new interesting: 6 (total: 511)
+fuzz: elapsed: 9s, execs: 1940769 (234962/sec), new interesting: 7 (total: 512)
+fuzz: elapsed: 12s, execs: 2744532 (267961/sec), new interesting: 9 (total: 514)
+fuzz: elapsed: 15s, execs: 3565603 (273614/sec), new interesting: 12 (total: 517)
+fuzz: elapsed: 18s, execs: 4469286 (301291/sec), new interesting: 18 (total: 523)
+fuzz: elapsed: 21s, execs: 5075558 (202089/sec), new interesting: 22 (total: 527)
+fuzz: elapsed: 24s, execs: 5724627 (216320/sec), new interesting: 24 (total: 529)
+fuzz: elapsed: 27s, execs: 6488557 (254677/sec), new interesting: 25 (total: 530)
+fuzz: elapsed: 30s, execs: 6863309 (124907/sec), new interesting: 27 (total: 532)
+fuzz: elapsed: 33s, execs: 7282755 (139831/sec), new interesting: 28 (total: 533)
+fuzz: elapsed: 36s, execs: 7779684 (165653/sec), new interesting: 29 (total: 534)
+fuzz: elapsed: 39s, execs: 8307253 (175863/sec), new interesting: 29 (total: 534)
+fuzz: elapsed: 42s, execs: 8674405 (122379/sec), new interesting: 30 (total: 535)
+fuzz: elapsed: 45s, execs: 9130780 (152097/sec), new interesting: 31 (total: 536)
+fuzz: elapsed: 48s, execs: 9668019 (179051/sec), new interesting: 33 (total: 538)
+fuzz: elapsed: 51s, execs: 10150846 (160988/sec), new interesting: 33 (total: 538)
+fuzz: elapsed: 54s, execs: 10797934 (215708/sec), new interesting: 38 (total: 543)
+fuzz: elapsed: 57s, execs: 11202114 (134715/sec), new interesting: 38 (total: 543)
+fuzz: elapsed: 1m0s, execs: 11637622 (145175/sec), new interesting: 38 (total: 543)
+fuzz: elapsed: 1m3s, execs: 12040600 (134320/sec), new interesting: 40 (total: 545)
+fuzz: elapsed: 1m6s, execs: 12323243 (94223/sec), new interesting: 40 (total: 545)
+fuzz: elapsed: 1m9s, execs: 12819113 (165271/sec), new interesting: 40 (total: 545)
+fuzz: elapsed: 1m12s, execs: 13203171 (128032/sec), new interesting: 43 (total: 548)
+fuzz: elapsed: 1m15s, execs: 13611075 (135949/sec), new interesting: 43 (total: 548)
+fuzz: elapsed: 1m18s, execs: 14037276 (142073/sec), new interesting: 43 (total: 548)
+fuzz: elapsed: 1m21s, execs: 14281227 (81297/sec), new interesting: 45 (total: 550)
+fuzz: elapsed: 1m24s, execs: 14774781 (164531/sec), new interesting: 46 (total: 551)
+fuzz: elapsed: 1m27s, execs: 15109664 (111650/sec), new interesting: 46 (total: 551)
+fuzz: elapsed: 1m30s, execs: 15503400 (131248/sec), new interesting: 50 (total: 555)
+fuzz: elapsed: 1m33s, execs: 15924356 (140330/sec), new interesting: 50 (total: 555)
+fuzz: elapsed: 1m36s, execs: 16372470 (149337/sec), new interesting: 53 (total: 558)
+fuzz: elapsed: 1m39s, execs: 16914332 (180605/sec), new interesting: 55 (total: 560)
+fuzz: elapsed: 1m42s, execs: 17673115 (252951/sec), new interesting: 56 (total: 561)
+fuzz: elapsed: 1m45s, execs: 18056652 (127834/sec), new interesting: 56 (total: 561)
+fuzz: elapsed: 1m48s, execs: 18746867 (230136/sec), new interesting: 56 (total: 561)
+fuzz: elapsed: 1m51s, execs: 19379913 (211026/sec), new interesting: 58 (total: 563)
+fuzz: elapsed: 1m54s, execs: 20085128 (235011/sec), new interesting: 58 (total: 563)
+fuzz: elapsed: 1m57s, execs: 20624422 (179805/sec), new interesting: 58 (total: 563)
+fuzz: elapsed: 2m0s, execs: 21426616 (267388/sec), new interesting: 58 (total: 563)
+fuzz: elapsed: 2m3s, execs: 22120651 (231339/sec), new interesting: 61 (total: 566)
+fuzz: elapsed: 2m6s, execs: 22773483 (217603/sec), new interesting: 61 (total: 566)
+fuzz: elapsed: 2m9s, execs: 23653292 (293283/sec), new interesting: 63 (total: 568)
+fuzz: elapsed: 2m12s, execs: 24785853 (377514/sec), new interesting: 63 (total: 568)
+fuzz: elapsed: 2m15s, execs: 25764024 (326085/sec), new interesting: 63 (total: 568)
+fuzz: elapsed: 2m18s, execs: 26641581 (292519/sec), new interesting: 64 (total: 569)
+fuzz: elapsed: 2m21s, execs: 27459589 (272592/sec), new interesting: 64 (total: 569)
+fuzz: elapsed: 2m24s, execs: 28291850 (277487/sec), new interesting: 64 (total: 569)
+fuzz: elapsed: 2m27s, execs: 29001648 (236604/sec), new interesting: 64 (total: 569)
+fuzz: elapsed: 2m30s, execs: 29776535 (258310/sec), new interesting: 64 (total: 569)
+fuzz: elapsed: 2m33s, execs: 30497549 (240301/sec), new interesting: 64 (total: 569)
+fuzz: elapsed: 2m36s, execs: 31365538 (289328/sec), new interesting: 64 (total: 569)
+fuzz: elapsed: 2m39s, execs: 32243942 (292759/sec), new interesting: 64 (total: 569)
+fuzz: elapsed: 2m42s, execs: 32926396 (227545/sec), new interesting: 65 (total: 570)
+fuzz: elapsed: 2m45s, execs: 33588360 (220607/sec), new interesting: 65 (total: 570)
+fuzz: elapsed: 2m48s, execs: 34194819 (202200/sec), new interesting: 66 (total: 571)
+fuzz: elapsed: 2m51s, execs: 35114502 (306531/sec), new interesting: 66 (total: 571)
+fuzz: elapsed: 2m54s, execs: 36000921 (295467/sec), new interesting: 66 (total: 571)
+fuzz: elapsed: 2m57s, execs: 36900992 (300060/sec), new interesting: 66 (total: 571)
+fuzz: elapsed: 3m0s, execs: 38037030 (378629/sec), new interesting: 67 (total: 572)
+fuzz: elapsed: 3m1s, execs: 38037030 (0/sec), new interesting: 67 (total: 572)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/schema	181.278s
+# exit 0
+# load after:  0:15  up 2 days, 12:37, 2 users, load averages: 69.43 66.66 67.08

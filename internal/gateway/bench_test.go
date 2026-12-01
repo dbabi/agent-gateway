@@ -1,10 +1,13 @@
 package gateway
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -45,7 +48,8 @@ func BenchmarkRoundTrip(b *testing.B) {
 
 // BenchmarkRequestChecks is the request-side work on bodies of growing size: the schema check and the canary scans,
 // raw and JSON-unescaped once and twice (the body holds escaped backslashes, so it gets all three). Bytes per second
-// is the body's.
+// is the body's. Their prose lets the canary views skip most of their work; source-16384KiB is 16 MiB of this repo's
+// Go source, whose `//`, `:=`, `||`, 0x and escapes in strings make them do it.
 func BenchmarkRequestChecks(b *testing.B) { benchRequest(b, true, true) }
 
 // BenchmarkRequestCanary and BenchmarkRequestSchema are BenchmarkRequestChecks' two parts alone: the canary scans, and
@@ -58,9 +62,8 @@ func benchRequest(b *testing.B, validate, scan bool) {
 	e := newEnv(&testing.T{}, nil)
 	ss := e.server.Sessions.Find(e.key)
 	r, _ := http.NewRequest("POST", "/", nil)
-	for _, n := range []int{8 << 10, 1 << 20, 16 << 20} {
-		body := []byte(msg(strings.Repeat("lorem ipsum dolor sit amet\\n", n/28)))
-		b.Run(fmt.Sprintf("%dKiB", n>>10), func(b *testing.B) {
+	run := func(name string, body []byte) {
+		b.Run(name, func(b *testing.B) {
 			b.SetBytes(int64(len(body)))
 			for b.Loop() {
 				if validate {
@@ -74,6 +77,32 @@ func benchRequest(b *testing.B, validate, scan bool) {
 			}
 		})
 	}
+	for _, n := range []int{8 << 10, 1 << 20, 16 << 20} {
+		run(fmt.Sprintf("%dKiB", n>>10), []byte(msg(strings.Repeat("lorem ipsum dolor sit amet\\n", n/28))))
+	}
+	run("source-16384KiB", sourceMsg(b, 16<<20))
+}
+
+// sourceMsg is a Messages request whose text is up to n bytes of this repo's Go source, encoded as a JS client encodes
+// it, with no HTML escapes.
+func sourceMsg(b *testing.B, n int) []byte {
+	files, _ := filepath.Glob("../egress/*.go")
+	files = append(files, "../canary/canary.go", "../schema/schema.go", "gateway.go", "views.go")
+	var src []byte
+	for len(src) < n {
+		for _, f := range files {
+			p, err := os.ReadFile(f)
+			if err != nil {
+				b.Fatal(err)
+			}
+			src = append(src, p...)
+		}
+	}
+	var s strings.Builder
+	enc := json.NewEncoder(&s)
+	enc.SetEscapeHTML(false)
+	enc.Encode(string(src[:bytes.LastIndexByte(src[:n], '\n')+1])) // whole lines, so no rune is cut
+	return []byte(`{"model":"claude-opus-5-5","max_tokens":100,"messages":[{"role":"user","content":` + strings.TrimSpace(s.String()) + `}]}`)
 }
 
 // BenchmarkReplyChecks is the reply-side work on about 1 MiB of text, through the gateway from a stand-in with no

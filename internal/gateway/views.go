@@ -15,17 +15,37 @@ import (
 // unescapeJSON is b with every JSON string escape decoded: \n, \t, \", \\, \/, \b, \f, \r and \uXXXX (surrogate
 // pairs joined; a lone surrogate becomes U+FFFD). Bytes outside escapes pass as they are. It never fails.
 func unescapeJSON(b []byte) []byte {
+	out, _ := unescape(b)
+	return out
+}
+
+// unescape is unescapeJSON(b), and whether it decoded only escapes that leave the hex digits as they were, with each
+// 0x prefix: neither the escape nor what it stands for holds a hex digit, and it stands for no x after a 0. Only \b,
+// \f, \u, \x and \X can do otherwise.
+func unescape(b []byte) ([]byte, bool) {
 	if bytes.IndexByte(b, '\\') < 0 {
-		return b
+		return b, true
 	}
+	hex := true
 	out := make([]byte, 0, len(b))
 	for i := 0; i < len(b); i++ {
-		c := b[i]
-		if c != '\\' || i+1 >= len(b) {
-			out = append(out, c)
+		if b[i] != '\\' {
+			// the bytes up to the next escape pass as they are, in one copy
+			j := bytes.IndexByte(b[i:], '\\')
+			if j < 0 {
+				return append(out, b[i:]...), hex
+			}
+			out = append(out, b[i:i+j]...)
+			i += j
+		}
+		if i+1 >= len(b) {
+			out = append(out, '\\')
 			continue
 		}
 		i++
+		if c := b[i]; c == 'b' || c == 'f' || c == 'u' || c|0x20 == 'x' {
+			hex = false
+		}
 		switch b[i] {
 		case 'n':
 			out = append(out, '\n')
@@ -61,7 +81,7 @@ func unescapeJSON(b []byte) []byte {
 			out = append(out, b[i])
 		}
 	}
-	return out
+	return out, hex
 }
 
 // unescapedViews are b with its JSON escapes decoded once, as a JSON parser reads b, and twice, as a client reads

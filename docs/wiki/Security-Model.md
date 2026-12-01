@@ -268,7 +268,6 @@ These limits come from [DECISIONS.md](../../DECISIONS.md), [STATUS.md](../../STA
 | Missing today | Planned in |
 |---|---|
 | A run with real vendor keys. Every run so far used fake keys and stand-in upstreams. | [#21] |
-| Request checks at 200 MB/s. One pass over the bytes for every canary and view is built, and a body that gets all three scans is checked at 29 to 50 MB/s on a busy shared host: 23 to 31 ms for 1 MiB, and about 0.7 to 1.2 s at the 32 MiB cap. The schema check now takes as long as the scans. | [#10] |
 | A policy per session. Today one policy covers every session. | [#16] |
 | Metrics. Today the audit log is the only signal. | [#18] |
 | A hash chain over the audit log. Today anyone who can write the file can edit or truncate it, and nothing shows. | [#20] |
@@ -360,7 +359,6 @@ The problems listed on this page are already known.
 - [Roadmap](Roadmap.md): the milestones, and what each one fixes or adds.
 - [README.md](../../README.md), [DECISIONS.md](../../DECISIONS.md) and [STATUS.md](../../STATUS.md): the summary, each design decision, and the current status.
 
-[#10]: https://github.com/dbabi/agent-gateway/issues/10
 [#15]: https://github.com/dbabi/agent-gateway/issues/15
 [#16]: https://github.com/dbabi/agent-gateway/issues/16
 [#18]: https://github.com/dbabi/agent-gateway/issues/18

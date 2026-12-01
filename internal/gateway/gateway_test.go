@@ -1403,6 +1403,37 @@ func TestRequestCanary(t *testing.T) {
 	}
 }
 
+// A form of the body decoded with escapes that leave the hex digits as they were skips the hex view, which the form
+// before read (#10). Each escape that can change them, \b, \f, \u, \x and \X, hides the key's hex in the body as sent
+// and shows it once decoded, also on the second decode, after a first with only \\: so the key is found each time.
+func TestRequestCanaryHexEscapes(t *testing.T) {
+	e := newEnv(t, nil)
+	h := fmt.Sprintf("%x", e.key)
+	k := len(h) / 2
+	body := func(s string) string {
+		return `{"model":"claude-opus-5-5","max_tokens":100,"messages":[{"role":"user","content":"` + s + `"}]}`
+	}
+	for name, s := range map[string]string{
+		`\u`:       h[:k] + fmt.Sprintf(`\u%04x`, h[k]) + h[k+1:],
+		`\b`:       h[:k] + `\b` + h[k:],
+		`\f`:       h[:k] + `\f` + h[k:],
+		`\x`:       h[:k] + `0\x` + h[k:],
+		`\X`:       h[:k] + `0\X` + h[k:],
+		`\\ \u`:    h[:k] + fmt.Sprintf(`\\u%04x`, h[k]) + h[k+1:],
+		`\\ \x`:    h[:k] + `0\\x` + h[k:],
+		`\n \\ \b`: `\n` + h[:k] + `\\b` + h[k:],
+	} {
+		b := body(s)
+		if canary.Scan([]byte(b), e.key) {
+			t.Fatalf("%s: the key is in the body as sent", name)
+		}
+		n := e.up.n()
+		if status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", b, nil)); status != 403 || what != "canary" || e.up.n() != n {
+			t.Errorf("%s: %d %s, upstream reached: %v", name, status, what, e.up.n() != n)
+		}
+	}
+}
+
 // A tool result that dumps the key with xxd or hexdump -C never reaches the vendor, after the tool call that made it
 // with a piped command: once JSON escapes are decoded, that '|' sits on the dump's first line, at any distance.
 func TestRequestCanaryDump(t *testing.T) {
