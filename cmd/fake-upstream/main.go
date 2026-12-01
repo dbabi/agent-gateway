@@ -245,16 +245,17 @@ func (s *state) reply(w http.ResponseWriter, r *http.Request, vendor, p string, 
 }
 
 // call is the tool call a CLI's turn gets: its name, its namespace (Codex), and its arguments (JSON, or a custom
-// tool's raw input).
+// tool's raw input). search is a client tool_search's call, whose arguments are a JSON object.
 type call struct {
 	name, namespace, args string
-	custom                bool
+	custom, search        bool
 }
 
 // toolTurn is the tool call for a streamed CLI request that offers the tools below and has no output of that call
-// yet: Claude Code's Bash, after a thinking block with a signature; Codex 0.171's custom exec (code mode), then its
-// function wait, or, for a Codex with plain function tools, exec_command, shell_command or shell. The CLI runs each
-// (or refuses it) and sends the output back, so its next request holds the tool_use, tool_result and thinking, or the
+// yet: Claude Code's Bash, after a thinking block with a signature; for a Codex that offers a client tool_search, a
+// search over its deferred tools first (#63); Codex 0.171's custom exec (code mode), then its function wait, or, for
+// a Codex with plain function tools, exec_command, shell_command or shell. The CLI runs each (or refuses it) and
+// sends the output back, so its next request holds the tool_use, tool_result and thinking, or the tool_search_call,
 // custom_tool_call, function_call and their outputs. It is nil for anything else: the gate's own requests get text.
 func toolTurn(vendor, p string, body []byte, mode string) *call {
 	var req struct {
@@ -292,18 +293,21 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 			all = append(all, it.Tools)
 		}
 		var found []call
+		search := false
 		var walk func(ts []json.RawMessage, ns string)
 		walk = func(ts []json.RawMessage, ns string) {
 			for _, t := range ts {
 				var d struct {
-					Type, Name string
-					Tools      []json.RawMessage
+					Type, Name, Execution string
+					Tools                 []json.RawMessage
 				}
 				if json.Unmarshal(t, &d) != nil {
 					continue
 				}
 				if d.Type == "namespace" {
 					walk(d.Tools, d.Name)
+				} else if d.Type == "tool_search" {
+					search = search || d.Execution == "client"
 				} else {
 					found = append(found, call{name: d.Name, namespace: ns, custom: d.Type == "custom"})
 				}
@@ -315,6 +319,9 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 		var in bytes.Buffer
 		json.Compact(&in, req.Input)
 		ran := func(kind string) bool { return strings.Contains(in.String(), `"type":"`+kind+`"`) }
+		if search && !ran("tool_search_output") {
+			return &call{search: true, args: `{"query":"spawn agent","limit":1}`}
+		}
 		pick := func(name string, custom bool, args string) *call {
 			for _, f := range found {
 				if f.name == name && f.custom == custom {
@@ -452,6 +459,13 @@ func (s *state) responses(w http.ResponseWriter, model string, stream bool, n in
 		e.event(name, v)
 	}
 	ev("response.created", map[string]any{"response": resp("in_progress", []any{}, nil)})
+	if tool != nil && tool.search { // the item whole, as Codex's own tests send it: its arguments are no delta's text
+		ts := map[string]any{"id": "tsc_gate", "type": "tool_search_call", "status": "completed", "call_id": "call_gate_search",
+			"execution": "client", "arguments": json.RawMessage(tool.args)}
+		ev("response.output_item.done", map[string]any{"output_index": 0, "item": ts})
+		ev("response.completed", map[string]any{"response": resp("completed", []any{ts}, usage)})
+		return
+	}
 	if tool != nil {
 		typ, field, delta := "function_call", "arguments", "response.function_call_arguments"
 		if tool.custom {
