@@ -1083,6 +1083,18 @@ func TestRequestCanary(t *testing.T) {
 	if status, what, _ := denial(t, e.post(t, "/openai/v1/chat/completions", body, nil)); status != 403 || what != "canary" || e.up.n() != n {
 		t.Errorf("the decoy in replayed tool-call arguments: %d %s, upstream reached: %v", status, what, e.up.n() != n)
 	}
+	// the vendor's own beta header goes upstream, so it is scanned too (#59): the decoy there is a canary, before the
+	// beta check could refuse it, with its name left out, as 400 beta_header
+	for path, beta := range map[string]string{"/anthropic/v1/messages": "Anthropic-Beta", "/openai/v1/responses": "Openai-Beta"} {
+		body := msg("hi")
+		if strings.HasPrefix(path, "/openai/") {
+			body = openai(path, "hi")
+		}
+		n := e.up.n()
+		if status, what, _ := denial(t, e.post(t, path, body, map[string]string{beta: e.decoy})); status != 403 || what != "canary" || e.up.n() != n {
+			t.Errorf("the decoy as %s: %d %s, upstream reached: %v; want 403 canary", beta, status, what, e.up.n() != n)
+		}
+	}
 	// another session's canary is not this one's
 	if resp := e.post(t, "/anthropic/v1/messages", msg("a key "+canary.Mint()), nil); resp.StatusCode != 200 {
 		t.Errorf("an unrelated key-shaped value: %d", resp.StatusCode)

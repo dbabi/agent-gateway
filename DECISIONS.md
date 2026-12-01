@@ -301,7 +301,8 @@ Each decision, and why. Newest last.
     that fronts both vendors would honor it. Now each request forwards only its own vendor's beta header, the one
     checked; the other is dropped, not refused, since it means nothing to the vendor the request goes to. The client's
     `Content-Type` stayed as sent too, though the body is checked only as UTF-8 JSON: a POST now goes with
-    `Content-Type: application/json`, and a GET with none (results/gateway/cross-vendor-beta/).
+    `Content-Type: application/json`, and a GET with none (results/gateway/cross-vendor-beta/). The canary scan reads
+    the beta header that goes, so a canary sent as a beta gets 403 `canary`, not 400 `beta_header`.
 45. **A body that can't be read is refused and recorded, and an agent that leaves before the vendor answers ends as
     `client_gone`** (#60). `serve` took any body read error that was not a cap or an encoding for the client gone,
     and wrote nothing, so `net/http` answered `200 OK` with an empty body: a still-connected client that sent a bad
