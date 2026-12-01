@@ -449,7 +449,12 @@ func TestProxyRefusals(t *testing.T) {
 		{"the box's own address", "own4.example:443", basic(h.key), 403, "non_public"}, // #83
 		{"no such name", "none.example:443", "Bearer " + h.key, 502, "resolve_failed"},
 	} {
-		resp, conn, _ := h.connect(t, c.target, c.auth)
+		resp, conn, br := h.connect(t, c.target, c.auth)
+		b, _ := io.ReadAll(resp.Body)
+		// ServeConn closes the connection only after it gives back its slots: at EOF the next row finds them free
+		if _, err := io.Copy(io.Discard, br); err != nil {
+			t.Errorf("%s: %v, want EOF", c.name, err)
+		}
 		conn.Close()
 		if resp.StatusCode != c.status || !strings.HasPrefix(resp.Header.Get("Agent-Gateway-Denial"), "code="+c.code) {
 			t.Errorf("%s: %d %q, want %d %s", c.name, resp.StatusCode, resp.Header.Get("Agent-Gateway-Denial"), c.status, c.code)
@@ -460,7 +465,7 @@ func TestProxyRefusals(t *testing.T) {
 		var body struct {
 			Error struct{ Code string }
 		}
-		if json.NewDecoder(resp.Body).Decode(&body) != nil || body.Error.Code != c.code {
+		if json.Unmarshal(b, &body) != nil || body.Error.Code != c.code {
 			t.Errorf("%s: body code %q", c.name, body.Error.Code)
 		}
 	}

@@ -3,7 +3,7 @@
 # interface list of TestAddrsOwn, TestAddrsDeny and TestProxyRefusals, is fake: 93.184.215.99/24,
 # 2600:ffff:200::abcd/64, 2600:ffff:300::5/128, loopback and link-local. TestOwnAddrs reads this machine's list and
 # logs its counts only.
-# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 55.95 53.15 65.11
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 31.51 42.02 47.99
 === RUN   TestAddrsOwn
     egress_test.go:218: addr4.example  93.184.215.99                  "own_address"
     egress_test.go:218: mapped.example ::ffff:93.184.215.99           "own_address"
@@ -35,10 +35,10 @@
     egress_test.go:295: 16 interface addresses: 3 IPv4, 13 IPv6
 --- PASS: TestOwnAddrs (0.00s)
 === RUN   TestProxyRefusals
-2026/11/30 20:22:36 proxy: CONNECT mixed.example:443: resolve non_public: mixed.example answered 10.0.0.1 (private4)
-2026/11/30 20:22:36 proxy: CONNECT own4.example:443: resolve non_public: own4.example answered 93.184.215.99 (own_address)
-2026/11/30 20:22:36 proxy: CONNECT none.example:443: resolve no_such_name: lookup none.example: no such host
+2026/11/30 20:51:45 proxy: CONNECT mixed.example:443: resolve non_public: mixed.example answered 10.0.0.1 (private4)
+2026/11/30 20:51:45 proxy: CONNECT own4.example:443: resolve non_public: own4.example answered 93.184.215.99 (own_address)
+2026/11/30 20:51:45 proxy: CONNECT none.example:443: resolve no_such_name: lookup none.example: no such host
 --- PASS: TestProxyRefusals (0.01s)
 PASS
-ok  	github.com/dbabi/agent-gateway/internal/egress	1.647s
+ok  	github.com/dbabi/agent-gateway/internal/egress	1.398s
 # exit 0

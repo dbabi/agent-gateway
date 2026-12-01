@@ -3,7 +3,7 @@
 # by main's, plus the two fields this branch adds to Dialer, Deny and own, which the tests set: without them the
 # tests do not build. So Addrs reads no interface list and runs no hostCheck, as on main. TestOwnAddrs is left out:
 # it tests ownAddrs, which only this branch has. box is the fake interface list of after.txt.
-# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 58.46 53.76 65.04
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 31.39 42.17 48.08
 === RUN   TestAddrsOwn
     egress_test.go:218: addr4.example  93.184.215.99                  ""
     egress_test.go:218: addr4.example answering [93.184.215.99]: "" [93.184.215.99], want "own_address"
@@ -48,12 +48,12 @@
     egress_test.go:258: next6.example  2a00:1:deaf::1                 ""
 --- FAIL: TestAddrsDeny (0.00s)
 === RUN   TestProxyRefusals
-2026/11/30 20:22:57 proxy: CONNECT mixed.example:443: resolve non_public: mixed.example answered 10.0.0.1 (private4)
-    egress_test.go:455: the box's own address: 200 "", want 403 non_public
-    egress_test.go:464: the box's own address: body code ""
-2026/11/30 20:22:57 proxy: CONNECT none.example:443: resolve no_such_name: lookup none.example: no such host
---- FAIL: TestProxyRefusals (0.01s)
+2026/11/30 20:51:41 proxy: CONNECT mixed.example:443: resolve non_public: mixed.example answered 10.0.0.1 (private4)
+    egress_test.go:460: the box's own address: 200 "", want 403 non_public
+    egress_test.go:469: the box's own address: body code ""
+2026/11/30 20:51:43 proxy: CONNECT none.example:443: resolve no_such_name: lookup none.example: no such host
+--- FAIL: TestProxyRefusals (2.01s)
 FAIL
-FAIL	github.com/dbabi/agent-gateway/internal/egress	0.678s
+FAIL	github.com/dbabi/agent-gateway/internal/egress	2.297s
 FAIL
 # exit 1
