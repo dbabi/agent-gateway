@@ -23,10 +23,12 @@ gateway over a Unix socket or loopback. The gateway:
   the whole name is refused. It dials only the checked addresses (no rebinding), never forwards to LLM vendors, and
   never terminates TLS. A tunnel must open with a TLS ClientHello whose server name (SNI) is the CONNECT host, and so
   must the second one a server may ask for, so a CDN that routes by SNI serves that host only.
+- **adds and revokes sessions at run time** over an admin Unix socket (Linux), for callers whose uid it lists. A
+  revoked key, or one past its TTL, is refused at once.
 
 It ships as one static binary with one JSON config file and one JSON-lines audit log, which rotates at a size you
 set. The binary is 6.8 MB on disk for linux/arm64 ([results/docker/image-contents/](results/docker/image-contents/)).
-A record never holds a secret: the log refuses to write any line that holds a configured key or canary.
+A record never holds a secret: the log refuses to write any line that holds a configured or added key or canary.
 
 Status: v0. All of the above is tested and measured on loopback with fake keys and stand-in upstreams. It has not
 been run against the real vendors. See [STATUS.md](STATUS.md) and [DECISIONS.md](DECISIONS.md).
@@ -114,6 +116,10 @@ A listener must be a Unix socket or a loopback IP literal. The config refuses `0
 `localhost` (what a name resolves to is not the config's to decide). `unsafe_test_hosts` maps names to loopback for
 stand-in upstreams in tests. Never use it in production.
 
+`"admin_listen": "unix:/path"` with `"admin_uids": [0]` adds the admin socket (mode 0600 always), where a caller whose
+uid is listed adds, revokes and lists sessions, one JSON line each way; with it, `listen` and `sessions` may be empty
+([Configuration](docs/wiki/Configuration.md#the-admin-socket)).
+
 Endpoints: `POST /anthropic/v1/messages[?beta=true]`, `POST /anthropic/v1/messages/count_tokens`,
 `HEAD /anthropic/api/hello`, `POST /openai/v1/responses`, `POST /openai/v1/chat/completions`, `GET /openai/v1/models`.
 A refusal uses the vendor's error envelope with an `agent_gateway` member and an `Agent-Gateway-Denial` header.
@@ -150,7 +156,7 @@ Each project below was checked against its README on 2026-11-29.
 ## Layout
 
 ```
-cmd/agent-gateway   the binary: serve, check, mint, forward, version
+cmd/agent-gateway   the binary: serve, check, mint, forward, version; the admin socket
 cmd/fake-upstream   the vendors' stand-in for tests (never shipped in production)
 internal/schema     closed request schemas, policy, betas, model allowlist, replay corpus
 internal/gateway    the model-API handler: auth, caps, canaries, key injection, reply checks

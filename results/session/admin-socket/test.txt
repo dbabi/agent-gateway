@@ -1,0 +1,55 @@
+# go test -race -count=1 -v -run '^(TestStoreAdd|TestStoreRevoke|TestStoreTTL|TestUnforbid|TestAddedSession|TestParseAdmin|TestParseRefuses|TestAdmin|TestAdminRestart|TestAdminPeer|TestPeerUID|TestSessionRequests|TestBodySlotWait|TestBodySlotReleasedOnPanic)$' ./cmd/agent-gateway/ ./internal/audit/ ./internal/config/ ./internal/gateway/ ./internal/session/
+# #15's new tests, and the ones it edits (TestParseRefuses; TestSessionRequests, TestBodySlotWait and
+# TestBodySlotReleasedOnPanic read a share through Server.share). TestPeerUID is in a _linux_test.go file: it runs on
+# Linux only (CI), not on this host. Lines the gateway logs are left out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 91.66 66.03 55.67
+=== RUN   TestAdmin
+--- PASS: TestAdmin (0.02s)
+=== RUN   TestAdminRestart
+--- PASS: TestAdminRestart (0.02s)
+=== RUN   TestAdminPeer
+--- PASS: TestAdminPeer (0.01s)
+PASS
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	2.305s
+=== RUN   TestUnforbid
+--- PASS: TestUnforbid (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/audit	2.783s
+=== RUN   TestParseRefuses
+--- PASS: TestParseRefuses (0.00s)
+=== RUN   TestParseAdmin
+--- PASS: TestParseAdmin (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/config	3.081s
+=== RUN   TestSessionRequests
+--- PASS: TestSessionRequests (0.51s)
+=== RUN   TestBodySlotWait
+--- PASS: TestBodySlotWait (1.32s)
+=== RUN   TestBodySlotReleasedOnPanic
+    gateway_test.go:791: after the two panics: 0 of 2 body slots held, s1's share 0 of 1, s2's 0 of 1
+    gateway_test.go:800: s1's request after the two panics: 200 in 3ms
+    gateway_test.go:800: s2's request after the two panics: 200 in 2ms
+    gateway_test.go:815: after the two panics in Validate: 0 of 2 body slots held, s1's share 0 of 1, s2's 0 of 1
+    gateway_test.go:822: Close: 0s
+--- PASS: TestBodySlotReleasedOnPanic (0.01s)
+=== RUN   TestAddedSession
+    gateway_test.go:842: the added session's request: 200 in 3ms
+--- PASS: TestAddedSession (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	4.143s
+=== RUN   TestStoreAdd
+--- PASS: TestStoreAdd (0.00s)
+=== RUN   TestStoreRevoke
+--- PASS: TestStoreRevoke (0.00s)
+=== RUN   TestStoreTTL
+--- PASS: TestStoreTTL (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/session	2.544s
+
+# the admin socket's tests and TestServe, 20 times:
+# go test -race -count=20 -run '^(TestAdmin|TestAdminRestart|TestAdminPeer|TestServe)$' ./cmd/agent-gateway/
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	2.812s
+# the same package on Linux, compiled and vetted only (no Linux host here):
+# GOOS=linux GOARCH=amd64 go test -c -o /dev/null ./cmd/agent-gateway/ && GOOS=linux go vet ./...
+ok: compiled and vetted for linux
+# load averages after: 81.66 64.73 55.33

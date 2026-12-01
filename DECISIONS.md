@@ -337,16 +337,47 @@ Each decision, and why. Newest last.
     only), and that was left out. List both in `deny_prefixes`. A `base_url` host in one of the box's own networks is
     refused too, and so is every answer under a NAT64 prefix taken from the box's own /64.
 
+45. **Sessions are added, revoked and listed at run time over an admin socket** (#15). Sessions could live only in the
+    config file, so a new agent session needed a config edit and a restart, which cut every live stream and tunnel.
+    Now `admin_listen` (`unix:/path`) takes one JSON request per line and answers each with one line: `hello` (proto 1,
+    the version, `features` and the number of test hosts), `session.add{name, key, canaries, ttl_s}`,
+    `session.revoke{name}` and `session.list`. A peer's `SO_PEERCRED` uid must be in `admin_uids`, which has no
+    default, and any other peer gets no reply. The socket is always 0600, whatever `socket_mode` says. The caller
+    picks the key, as warmpool's egress design asks: warmpool adds the same key again after a gateway restart, while
+    its microVMs still hold it, where a minted key would be lost. An added key and its canaries get the config's checks,
+    and none may be a real key or a value of a live session or a tomb. The same name with the same key and canaries
+    again is a no-op ack, so a caller's resync after it reconnects writes nothing; another key for a live name is an
+    error. A name is `^[a-z0-9-]{1,48}$`, in one name space with the config's sessions. `ttl_s` runs from 0 (no expiry,
+    for a caller that revokes) to 30 days. `Find` returns only a live session, under a read lock, so a key is refused
+    from the instant of its revoke or TTL, before any sweep. A sweep a second ends each session past its TTL, with a
+    `session_expire` record. An ended session leaves a tomb that keeps its values taken, and forbidden in the audit
+    log, for an hour, with at most 128 tombs, the oldest dropped first. Each forbidden value costs every record about
+    3.5 µs, so 128 tombs and 64 live sessions cost about 0.7 ms a record, where the 256 first planned would cost about
+    1.1 ms (`results/audit/forbid-count/bench.txt`). `audit.Forbid` now counts: the admin socket forbids an add's
+    values before the session can be found and undoes that when the add is refused or a no-op, and `Unforbid` frees a
+    value only once every Forbid of it is undone, so an add refused for another session's value never frees it. The
+    log's check also returns at once for text under 8 bytes, which no forbidden value fits: `deny` asks it about empty
+    fields on every refusal, which would otherwise cost 3 scans of every value. Each session's share of the body slots
+    is now made at its first request (`Session.Share`): made once in `Handler`, the shares missed every session added
+    later, whose requests all waited out the slot wait for 503 `body_slots`. `listen` and `sessions` may be empty when
+    `admin_listen` is set. New records: `session_add`, `session_revoke` and `session_expire`, and `admin` on the start
+    record. Evidence: `results/session/admin-socket/` (#15's tests, six mutants each caught, `TestAddedSession` before
+    and after, and a macOS run that refuses every peer) and the e2e run `results/e2e-cli/20261201T041459Z/`, after the merge with #83 and #85. Limits:
+    Linux only, for `SO_PEERCRED`. Added sessions and tombs live in memory only, so after a restart the caller adds its
+    sessions again. Requests and tunnels already in flight on the shared listeners outlive a revoke (#82). An ended
+    key's refusal is the plain 401 `session` or 407 `proxy_auth`, under the quota of 10 records a second (21). Once its
+    tomb is gone, a dead key may reach a record, and an add may use it again. A config session can't be revoked.
+
 ## 2026-11-30: fixes from the first audit
 
-45. **A tool search item says who ran the search** (#63). A `tool_search_call` or `tool_search_output` input item had
+46. **A tool search item says who ran the search** (#63). A `tool_search_call` or `tool_search_output` input item had
     its `execution` checked only when it had one, so an item with none passed the default policy, while a
     `tool_search` tools entry passes as the client's only with `"execution":"client"` (14). OpenAI's SDK makes the
     field optional in an input item, and an item that does not say who ran the search is the vendor's to read. Now an
     item with no `execution` is refused, 400 `field` ("Field required"), whatever the policy; with `tool_search`
     allowed, one may still say `server` (26). Codex 0.172.0 always sends it: its protocol's `ToolSearchCall` and
-    `ToolSearchOutput` hold `execution: String`, never skipped, and the replay corpus holds both as it sent them (46).
-46. **The stand-in answers Codex with a client tool search first, and a Responses tool may say `defer_loading`** (#63).
+    `ToolSearchOutput` hold `execution: String`, never skipped, and the replay corpus holds both as it sent them (47).
+47. **The stand-in answers Codex with a client tool search first, and a Responses tool may say `defer_loading`** (#63).
     No recorded Codex turn ran a search, so the `tool_search_call` and `tool_search_output` schemas were never checked
     against what Codex sends after one: the stand-in answered every Codex turn with a command. Now a streamed Responses
     request that offers `{"type":"tool_search","execution":"client"}`, and holds no `tool_search_output` yet, gets a
