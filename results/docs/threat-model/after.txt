@@ -1,63 +1,62 @@
 # go test -race -count=1 -run '^TestThreatModel$' -v ./docs/
-# after: branch issue-23-threat-model on main at 66ba12b, with docs/THREAT-MODEL.md and its links from SECURITY.md,
-# README.md and docs/wiki/Security-Model.md.
-# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 28.44 36.06 28.22 (after the run)
+# after: branch issue-23-threat-model at 718414d, on main at 66ba12b: docs/THREAT-MODEL.md, its links from SECURITY.md,
+# README.md and docs/wiki/Security-Model.md, and wiki/Testing.md naming each test the page names.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 52.20 36.38 32.43 (after the run)
 === RUN   TestThreatModel
---- PASS: TestThreatModel (0.21s)
+--- PASS: TestThreatModel (0.15s)
 PASS
-ok  	github.com/dbabi/agent-gateway/docs	1.581s
+ok  	github.com/dbabi/agent-gateway/docs	1.457s
 
 # Every test the page names, and that test, in one run:
 # re="^($(grep -oE '\b(Test|Fuzz|Benchmark)[A-Z][A-Za-z0-9_]*' docs/THREAT-MODEL.md | sort -u | paste -sd'|' -))\$"
 # go test -race -count=1 -run "$re" -v ./... | grep -E '^(--- |ok|FAIL)'
-# 112 names: 112 top-level passes, with TestPeerUID left out (its file is Linux only, so it runs in CI) and
-# TestSplitSecretNotLogged counted twice (internal/audit and internal/gateway each have one). The fuzz tests run their
-# seeds only. The -v logs are left out here.
-# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 27.32 35.23 28.20 (after the run)
+# 113 names: 112 top-level passes, each name once, with TestPeerUID left out (its file is Linux only, so it runs in CI).
+# The fuzz tests run their seeds only. The -v logs are left out here.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 44.59 36.27 32.55 (after the run)
 --- PASS: TestAdmin (0.03s)
 --- PASS: TestAdminPeer (0.01s)
---- PASS: TestSessionDenyBounds (10.36s)
---- PASS: TestServe (0.05s)
---- PASS: TestWithheldBodyFreesSlot (2.31s)
+--- PASS: TestSessionDenyBounds (10.04s)
+--- PASS: TestServe (0.06s)
+--- PASS: TestWithheldBodyFreesSlot (2.61s)
 --- PASS: TestListenerStops (0.21s)
 --- PASS: TestRun (0.00s)
---- PASS: TestBind (0.01s)
---- PASS: TestBindLiveSocket (0.01s)
+--- PASS: TestBind (0.00s)
+--- PASS: TestBindLiveSocket (0.00s)
 --- PASS: TestLimit (0.10s)
---- PASS: TestSessionSockets (2.03s)
+--- PASS: TestSessionSockets (2.01s)
 --- PASS: TestLimitShared (0.81s)
-ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	17.672s
---- PASS: TestPlaceholder (0.03s)
-ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	2.356s
---- PASS: TestThreatModel (0.52s)
-ok  	github.com/dbabi/agent-gateway/docs	2.949s
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	17.257s
+--- PASS: TestPlaceholder (0.01s)
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.720s
+--- PASS: TestThreatModel (0.27s)
+ok  	github.com/dbabi/agent-gateway/docs	2.952s
 --- PASS: TestForbid (0.00s)
 --- PASS: TestSplitSecretNotLogged (0.00s)
 --- PASS: TestUnforbid (0.00s)
---- PASS: TestOpen (0.01s)
---- PASS: TestRotate (0.09s)
---- PASS: TestRotateFailClosed (0.06s)
---- PASS: TestQuota (1.01s)
-ok  	github.com/dbabi/agent-gateway/internal/audit	4.118s
+--- PASS: TestOpen (0.00s)
+--- PASS: TestRotate (0.28s)
+--- PASS: TestRotateFailClosed (0.10s)
+--- PASS: TestQuota (1.00s)
+ok  	github.com/dbabi/agent-gateway/internal/audit	3.886s
 --- PASS: TestSet (0.00s)
 --- PASS: TestScanForms (0.01s)
---- PASS: TestScanTools (0.04s)
---- PASS: TestScanAfterPipe (0.12s)
---- PASS: TestScanStream (0.39s)
+--- PASS: TestScanTools (0.02s)
+--- PASS: TestScanAfterPipe (0.21s)
+--- PASS: TestScanStream (0.93s)
 --- PASS: TestScanReset (0.00s)
---- PASS: TestScanLarge (0.11s)
---- PASS: TestSetOnePass (0.17s)
---- PASS: TestOracleLarge (1.44s)
+--- PASS: TestScanLarge (0.12s)
+--- PASS: TestSetOnePass (0.24s)
+--- PASS: TestOracleLarge (2.58s)
 --- PASS: FuzzScan (0.00s)
---- PASS: FuzzOracle (0.18s)
-ok  	github.com/dbabi/agent-gateway/internal/canary	6.467s
+--- PASS: FuzzOracle (0.20s)
+ok  	github.com/dbabi/agent-gateway/internal/canary	8.402s
 --- PASS: TestParseRefuses (0.01s)
 --- PASS: TestDuplicateListeners (0.00s)
 --- PASS: TestCheckRejectsUnservable (0.00s)
 --- PASS: TestParseAdmin (0.00s)
 --- PASS: TestCapOverflowRejected (0.00s)
 --- PASS: TestParseSessionDir (0.00s)
-ok  	github.com/dbabi/agent-gateway/internal/config	2.315s
+ok  	github.com/dbabi/agent-gateway/internal/config	3.028s
 --- PASS: TestCheckAddr (0.00s)
 --- PASS: TestCheckAddrIPv6Reserved (0.00s)
 --- PASS: TestParseEntry (0.00s)
@@ -70,53 +69,53 @@ ok  	github.com/dbabi/agent-gateway/internal/config	2.315s
 --- PASS: TestProxyRefusals (0.01s)
 --- PASS: TestProxySessionSocket (0.02s)
 --- PASS: TestProxySessionSocketQuotas (0.00s)
---- PASS: TestProxyRefusalQuota (2.82s)
+--- PASS: TestProxyRefusalQuota (4.31s)
 --- PASS: TestProxyAuditDown (0.00s)
---- PASS: TestProxyTunnel (0.01s)
+--- PASS: TestProxyTunnel (0.02s)
 --- PASS: TestProxyCaps (0.31s)
 --- PASS: TestUnauthDoesNotStarve (0.13s)
 --- PASS: TestHeadWait (5.00s)
---- PASS: TestKeylessOwnPool (0.01s)
+--- PASS: TestKeylessOwnPool (0.02s)
 --- PASS: TestServeRetriesEMFILE (0.04s)
---- PASS: TestSNIMismatchRefused (0.52s)
+--- PASS: TestSNIMismatchRefused (0.53s)
 --- PASS: TestSNIHelloRetry (0.01s)
 --- PASS: TestHelloSNI (0.00s)
 --- PASS: TestProxyKey (0.00s)
 --- PASS: FuzzHelloSNI (0.00s)
-ok  	github.com/dbabi/agent-gateway/internal/egress	10.939s
---- PASS: TestForward (0.03s)
+ok  	github.com/dbabi/agent-gateway/internal/egress	12.780s
+--- PASS: TestForward (0.02s)
 --- PASS: TestCrossVendorBetaDropped (0.02s)
---- PASS: TestRefusals (0.65s)
+--- PASS: TestRefusals (1.52s)
 --- PASS: TestPolicyOpen (0.03s)
---- PASS: TestCaps (0.95s)
+--- PASS: TestCaps (1.96s)
 --- PASS: TestBadChunkDenied (0.50s)
 --- PASS: TestSessionRequests (0.51s)
---- PASS: TestCrossSessionBodySlots (2.01s)
+--- PASS: TestCrossSessionBodySlots (2.00s)
 --- PASS: TestBodySlotWait (1.32s)
 --- PASS: TestBodyTimeoutFromArrival (3.71s)
---- PASS: TestCanaryScanUnderBodyCap (1.22s)
---- PASS: TestBodySlotReleasedOnPanic (0.01s)
+--- PASS: TestCanaryScanUnderBodyCap (1.32s)
+--- PASS: TestBodySlotReleasedOnPanic (0.02s)
 --- PASS: TestAddedSession (0.01s)
---- PASS: TestSessionSocket (0.04s)
---- PASS: TestSessionSocketCanary (0.01s)
+--- PASS: TestSessionSocket (0.05s)
+--- PASS: TestSessionSocketCanary (0.02s)
 --- PASS: TestRequestCanary (0.03s)
---- PASS: TestRequestCanaryDump (0.98s)
+--- PASS: TestRequestCanaryDump (0.97s)
 --- PASS: TestPtrNoCanaryLeak (0.00s)
---- PASS: TestSplitSecretNotLogged (0.00s)
---- PASS: TestReplyChecks (3.97s)
---- PASS: TestUpstreamCutErrors (0.63s)
+--- PASS: TestPtrSplitKeyNotLogged (0.00s)
+--- PASS: TestReplyChecks (5.34s)
+--- PASS: TestUpstreamCutErrors (0.64s)
 --- PASS: TestUpstreamAuth (0.01s)
---- PASS: TestUpstreamErrorNotLogged (0.01s)
+--- PASS: TestUpstreamErrorNotLogged (0.02s)
 --- PASS: TestAuditDown (0.00s)
---- PASS: TestDenyFloodBounded (1.10s)
---- PASS: TestSessionDenyNotSuppressed (0.01s)
---- PASS: TestMatcher (4.36s)
+--- PASS: TestDenyFloodBounded (1.11s)
+--- PASS: TestSessionDenyNotSuppressed (0.04s)
+--- PASS: TestMatcher (6.55s)
 --- PASS: TestUnescapeJSON (0.00s)
---- PASS: TestSSEText (0.07s)
+--- PASS: TestSSEText (0.09s)
 --- PASS: TestStreamHeldThenReleased (0.01s)
 --- PASS: FuzzMatcher (0.00s)
-ok  	github.com/dbabi/agent-gateway/internal/gateway	25.351s
---- PASS: TestPolicyOpens (0.00s)
+ok  	github.com/dbabi/agent-gateway/internal/gateway	31.652s
+--- PASS: TestPolicyOpens (0.01s)
 --- PASS: TestPolicyModels (0.00s)
 --- PASS: TestPolicyBetas (0.00s)
 --- PASS: TestReplayTurn2 (0.01s)
@@ -125,14 +124,14 @@ ok  	github.com/dbabi/agent-gateway/internal/gateway	25.351s
 --- PASS: TestServerToolConfig (0.00s)
 --- PASS: TestReplay (0.02s)
 --- PASS: TestReplayPins (0.01s)
---- PASS: TestValidate (1.28s)
+--- PASS: TestValidate (3.28s)
 --- PASS: TestBetas (0.00s)
---- PASS: FuzzValidate (1.32s)
---- PASS: FuzzValidateFamilies (1.29s)
-ok  	github.com/dbabi/agent-gateway/internal/schema	7.074s
+--- PASS: FuzzValidate (2.04s)
+--- PASS: FuzzValidateFamilies (1.71s)
+ok  	github.com/dbabi/agent-gateway/internal/schema	10.302s
 --- PASS: TestStoreRefuses (0.00s)
 --- PASS: TestStoreAdd (0.00s)
 --- PASS: TestStoreRevoke (0.00s)
 --- PASS: TestOwner (0.00s)
 --- PASS: TestStoreTTL (0.00s)
-ok  	github.com/dbabi/agent-gateway/internal/session	3.374s
+ok  	github.com/dbabi/agent-gateway/internal/session	3.455s

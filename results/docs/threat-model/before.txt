@@ -1,23 +1,35 @@
 # go test -race -count=1 -run '^TestThreatModel$' -v ./docs/
-# before: main at 66ba12b (git archive into a scratch dir), with only this branch's docs/threatmodel_test.go added.
-# There is no docs/THREAT-MODEL.md, so the test fails at its first read. It failed the same way on 751eca8, the main
-# this branch was first made from.
-# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 43.12 39.30 28.93
+# before: main at 66ba12b (git archive into a scratch dir), with only this branch's docs/threatmodel_test.go added,
+# as the branch has it at its last commit. There is no docs/THREAT-MODEL.md, so the test fails at its first read.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 23.90 21.70 27.23 (after both runs)
 === RUN   TestThreatModel
-    threatmodel_test.go:25: open THREAT-MODEL.md: no such file or directory
+    threatmodel_test.go:31: open THREAT-MODEL.md: no such file or directory
 --- FAIL: TestThreatModel (0.00s)
 FAIL
-FAIL	github.com/dbabi/agent-gateway/docs	0.571s
+FAIL	github.com/dbabi/agent-gateway/docs	0.673s
 FAIL
 
-# then the same tree with this branch's docs/THREAT-MODEL.md added too, and no other page changed: every test the page
-# names is a test, and every file it links is there, but SECURITY.md, README.md and the wiki's Security Model each have
-# no link to it.
+# then the same tree with this branch's docs/THREAT-MODEL.md added too, and no other file changed. Every file the page
+# links is there. But wiki/Testing.md does not name ten of the tests the page names, gateway's TestSplitSecretNotLogged
+# has not yet become TestPtrSplitKeyNotLogged, so that name is declared nowhere and the other is declared twice, and
+# SECURITY.md, README.md and the wiki's Security Model each have no link to the page.
 === RUN   TestThreatModel
-    threatmodel_test.go:72: ../SECURITY.md has no link to docs/THREAT-MODEL.md
-    threatmodel_test.go:72: ../README.md has no link to docs/THREAT-MODEL.md
-    threatmodel_test.go:72: wiki/Security-Model.md has no link to docs/THREAT-MODEL.md
---- FAIL: TestThreatModel (0.14s)
+    threatmodel_test.go:54: THREAT-MODEL.md names TestBodySlotReleasedOnPanic, which wiki/Testing.md does not
+    threatmodel_test.go:54: THREAT-MODEL.md names TestBodyTimeoutFromArrival, which wiki/Testing.md does not
+    threatmodel_test.go:54: THREAT-MODEL.md names TestCrossSessionBodySlots, which wiki/Testing.md does not
+    threatmodel_test.go:54: THREAT-MODEL.md names TestDenyFloodBounded, which wiki/Testing.md does not
+    threatmodel_test.go:54: THREAT-MODEL.md names TestPtrNoCanaryLeak, which wiki/Testing.md does not
+    threatmodel_test.go:49: THREAT-MODEL.md names TestPtrSplitKeyNotLogged, which no _test.go file declares
+    threatmodel_test.go:54: THREAT-MODEL.md names TestPtrSplitKeyNotLogged, which wiki/Testing.md does not
+    threatmodel_test.go:54: THREAT-MODEL.md names TestSessionDenyNotSuppressed, which wiki/Testing.md does not
+    threatmodel_test.go:51: THREAT-MODEL.md names TestSplitSecretNotLogged, which internal/audit and internal/gateway each declare: give each its own name
+    threatmodel_test.go:54: THREAT-MODEL.md names TestSplitSecretNotLogged, which wiki/Testing.md does not
+    threatmodel_test.go:54: THREAT-MODEL.md names TestThreatModel, which wiki/Testing.md does not
+    threatmodel_test.go:54: THREAT-MODEL.md names TestWithheldBodyFreesSlot, which wiki/Testing.md does not
+    threatmodel_test.go:74: ../SECURITY.md has no link to docs/THREAT-MODEL.md
+    threatmodel_test.go:74: ../README.md has no link to docs/THREAT-MODEL.md
+    threatmodel_test.go:74: wiki/Security-Model.md has no link to docs/THREAT-MODEL.md
+--- FAIL: TestThreatModel (0.15s)
 FAIL
-FAIL	github.com/dbabi/agent-gateway/docs	0.505s
+FAIL	github.com/dbabi/agent-gateway/docs	0.710s
 FAIL

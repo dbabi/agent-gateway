@@ -1,19 +1,20 @@
 # bash results/docs/threat-model/mutants.sh <this tree> <scratch dir>
-# Each mutant, applied to a copy of this branch's tree (on main at 66ba12b), then TestThreatModel. Each fails it: a
-# test name the page gets wrong, a test renamed in the code, a link that goes nowhere, SECURITY.md without its link,
-# and a wiki link with the wrong relative path. Diff lines are cut at 160 characters.
-# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 28.42 35.06 28.26
+# Each mutant, applied to a copy of this branch's tree at 718414d (on main at 66ba12b), then TestThreatModel. Each
+# fails it: a test name the page gets wrong, a test renamed in the code, a link that goes nowhere, SECURITY.md without
+# its link, and a wiki link with the wrong relative path. Diff lines are cut at 160 characters.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 61.32 35.29 31.87 (after the run)
 ## name-typo
 # sed -i '' 's/`TestServerToolConfig`/`TestServerToolConfigs`/' docs/THREAT-MODEL.md
-# 106c106
+# 107c107
 # < | An allowed server tool's config names no existing container, file or vector store, and holds no schema or tools list. | `TestServerToolConfig` |
 # ---
 # > | An allowed server tool's config names no existing container, file or vector store, and holds no schema or tools list. | `TestServerToolConfigs` |
 # go test -count=1 -run '^TestThreatModel$' ./docs/
---- FAIL: TestThreatModel (0.08s)
-    threatmodel_test.go:52: THREAT-MODEL.md names TestServerToolConfigs, which no _test.go file defines
+--- FAIL: TestThreatModel (0.07s)
+    threatmodel_test.go:49: THREAT-MODEL.md names TestServerToolConfigs, which no _test.go file declares
+    threatmodel_test.go:54: THREAT-MODEL.md names TestServerToolConfigs, which wiki/Testing.md does not
 FAIL
-FAIL	github.com/dbabi/agent-gateway/docs	0.589s
+FAIL	github.com/dbabi/agent-gateway/docs	0.603s
 FAIL
 
 ## test-renamed
@@ -23,23 +24,23 @@ FAIL
 # ---
 # > func TestOwnerOf(t *testing.T) {
 # go test -count=1 -run '^TestThreatModel$' ./docs/
---- FAIL: TestThreatModel (0.02s)
-    threatmodel_test.go:52: THREAT-MODEL.md names TestOwner, which no _test.go file defines
+--- FAIL: TestThreatModel (0.06s)
+    threatmodel_test.go:49: THREAT-MODEL.md names TestOwner, which no _test.go file declares
 FAIL
-FAIL	github.com/dbabi/agent-gateway/docs	0.441s
+FAIL	github.com/dbabi/agent-gateway/docs	0.601s
 FAIL
 
 ## broken-link
 # sed -i '' 's#(../results/harness/placeholder-check/)#(../results/harness/placeholder/)#' docs/THREAT-MODEL.md
-# 96c96
+# 97c97
 # < | In the end-to-end run, the stand-in upstream, not the gateway, checks that no request carried the session key: in a header, the URL or the body ([scripts/
 # ---
 # > | In the end-to-end run, the stand-in upstream, not the gateway, checks that no request carried the session key: in a header, the URL or the body ([scripts/
 # go test -count=1 -run '^TestThreatModel$' ./docs/
---- FAIL: TestThreatModel (0.01s)
-    threatmodel_test.go:57: THREAT-MODEL.md links ../results/harness/placeholder/: stat ../results/harness/placeholder/: no such file or directory
+--- FAIL: TestThreatModel (0.11s)
+    threatmodel_test.go:59: THREAT-MODEL.md links ../results/harness/placeholder/: stat ../results/harness/placeholder/: no such file or directory
 FAIL
-FAIL	github.com/dbabi/agent-gateway/docs	0.561s
+FAIL	github.com/dbabi/agent-gateway/docs	0.686s
 FAIL
 
 ## security-unlinked
@@ -49,10 +50,10 @@ FAIL
 # ---
 # > threat model. [README.md](README.md) and [DECISIONS.md](DECISIONS.md) have the detail. A report
 # go test -count=1 -run '^TestThreatModel$' ./docs/
---- FAIL: TestThreatModel (0.02s)
-    threatmodel_test.go:72: ../SECURITY.md has no link to docs/THREAT-MODEL.md
+--- FAIL: TestThreatModel (0.08s)
+    threatmodel_test.go:74: ../SECURITY.md has no link to docs/THREAT-MODEL.md
 FAIL
-FAIL	github.com/dbabi/agent-gateway/docs	0.578s
+FAIL	github.com/dbabi/agent-gateway/docs	0.590s
 FAIL
 
 ## wiki-wrong-path
@@ -62,9 +63,9 @@ FAIL
 # ---
 # > The [threat model](THREAT-MODEL.md) is the short form: the assets, the attackers and their goals, the trust boundaries, the test that proves each check, and
 # go test -count=1 -run '^TestThreatModel$' ./docs/
---- FAIL: TestThreatModel (0.03s)
-    threatmodel_test.go:72: wiki/Security-Model.md has no link to docs/THREAT-MODEL.md
+--- FAIL: TestThreatModel (0.08s)
+    threatmodel_test.go:74: wiki/Security-Model.md has no link to docs/THREAT-MODEL.md
 FAIL
-FAIL	github.com/dbabi/agent-gateway/docs	0.532s
+FAIL	github.com/dbabi/agent-gateway/docs	0.715s
 FAIL
 
