@@ -1,0 +1,125 @@
+# go test -count=1 -run '^(FuzzValidate|TestClientToolSearch|TestReplayTurn2|TestToolChoice|TestValidate|TestPolicyOpens)$' -v ./internal/schema/
+# before (#62, from the review of this branch): internal/schema as at fb137eb, with one mutant at a time in schema.go.
+# FuzzValidate's seed run, the one CI makes, passes on each of the six, while a unit test fails on each, so a hole that
+# a unit test sees went past the target. M1 to M4 need a body no seed held: a search item or a tool_search that says no
+# execution, a server item with no URL, an MCP block. A and B pass a URL under the default policy, and the target looked
+# for URL keys with urlScan, the code under test, run with Validate's own policy on the tree Validate had just scanned:
+# only Validate not calling urlScan could fail that check. The "=== RUN" lines and the passing seeds are left out. Fake
+# ids only. Apple M5 Pro, go1.26.11 darwin/arm64, load averages 33.34 53.03 158.69
+#
+# M1: responsesBody's #63 check is deleted, so a tool_search_call or tool_search_output with no execution passes.
+# M2: tools() takes any tool_search as the client's: `ok && (t != "tool_search" || m["execution"] == "client")` is `ok`.
+# M3: responsesBody takes every server item whatever the policy: replayOf(m, responsesReplays, func(string) bool { return true }).
+# M4: message() takes MCP blocks whatever the policy: replayOf(m, anthropicReplays, func(f string) bool { return f == "mcp" || allowed(f) }).
+# A: opaque's rule from before #45 (as at 8a792e0^): `case toolSchema(p),` is
+#    `case n >= 3 && slices.Contains(p, "tools") && (p[n-1] == "input_schema" || p[n-1] == "parameters"),`.
+# B: urlAllowed lets every URL image through: its first `return pol.URLImages` is `return true`.
+
+## mutant M1: go test -count=1 -run '^(FuzzValidate|TestClientToolSearch|TestReplayTurn2|TestToolChoice|TestValidate|TestPolicyOpens)$' -v ./internal/schema/
+--- PASS: TestPolicyOpens (0.00s)
+--- PASS: TestReplayTurn2 (0.00s)
+    policy_test.go:318: no execution at /input/0/execution, under []: refusal <nil>, want field at /input/0/execution
+    policy_test.go:318: no execution at /input/0/execution, under [tool_search]: refusal <nil>, want field at /input/0/execution
+    policy_test.go:318: no execution at /input/1/execution, under []: refusal <nil>, want field at /input/1/execution
+    policy_test.go:318: no execution at /input/1/execution, under [tool_search]: refusal <nil>, want field at /input/1/execution
+--- FAIL: TestClientToolSearch (0.00s)
+--- PASS: TestToolChoice (0.00s)
+--- PASS: TestValidate (0.00s)
+--- PASS: FuzzValidate (0.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.269s
+FAIL
+
+## mutant M2: go test -count=1 -run '^(FuzzValidate|TestClientToolSearch|TestReplayTurn2|TestToolChoice|TestValidate|TestPolicyOpens)$' -v ./internal/schema/
+--- PASS: TestPolicyOpens (0.00s)
+--- PASS: TestReplayTurn2 (0.00s)
+    policy_test.go:306: server tool_search: <nil>, want pass=false
+    policy_test.go:321: no execution at /input/0/execution, under []: refused, {What:field Ptr:/input/0/execution Name: Wording:input.0.execution: Field required Limit:0}
+    policy_test.go:321: no execution at /input/0/execution, under [tool_search]: refused, {What:field Ptr:/input/0/execution Name: Wording:input.0.execution: Field required Limit:0}
+    policy_test.go:321: no execution at /input/1/execution, under []: refused, {What:field Ptr:/input/1/execution Name: Wording:input.1.execution: Field required Limit:0}
+    policy_test.go:321: no execution at /input/1/execution, under [tool_search]: refused, {What:field Ptr:/input/1/execution Name: Wording:input.1.execution: Field required Limit:0}
+--- FAIL: TestClientToolSearch (0.00s)
+--- PASS: TestToolChoice (0.00s)
+--- PASS: TestValidate (0.00s)
+--- PASS: FuzzValidate (0.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.342s
+FAIL
+
+## mutant M3: go test -count=1 -run '^(FuzzValidate|TestClientToolSearch|TestReplayTurn2|TestToolChoice|TestValidate|TestPolicyOpens)$' -v ./internal/schema/
+--- PASS: TestPolicyOpens (0.00s)
+    policy_test.go:239: image_generation turn 2 on openai, under []: refusal <nil>, want pass=false
+    policy_test.go:239: image_generation turn 2 on openai, under [web_search web_fetch code_execution tool_search advisor file_search code_interpreter computer_use mcp]: refusal <nil>, want pass=false
+--- FAIL: TestReplayTurn2 (0.00s)
+    policy_test.go:321: no execution at /input/0/execution, under []: refused, {What:field Ptr:/input/0/execution Name: Wording:input.0.execution: Field required Limit:0}
+    policy_test.go:321: no execution at /input/0/execution, under [tool_search]: refused, {What:field Ptr:/input/0/execution Name: Wording:input.0.execution: Field required Limit:0}
+    policy_test.go:321: no execution at /input/1/execution, under []: refused, {What:field Ptr:/input/1/execution Name: Wording:input.1.execution: Field required Limit:0}
+    policy_test.go:321: no execution at /input/1/execution, under [tool_search]: refused, {What:field Ptr:/input/1/execution Name: Wording:input.1.execution: Field required Limit:0}
+--- PASS: TestClientToolSearch (0.00s)
+--- PASS: TestToolChoice (0.00s)
+--- PASS: TestValidate (0.00s)
+--- PASS: FuzzValidate (0.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.322s
+FAIL
+
+## mutant M4: go test -count=1 -run '^(FuzzValidate|TestClientToolSearch|TestReplayTurn2|TestToolChoice|TestValidate|TestPolicyOpens)$' -v ./internal/schema/
+--- PASS: TestPolicyOpens (0.00s)
+    policy_test.go:239: mcp turn 2 on anthropic, under []: refusal <nil>, want pass=false
+    policy_test.go:239: mcp turn 2 on anthropic, under [web_search web_fetch code_execution tool_search advisor file_search code_interpreter image_generation computer_use]: refusal <nil>, want pass=false
+--- FAIL: TestReplayTurn2 (0.00s)
+    policy_test.go:321: no execution at /input/1/execution, under []: refused, {What:field Ptr:/input/1/execution Name: Wording:input.1.execution: Field required Limit:0}
+    policy_test.go:321: no execution at /input/1/execution, under [tool_search]: refused, {What:field Ptr:/input/1/execution Name: Wording:input.1.execution: Field required Limit:0}
+    policy_test.go:321: no execution at /input/0/execution, under []: refused, {What:field Ptr:/input/0/execution Name: Wording:input.0.execution: Field required Limit:0}
+    policy_test.go:321: no execution at /input/0/execution, under [tool_search]: refused, {What:field Ptr:/input/0/execution Name: Wording:input.0.execution: Field required Limit:0}
+--- PASS: TestClientToolSearch (0.00s)
+--- PASS: TestToolChoice (0.00s)
+--- PASS: TestValidate (0.00s)
+--- PASS: FuzzValidate (0.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	5.693s
+FAIL
+
+## mutant A: go test -count=1 -run '^(FuzzValidate|TestClientToolSearch|TestReplayTurn2|TestToolChoice|TestValidate|TestPolicyOpens)$' -v ./internal/schema/
+--- PASS: TestPolicyOpens (0.00s)
+--- PASS: TestReplayTurn2 (0.00s)
+    policy_test.go:321: no execution at /input/0/execution, under []: refused, {What:field Ptr:/input/0/execution Name: Wording:input.0.execution: Field required Limit:0}
+    policy_test.go:321: no execution at /input/0/execution, under [tool_search]: refused, {What:field Ptr:/input/0/execution Name: Wording:input.0.execution: Field required Limit:0}
+    policy_test.go:321: no execution at /input/1/execution, under []: refused, {What:field Ptr:/input/1/execution Name: Wording:input.1.execution: Field required Limit:0}
+    policy_test.go:321: no execution at /input/1/execution, under [tool_search]: refused, {What:field Ptr:/input/1/execution Name: Wording:input.1.execution: Field required Limit:0}
+--- PASS: TestClientToolSearch (0.00s)
+    policy_test.go:371: a url under tool_choice.tools[0].parameters: refusal <nil>, server tools []; want url_field at /tool_choice/tools/0/parameters/url
+    policy_test.go:371: a file_id under tool_choice.tools[0].parameters: refusal <nil>, server tools []; want url_field at /tool_choice/tools/0/parameters/file_id
+    policy_test.go:371: a url under a citation's tools[0].input_schema: refusal <nil>, server tools []; want url_field at /messages/0/content/0/citations/0/tools/0/input_schema/url
+--- FAIL: TestToolChoice (0.00s)
+--- PASS: TestValidate (0.01s)
+--- PASS: FuzzValidate (0.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	3.569s
+FAIL
+
+## mutant B: go test -count=1 -run '^(FuzzValidate|TestClientToolSearch|TestReplayTurn2|TestToolChoice|TestValidate|TestPolicyOpens)$' -v ./internal/schema/
+    policy_test.go:79: URL image, default: refusal <nil>, want pass=false
+    policy_test.go:79: URL image, documents on: refusal <nil>, want pass=false
+    policy_test.go:79: responses input_image URL, default: refusal <nil>, want pass=false
+    policy_test.go:85: responses input_image URL, default, mcp_servers on: refusal <nil>, want pass=false
+    policy_test.go:79: chat image_url URL, default: refusal <nil>, want pass=false
+    policy_test.go:85: chat image_url URL, default, mcp_servers on: refusal <nil>, want pass=false
+--- FAIL: TestPolicyOpens (0.00s)
+--- PASS: TestReplayTurn2 (0.00s)
+    policy_test.go:321: no execution at /input/0/execution, under []: refused, {What:field Ptr:/input/0/execution Name: Wording:input.0.execution: Field required Limit:0}
+    policy_test.go:321: no execution at /input/0/execution, under [tool_search]: refused, {What:field Ptr:/input/0/execution Name: Wording:input.0.execution: Field required Limit:0}
+    policy_test.go:321: no execution at /input/1/execution, under []: refused, {What:field Ptr:/input/1/execution Name: Wording:input.1.execution: Field required Limit:0}
+    policy_test.go:321: no execution at /input/1/execution, under [tool_search]: refused, {What:field Ptr:/input/1/execution Name: Wording:input.1.execution: Field required Limit:0}
+--- PASS: TestClientToolSearch (0.00s)
+--- PASS: TestToolChoice (0.00s)
+    schema_test.go:141: URL image: passed
+    schema_test.go:141: http image_url: passed
+    schema_test.go:141: responses image by URL: passed
+    schema_test.go:141: an image URL in a Codex tool output: passed
+--- FAIL: TestValidate (0.00s)
+--- PASS: FuzzValidate (0.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	2.863s
+FAIL
+

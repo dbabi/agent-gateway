@@ -2,6 +2,7 @@ package schema
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -212,18 +213,18 @@ func TestBetas(t *testing.T) {
 
 // FuzzValidate: no body panics the check, and nothing the default policy passes holds a refused field, a URL-bearing
 // key outside the client's own tool arguments and schemas, or anything but the client's own tools, blocks and items
-// (#62).
+// (#62). It finds URL keys and types with walks of its own, so a hole in the code that refuses them fails it.
 func FuzzValidate(f *testing.F) {
 	seedValidate(f)
 	f.Fuzz(func(t *testing.T, body string, n int) {
-		ep, pol := fuzzEndpoint(n), &Policy{}
-		c, r := Validate(ep, []byte(body), pol)
+		ep := fuzzEndpoint(n)
+		c, r := Validate(ep, []byte(body), &Policy{})
 		if r != nil {
 			return
 		}
 		top := passed(t, c)
-		if r := urlScan(top, root(), nil, pol); r != nil {
-			t.Fatalf("passed a URL key at %s", r.Ptr)
+		if bad := urlHeld(ep, top); len(bad) > 0 {
+			t.Fatalf("passed a URL key at %v", bad)
 		}
 		if bad := notClient(ep, top); len(bad) > 0 {
 			t.Fatalf("passed what is not the client's own at %v", bad)
@@ -252,8 +253,8 @@ func fuzzEndpoint(n int) Endpoint {
 	return fuzzEndpoints[(n%len(fuzzEndpoints)+len(fuzzEndpoints))%len(fuzzEndpoints)]
 }
 
-// seedValidate seeds a Validate fuzz target with the replay corpus and the requests of TestValidate and
-// TestPolicyOpens (#62).
+// seedValidate seeds a Validate fuzz target with the replay corpus and the requests of TestValidate, TestPolicyOpens,
+// TestClientToolSearch, TestReplayTurn2 and TestToolChoice (#62).
 func seedValidate(f *testing.F) {
 	add := func(ep Endpoint, body string) { f.Add(body, slices.Index(fuzzEndpoints, ep)) }
 	files, _ := filepath.Glob(filepath.Join("testdata", "replay", "*.json"))
@@ -281,6 +282,25 @@ func seedValidate(f *testing.F) {
 		add(c.ep, c.body)
 	}
 	for _, c := range mcpRefused {
+		add(c.ep, c.body)
+	}
+	for _, c := range toolSearches {
+		add(resp, c.body)
+	}
+	for _, ptr := range slices.Sorted(maps.Keys(searchNoExecution)) {
+		add(resp, searchNoExecution[ptr])
+	}
+	for _, c := range turn2Cases {
+		add(c.ep, c.body)
+	}
+	for _, c := range unsentInReplay {
+		add(c.ep, c.body)
+	}
+	add(resp, screenshot)
+	for _, c := range choiceRefused {
+		add(c.ep, c.body)
+	}
+	for _, c := range choicePassed {
 		add(c.ep, c.body)
 	}
 }
@@ -340,5 +360,84 @@ func notClient(ep Endpoint, top map[string]any) (bad []string) {
 			each(m["content"], root().key("messages").idx(i).key("content"), blocks)
 		}
 	}
+	return bad
+}
+
+// urlHeld are the pointers of the URL-bearing keys in top, a body for ep that the default policy passed (#62): each url,
+// image_url, file_url and file_id key, but a url or image_url that holds a data: URL, outside the client's own tool
+// schemas, tool inputs and output schemas. It finds a tool's schema and a tool_use's input by the type of the entry or
+// block that holds them, and calls none of the code it checks (urlScan, opaque, toolSchema, urlAllowed), so a hole in
+// that code fails it.
+func urlHeld(ep Endpoint, top map[string]any) (bad []string) {
+	own := map[string]bool{ // the pointers of the client's own schemas and tool inputs: a url key there asks for no fetch
+		"/output_config/format/schema": ep.Vendor == "anthropic",
+		"/text/format/schema":          ep.Path == "/v1/responses",
+		"/response_format/json_schema": ep.Path == "/v1/chat/completions",
+	}
+	var tools func(v any, p path) // a tools list of the client's
+	tools = func(v any, p path) {
+		l, _ := v.([]any)
+		for i, e := range l {
+			m, _ := e.(map[string]any)
+			t, _ := m["type"].(string)
+			switch {
+			case ep.Vendor == "anthropic" && (t == "" || t == "custom"):
+				own[p.idx(i).key("input_schema").ptr()] = true
+			case ep.Path == "/v1/chat/completions" && t == "function":
+				own[p.idx(i).key("function").key("parameters").ptr()] = true
+			case ep.Path == "/v1/responses" && (t == "function" || t == "tool_search" && m["execution"] == "client"):
+				own[p.idx(i).key("parameters").ptr()] = true
+			case ep.Path == "/v1/responses" && t == "namespace":
+				tools(m["tools"], p.idx(i).key("tools"))
+			}
+		}
+	}
+	tools(top["tools"], root().key("tools")) // not tool_choice.tools: it only names tools
+	for _, k := range []string{"input", "instructions"} {
+		l, _ := top[k].([]any)
+		for i, e := range l { // a Responses item that holds a tools list
+			if m, _ := e.(map[string]any); ep.Path == "/v1/responses" && (m["type"] == "additional_tools" || m["type"] == "tool_search_output") {
+				tools(m["tools"], root().key(k).idx(i).key("tools"))
+			}
+		}
+	}
+	ms, _ := top["messages"].([]any)
+	for i, m := range ms {
+		m, _ := m.(map[string]any)
+		content, _ := m["content"].([]any)
+		for j, b := range content { // an Anthropic tool_use's input
+			if b, _ := b.(map[string]any); ep.Vendor == "anthropic" && b["type"] == "tool_use" {
+				own[root().key("messages").idx(i).key("content").idx(j).key("input").ptr()] = true
+			}
+		}
+	}
+	var scan func(v any, p path)
+	scan = func(v any, p path) {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, e := range x {
+				q := p.key(k)
+				if own[q.ptr()] {
+					continue
+				}
+				s, _ := e.(string)
+				_, inner := e.(map[string]any)
+				switch {
+				case (k == "url" || k == "image_url") && strings.HasPrefix(s, "data:"):
+				case k == "image_url" && inner: // a Chat image part: the url in it is checked
+					scan(e, q)
+				case k == "url" || k == "image_url" || k == "file_url" || k == "file_id":
+					bad = append(bad, q.ptr())
+				default:
+					scan(e, q)
+				}
+			}
+		case []any:
+			for i, e := range x {
+				scan(e, p.idx(i))
+			}
+		}
+	}
+	scan(top, root())
 	return bad
 }
