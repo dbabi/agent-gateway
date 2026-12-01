@@ -535,8 +535,8 @@ Each decision, and why. Newest last.
     every other refusal, while the session's own key is served within 61 ms (`after.txt`). `hello` lists `deny_bounds`
     only when the session sockets and the log are both bounded: with `session_dir` and `audit_max_bytes`. A refusal on
     proxy.sock names the socket now, as gw.sock's do. Evidence: `results/session/deny-bounds/` (before and after, and 11
-    mutants, each caught by a named test) and the e2e run `results/e2e-cli/20261201T052210Z/`, which covers the shared
-    listeners only. Limits: every kind of refusal on a session's sockets shares one bucket, so that session's own flood
-    of 401s can hide the record of its canary refusal, though not the refusal, which still goes out, nor its count. The
-    buckets' size is fixed, with no config field. The shared listeners keep their quota on refusals before a session,
-    and the shared proxy's 407s have none until #98.
+    mutants, each caught by a named test) and the e2e runs `results/e2e-cli/20261201T052210Z/`, and `20261201T053639Z/`
+    after the merge with #94, which cover the shared listeners only. Limits: every kind of refusal on a session's
+    sockets shares one bucket, so that session's own flood of 401s can hide the record of its canary refusal, though not
+    the refusal, which still goes out, nor its count. The buckets' size is fixed, with no config field. The shared
+    listeners keep their quota on refusals before a session, and the shared proxy's 407s have none until #98.

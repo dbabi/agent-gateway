@@ -23,3 +23,17 @@ shellcheck: ok
 # go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 No vulnerabilities found.
 # exit 0
+
+# again after the merge with main's 63eb2fc (#94): scripts/check.sh > out 2>&1; echo $?   (exit 0)
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	18.013s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.716s
+ok  	github.com/dbabi/agent-gateway/internal/audit	3.019s
+ok  	github.com/dbabi/agent-gateway/internal/canary	3.989s
+ok  	github.com/dbabi/agent-gateway/internal/config	2.515s
+ok  	github.com/dbabi/agent-gateway/internal/egress	12.003s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	31.108s
+ok  	github.com/dbabi/agent-gateway/internal/schema	9.584s
+ok  	github.com/dbabi/agent-gateway/internal/session	3.308s
+shellcheck: ok

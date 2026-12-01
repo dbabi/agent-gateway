@@ -77,7 +77,7 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   suppressed record a second counts the rest. 10 s of flood on one session's sockets, about 62,000 refusals, wrote 20
   deny records, 15 alerts and 17 suppressed records, where the base wrote 88,008 records and 103,634 alerts, and the
   session's own key was served within 61 ms throughout. Evidence: `results/session/deny-bounds/` (11 mutants each
-  caught) and the e2e run `results/e2e-cli/20261201T052210Z/`, which covers the shared listeners only.
+  caught) and the e2e run `results/e2e-cli/20261201T053639Z/`, which covers the shared listeners only.
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks run at
   about 24 MB/s on a loaded shared host, and at about two thirds of that on a body that still holds an escape after one
   JSON decode, which gets a third scan ([#32](https://github.com/dbabi/agent-gateway/issues/32),
