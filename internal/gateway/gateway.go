@@ -19,6 +19,8 @@ import (
 	"errors"
 	"io"
 	"log"
+	"maps"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -29,6 +31,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dbabi/agent-gateway/internal/audit"
 	"github.com/dbabi/agent-gateway/internal/schema"
@@ -580,19 +583,29 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 	}
 	m := newMatcher(key)
 	sc := q.session.Scanner()
-	for k, vs := range resp.Header {
+	// the headers in the order the agent gets them, sorted by name: as the lines it reads, "name: value", and the names
+	// and the values apart, each on a line of its own, so a secret in a name is found too, and so is one split between
+	// a name and its value, or across two names or two values, as one split across two lines of a body is
+	var lines, names, values []byte
+	for _, k := range slices.Sorted(maps.Keys(resp.Header)) {
 		if strings.HasPrefix(http.CanonicalHeaderKey(k), "Agent-Gateway-") {
 			delete(resp.Header, k)
 			continue
 		}
-		for _, v := range vs {
-			sc.Write([]byte(v + "\n"))
-			if m.contains(v) {
-				s.alert(q, "reflect", "header")
-				s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "reflect")
-				return 0, "reflect"
-			}
+		names = append(names, k+"\n"...)
+		for _, v := range resp.Header[k] {
+			lines = append(lines, k+": "+v+"\n"...)
+			values = append(values, v+"\n"...)
 		}
+	}
+	texts := [][]byte{lines, names, values}
+	if slices.ContainsFunc(texts, func(t []byte) bool { return m.contains(string(t)) }) {
+		s.alert(q, "reflect", "header")
+		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "reflect")
+		return 0, "reflect"
+	}
+	for _, t := range texts {
+		sc.Write(t)
 	}
 	if slot := sc.Hit(); slot != "" {
 		s.alert(q, "canary_reply", "header")
@@ -608,10 +621,20 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 	}
 	// a client reads two lines as one value, joined by a comma, so one line that lists two types is refused too (and
 	// so is a comma in a quoted parameter, which no vendor sends)
-	if ct := strings.Join(resp.Header.Values("Content-Type"), ","); strings.Contains(ct, ",") {
+	ct := strings.Join(resp.Header.Values("Content-Type"), ",")
+	if strings.Contains(ct, ",") {
 		log.Printf("%s: upstream sent %d Content-Type values", q.id, strings.Count(ct, ",")+1)
 		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "content_type") // the checks read the body as one type only
 		return 0, "content_type"
+	}
+	// the checks read a reply as UTF-8, and an SDK decodes an error body by the charset its type names (httpx's
+	// Response.text), so a type that names one must name utf-8, in a value that parses
+	if strings.Contains(strings.ToLower(ct), "charset") {
+		if _, ps, err := mime.ParseMediaType(ct); err != nil || !strings.EqualFold(ps["charset"], "utf-8") {
+			log.Printf("%s: upstream sent a charset other than utf-8", q.id)
+			s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "charset")
+			return 0, "charset"
+		}
 	}
 	h := w.Header()
 	for k, vs := range resp.Header {
@@ -668,6 +691,13 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 			s.alert(q, "canary_reply", "body")
 			s.deny(w, q, http.StatusBadGateway, "canary_reply", "", "", slot)
 			return 0, "canary_reply"
+		}
+		// the checks read b as UTF-8, and so must the agent: a JSON parser that reads bytes takes a NUL for UTF-16 or
+		// UTF-32 (Python's json.loads, which httpx's Response.json calls), and JSON in UTF-8 holds none
+		if bytes.IndexByte(b, 0) >= 0 || !utf8.Valid(b) {
+			clear()
+			s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "charset")
+			return 0, "charset"
 		}
 		h.Set("Content-Length", strconv.Itoa(len(b)))
 		w.WriteHeader(resp.StatusCode)

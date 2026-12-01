@@ -35,9 +35,11 @@ the wiki is synced from `docs/wiki`.
   limits. Canaries are tested raw, split, split across
   numbered lines (`cat -n`, `nl`, `grep -n` with context lines), in `xxd` (`-e` too) and `hexdump -C` dumps (also
   after a piped command), base64, hex, JSON-escaped, in a forwarded header, in a tool input, in a reply body, and in
-  a stream. The real key is tested reflected in a body, base64, hex, the other forms the canary scan reads, a header,
-  and split across SSE events. The audit log is checked for secret values, and an audit failure fails closed, in the
-  gateway and in the proxy. Run `scripts/check.sh` (`results/check-20261130.txt`).
+  a stream. The real key is tested reflected in a body, base64, hex, the other forms the canary scan reads, a header
+  (its name too, and split across two), and split across SSE events. A buffered reply that is not UTF-8, which an
+  SDK could read as UTF-16, is refused, and so is a type with another charset. The audit log is checked for secret
+  values, and an audit failure fails closed, in the gateway and in the proxy. Run `scripts/check.sh`
+  (`results/check-20261130.txt`).
 - **The Docker quickstart from README.md, measured in a Lima VM**: Claude Code in a `--network none` container reached
   the stand-in only through the gateway's sockets, and the proxy and gateway probes all answered as expected. Re-run
   on main 99a4968 with the SNI check (#36): TLS that names the allowlisted host passes, plain HTTP in a tunnel is

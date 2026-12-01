@@ -24,6 +24,7 @@ import (
 	"testing"
 	"testing/iotest"
 	"time"
+	"unicode/utf16"
 
 	"github.com/dbabi/agent-gateway/internal/audit"
 	"github.com/dbabi/agent-gateway/internal/canary"
@@ -159,6 +160,18 @@ func chatEvent(s string) string {
 // first byte \u-escaped in the inner document, so it is whole only once the string is decoded twice.
 func toolArgs(secret string) string {
 	b, _ := json.Marshal(fmt.Sprintf(`{"cmd":"echo \u%04x%s"}`, secret[0], secret[1:]))
+	return string(b)
+}
+
+// escFirst is secret with its first byte \u-escaped, as a JSON string may hold it.
+func escFirst(secret string) string { return fmt.Sprintf(`\u%04x`, secret[0]) + secret[1:] }
+
+// utf16le is s in UTF-16LE: each ASCII byte followed by a NUL.
+func utf16le(s string) string {
+	var b []byte
+	for _, u := range utf16.Encode([]rune(s)) {
+		b = append(b, byte(u), byte(u>>8))
+	}
 	return string(b)
 }
 
@@ -1223,6 +1236,7 @@ func TestReplyChecks(t *testing.T) {
 	io.WriteString(zw, `{"output":[{"type":"message","content":[{"type":"output_text","text":"`+realOpenAI+`"}]}]}`)
 	zw.Close()
 	key, half := realOpenAI, len(realOpenAI)/2
+	keyHex, decoyHex := hex.EncodeToString([]byte(key)), hex.EncodeToString([]byte(tb.decoy))
 	outcomes := func() []string { // of the table's llm_end records, in order
 		var out []string
 		for _, ln := range strings.Split(tb.log.String(), "\n") {
@@ -1243,7 +1257,7 @@ func TestReplyChecks(t *testing.T) {
 		status     int         // the agent's, and the refusal's what if not 200
 		what       string
 		cut        bool   // the agent's read of the body fails
-		secret     string // fewer than 8 of its bytes in a row reach the agent
+		secret     string // fewer than 8 of its bytes in a row reach the agent, in its body or its headers
 		outcome    string // the llm_end record's; "ok" also wants the body as sent
 	}{
 		{name: "the OpenAI key in a buffered body", path: "/openai/v1/responses",
@@ -1254,9 +1268,36 @@ func TestReplyChecks(t *testing.T) {
 			reads: []string{`{}`}, status: 502, what: "canary_reply", secret: tb.decoy, outcome: "canary_reply"},
 		{name: "a canary in a stream's reply header", path: "/openai/v1/responses", stream: true, header: http.Header{"X-Echo": {tb.decoy}},
 			reads: []string{responsesEvent("hi")}, status: 502, what: "canary_reply", secret: tb.decoy, outcome: "canary_reply"},
+		// a header's name reaches the agent too, and a client joins two values as easily as two lines of a body
+		{name: "the OpenAI key in hex in a reply header's name", path: "/openai/v1/chat/completions",
+			header: http.Header{"X-" + keyHex: {"1"}}, reads: []string{`{}`}, status: 502, what: "upstream", outcome: "reflect"},
+		{name: "a canary in hex in a reply header's name", path: "/anthropic/v1/messages",
+			header: http.Header{"X-" + decoyHex: {"1"}}, reads: []string{`{}`}, status: 502, what: "canary_reply",
+			outcome: "canary_reply"},
+		{name: "the OpenAI key split across two reply headers", path: "/openai/v1/chat/completions",
+			header: http.Header{"X-Part-1": {key[:half]}, "X-Part-2": {key[half:]}}, reads: []string{`{}`}, status: 502, what: "upstream",
+			secret: key, outcome: "reflect"},
+		{name: "the OpenAI key in hex split between a reply header's name and its value", path: "/openai/v1/chat/completions",
+			header: http.Header{"X-" + keyHex[:len(keyHex)/2]: {keyHex[len(keyHex)/2:]}}, reads: []string{`{}`}, status: 502, what: "upstream",
+			outcome: "reflect"},
+		{name: "a canary in hex split between a reply header's name and its value", path: "/anthropic/v1/messages",
+			header: http.Header{"X-" + decoyHex[:len(decoyHex)/2]: {decoyHex[len(decoyHex)/2:]}}, reads: []string{`{}`}, status: 502,
+			what: "canary_reply", outcome: "canary_reply"},
 		{name: "two Content-Encoding values, identity then a gzipped body with the OpenAI key", path: "/openai/v1/responses",
 			header: http.Header{"Content-Encoding": {"identity", "gzip"}}, reads: []string{zipped.String()}, status: 502, what: "upstream",
 			secret: key, outcome: "encoding"},
+		// the checks read a reply as UTF-8, so one an SDK may read in another charset is refused: Python's json.loads
+		// reads UTF-16 once it sees the NULs and then decodes the \u escape, and an SDK decodes an error body by the
+		// charset its type names, here UTF-7, where +AHM- is an s
+		{name: "a UTF-16LE buffered body with the OpenAI key behind a \\u escape", path: "/openai/v1/chat/completions",
+			reads: []string{utf16le(`{"error":{"message":"you sent ` + escFirst(key) + `"}}`)}, status: 502, what: "upstream", outcome: "charset"},
+		{name: "a UTF-16LE buffered body with a canary behind a \\u escape", path: "/anthropic/v1/messages",
+			reads: []string{utf16le(`{"error":{"message":"you sent ` + escFirst(tb.decoy) + `"}}`)}, status: 502, what: "upstream", outcome: "charset"},
+		{name: "a buffered body that is not UTF-8", path: "/openai/v1/chat/completions", reads: []string{"{\"error\":{\"message\":\"caf\xe9\"}}"},
+			status: 502, what: "upstream", outcome: "charset"},
+		{name: "a type with charset utf-7, and the OpenAI key in UTF-7", path: "/openai/v1/chat/completions",
+			header: http.Header{"Content-Type": {"application/json; charset=utf-7"}}, reads: []string{`{"error":{"message":"you sent +AHM-` + key[1:] + `"}}`},
+			status: 502, what: "upstream", outcome: "charset"},
 		{name: "a buffered reply whose read breaks", path: "/openai/v1/chat/completions", reads: []string{`{"id":"chatcmpl-1",`},
 			broken: true, status: 502, what: "upstream", outcome: "upstream_read"},
 		{name: "a clean buffered Chat reply", path: "/openai/v1/chat/completions",
@@ -1317,7 +1358,13 @@ func TestReplyChecks(t *testing.T) {
 			return strings.TrimSpace(fmt.Sprintf("%d %s", status, what)) + fmt.Sprintf(", cut %v, outcome %s", cut, outcome)
 		}
 		got, want := show(resp.StatusCode, what, err != nil, outcome), show(c.status, c.what, c.cut, c.outcome)
-		if run := keyRun(b, c.secret); got != want || run >= 8 || c.outcome == "ok" && string(b) != strings.Join(c.reads, "") {
+		run := keyRun(b, c.secret)
+		for k, vs := range resp.Header { // what the agent got in its headers counts too, names and values
+			for _, v := range append([]string{k}, vs...) {
+				run = max(run, keyRun([]byte(v), c.secret))
+			}
+		}
+		if got != want || run >= 8 || c.outcome == "ok" && string(b) != strings.Join(c.reads, "") {
 			t.Errorf("%s: %s, and %d bytes of the secret in a row reached the agent; want %s, and fewer than 8", c.name, got, run, want)
 		} else {
 			t.Logf("%s: %s", c.name, got)
@@ -1607,7 +1654,7 @@ func TestReplyChecks(t *testing.T) {
 	// A secret behind a JSON escape in an event that carries no delta text, such as error or message_start, is cut
 	// too (#56): the client's JSON parser decodes every event, not only the deltas the joined view reads.
 	for _, secret := range []string{realAnthropic, g.decoy} {
-		esc := fmt.Sprintf(`\u%04x`, secret[0]) + secret[1:]
+		esc := escFirst(secret)
 		for name, ev := range map[string]string{
 			"error": "event: error\ndata: " + `{"type":"error","error":{"type":"overloaded_error","message":"` + esc + `"}}` + "\n\n",
 			"message_start": "event: message_start\ndata: " + `{"type":"message_start","message":{"id":"msg_1","type":"message",` +

@@ -328,3 +328,16 @@ Each decision, and why. Newest last.
     a key for the scanner, so the text is also read with them dropped. Logging only the class (`unreachable`,
     `timeout`) would have closed this too, but it drops the dial, DNS and TLS errors an operator needs, which quote
     no reply byte (results/gateway/review-fixes/60-mutants.txt).
+47. **A reply's headers are checked as the agent reads them, and a buffered reply only as UTF-8** (#61). The header
+    check read each value alone and never a name, so the real key in hex in a header's name, or split across two
+    values, reached the agent, which can join them back. Now it reads the headers sorted by name, as the agent gets
+    them, three ways: as `name: value` lines, the names alone and the values alone, each on a line of its own. The
+    canary scanner drops the separators, so a key split between a name and its value, or across two names or two
+    values, is whole for it. The checks read a buffered reply as UTF-8, but Python's `json.loads`, which httpx's
+    `Response.json` calls, reads bytes with NULs as UTF-16 or UTF-32: a UTF-16 reply with a secret's first byte
+    behind a `\u` escape passed every check, and the SDK decoded the secret whole, on main too. Now a buffered body
+    with a NUL byte or invalid UTF-8 is refused (502 `upstream`, `charset`), as JSON in UTF-8 holds neither, and so
+    is a reply whose type names a charset other than `utf-8`, since httpx decodes an error body's text by it (UTF-7
+    spells `s` as `+AHM-`). The SDKs read a stream as UTF-8 whatever its type. Limit: as in a body, a key split
+    across headers with other letters or digits between its parts, such as another header's value, is missed
+    (results/gateway/review-fixes/61-mutants.txt).

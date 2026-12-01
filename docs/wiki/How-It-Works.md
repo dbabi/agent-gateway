@@ -345,13 +345,13 @@ A match found later cuts the stream.
 | # | Step | On a hit |
 |---|---|---|
 | 1 | Auth failure: the vendor answered 401 or 403. | 502 `upstream`, with no vendor byte |
-| 2 | Header scan: the vendor's `Agent-Gateway-*` headers are dropped. Every other header value is checked. | 502 `upstream` for the real key, 502 `canary_reply` for a canary, and an alert |
-| 3 | Encoding: `Content-Encoding` must be absent or one `identity` value, and `Content-Type` must name at most one type. A client may decode each coding listed, or read the body as any type listed. It reads two `Content-Type` lines as one value, joined by a comma, so a comma refuses the reply too. The type does not pick step 5 or 6: the request's `stream` does, since that is how the agent's SDK reads the reply. | 502 `upstream` |
+| 2 | Header scan: the vendor's `Agent-Gateway-*` headers are dropped. Every other header is checked, its name too, sorted by name as the agent gets them: as `name: value` lines, and the names and the values each on lines of their own, so a key split between a name and its value, or across two names or two values, is found. | 502 `upstream` for the real key, 502 `canary_reply` for a canary, and an alert |
+| 3 | Encoding: `Content-Encoding` must be absent or one `identity` value, and `Content-Type` must name at most one type. A client may decode each coding listed, or read the body as any type listed. It reads two `Content-Type` lines as one value, joined by a comma, so a comma refuses the reply too. A type that names a charset must name `utf-8`: the checks read the reply as UTF-8, and httpx decodes an error body by the charset its type names. The type does not pick step 5 or 6: the request's `stream` does, since that is how the agent's SDK reads the reply. | 502 `upstream` |
 | 4 | Headers out: every header passes, except the connection-level ones (such as `Connection` and `Transfer-Encoding`), `Content-Length` and `Set-Cookie`. | none |
-| 5 | A buffered reply: a 2xx to a request without `stream: true`, whatever its type, or any reply that is not a 2xx. The gateway reads it whole, then checks it. | 502 `reply_bytes`, `upstream` or `canary_reply`. A key or a canary also raises an alert. |
+| 5 | A buffered reply: a 2xx to a request without `stream: true`, whatever its type, or any reply that is not a 2xx. The gateway reads it whole, then checks it. A body with a NUL byte, or that is not UTF-8, is refused too: Python's `json.loads` reads bytes with NULs as UTF-16 or UTF-32. | 502 `reply_bytes`, `upstream` or `canary_reply`. A key or a canary also raises an alert. |
 | 6 | A stream: a 2xx to a request with `stream: true`, read as SSE whatever its type. The status line goes out first. Each read is checked before it passes. | The stream is cut, and an alert is raised. |
 
-The refusal's audit record tells the 502 `upstream` cases apart by its `name`: `auth`, `reflect` (the real key), `encoding`, `content_type`, `timeout` or `unreachable`.
+The refusal's audit record tells the 502 `upstream` cases apart by its `name`: `auth`, `reflect` (the real key), `encoding`, `content_type`, `charset`, `timeout` or `unreachable`.
 A vendor error such as a 429 reaches the agent as the vendor sent it, after the same checks.
 
 ### The reflect matcher
@@ -370,12 +370,12 @@ A vendor error such as a 429 reaches the agent as the vendor sent it, after the 
 The canary scanner holds nothing back, as for a canary: a stream that splits a form only it reads across events may pass the part before the cut.
 So a key split across two reads is caught, and every other byte passes at once.
 `rest` releases that tail when the stream ends.
-`contains` checks header values, which never stream.
+`contains` checks the header text, names and values, which never streams.
 
 ### Canary scans of the reply
 
 The reply relay scans for the session's canaries as [the request path](#8-canary-scan) does, with a fresh `canary.Set` from `Session.Scanner`.
-It reads the header values first, then the body.
+It reads the headers first, then the body.
 
 ### Two more views
 
@@ -466,6 +466,7 @@ When the vendor has answered, or the agent has gone away before it did, the requ
 | `canary_reply` | The reply held a canary. |
 | `encoding` | The vendor sent a compressed reply, or more than one `Content-Encoding` value. |
 | `content_type` | The vendor sent more than one `Content-Type` value: two lines, or one line that lists two types. |
+| `charset` | The vendor's `Content-Type` named a charset other than `utf-8`, or a buffered body held a NUL byte or was not UTF-8. |
 | `reply_bytes` | The reply passed `caps.max_reply_bytes`. |
 | `event_bytes` | A stream's line, or an event's data, passed 4 MiB, more than the SSE-joined view holds. |
 | `event_lines` | A stream's event has `data:` lines that read as one text joined and as another one by one. |
