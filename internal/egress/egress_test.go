@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -434,7 +435,7 @@ type harness struct {
 	echo net.Listener
 }
 
-func newHarness(t *testing.T, mod func(*Proxy)) *harness {
+func newHarness(t testing.TB, mod func(*Proxy)) *harness {
 	t.Helper()
 	echo, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -488,6 +489,7 @@ func (l *lockedBuf) Write(p []byte) (int, error) {
 	return l.b.Write(p)
 }
 func (l *lockedBuf) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
+func (l *lockedBuf) reset()         { l.mu.Lock(); defer l.mu.Unlock(); l.b.Reset() }
 
 func basic(key string) string {
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte("agent:"+key))
@@ -1522,3 +1524,111 @@ func TestProxyKey(t *testing.T) {
 		}
 	}
 }
+
+// FuzzProxyHead feeds a connection's first bytes to the proxy, on a shared listener or on s1's own socket. Whatever they
+// are, a head that parses gets an answer, and one that doesn't gets none. The answer is one refusal, or a 200 and then
+// one refusal or the tunnel's bytes. A refusal is exactly what answer writes for a code on the proxy's list, with its
+// status, so it echoes no byte of the request. A 200 goes only to a CONNECT that carries a session's key, s1's on s1's
+// socket, to an entry on the list that is no vendor. No record holds a key. An input says {key} for s1's key, {other}
+// for s2's and {basic} for Basic credentials with s1's, so no corpus file holds a key.
+func FuzzProxyHead(f *testing.F) {
+	h := newHarness(f, nil)
+	other := canary.Mint()
+	h.p.Audit.Forbid(other)
+	if added, err := h.p.Sessions.Add(session.Session{Name: "s2", Key: other}, 0); !added || err != nil {
+		f.Fatalf("Add s2: %v %v", added, err)
+	}
+	log.SetOutput(io.Discard) // the proxy logs each failed dial
+	f.Cleanup(func() { log.SetOutput(os.Stderr) })
+	head := func(target, auth string) string {
+		return "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\nProxy-Authorization: " + auth + "\r\n\r\n"
+	}
+	for _, s := range []string{
+		head("pub.example:443", "{basic}") + string(record(sni("pub.example"))) + "after the hello",
+		head("PUB.example:443", "Bearer {key}") + string(record(sni("evil.example"))),
+		head("two.example:443", "bearer {other}") + "\x16\x03\x01\x00",
+		head("api.anthropic.com:443", "Bearer {key}"), head("none.example:443", "Bearer {key}"),
+		head("mixed.example:443", "Bearer {key}"), head("127.0.0.1:22", "Bearer {key}"), head("pub.example:0443", "Basic !!!"),
+		"GET http://pub.example/ HTTP/1.1\r\nHost: pub.example\r\nProxy-Authorization: Bearer {key}\r\n\r\n",
+		"CONNECT pub.example:443 HTTP/1.0\r\n\r\n", "\r\n\r\n",
+	} {
+		f.Add([]byte(s), false)
+		f.Add([]byte(s), true)
+	}
+	keys := strings.NewReplacer("{key}", h.key, "{other}", other, "{basic}", basic(h.key))
+	f.Fuzz(func(t *testing.T, in []byte, onOwn bool) {
+		var o *own
+		if onOwn {
+			o = &own{ss: h.p.Sessions.Find(h.key)}
+		}
+		h.log.reset()
+		c := &bufConn{r: strings.NewReader(keys.Replace(string(in)))}
+		h.p.serveConn(c, o)
+		// the head as the proxy reads it
+		req, err := http.ReadRequest(bufio.NewReaderSize(io.LimitReader(strings.NewReader(keys.Replace(string(in))), maxHead), maxRecord))
+		out := c.w.Bytes()
+		if (err == nil) != (len(out) > 0) {
+			t.Fatalf("%q: a head that parses (%v) and an answer of %d bytes", in, err == nil, len(out))
+		}
+		out, tunnel := bytes.CutPrefix(out, []byte("HTTP/1.1 200 Connection established\r\n\r\n"))
+		if tunnel {
+			k := proxyKey(req.Header.Get("Proxy-Authorization"))
+			e, err := ParseEntry(req.RequestURI)
+			if req.Method != http.MethodConnect || err != nil || !slices.Contains(h.p.Allow, e) || slices.Contains(h.p.Vendors, e.Host) ||
+				k != h.key && (onOwn || k != other) {
+				t.Fatalf("%q: a 200, on s1's socket %v", in, onOwn)
+			}
+		}
+		if len(out) > 0 && !(tunnel && out[0] == 22) { // in a tunnel, the echo of a ClientHello that passed
+			checkRefusal(t, in, out)
+		}
+		if l := h.log.String(); strings.Contains(l, h.key) || strings.Contains(l, other) {
+			t.Fatalf("%q: a record holds a session key", in)
+		}
+	})
+}
+
+// refusals are the codes the proxy refuses with, and the status of each.
+var refusals = map[string]int{"proxy_auth": 407, "wrong_session": 403, "too_many_conns": 503, "plain_http": 405,
+	"not_allowlisted": 403, "llm_vendor": 403, "session_conns": 429, "non_public": 403, "resolve_failed": 502,
+	"dial_failed": 502, "audit_unavailable": 503, "sni_mismatch": 403}
+
+// refusalWhats are the whats a code may name.
+var refusalWhats = map[string][]string{"resolve_failed": {NoSuchName, Unresolved}, "dial_failed": {Timeout, Reset, Blocked},
+	"sni_mismatch": {"not_tls", "no_sni", "ech"}}
+
+// checkRefusal fails t unless b is exactly what answer writes for a code on the list and a what that code may name, as
+// its Agent-Gateway-Denial header says. It quotes no byte of b, which could hold a key if the check fails.
+func checkRefusal(t *testing.T, in, b []byte) {
+	t.Helper()
+	resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(b)), nil)
+	if err != nil {
+		t.Fatalf("%q: an answer of %d bytes that is no HTTP response", in, len(b))
+	}
+	code, what, _ := strings.Cut(strings.TrimPrefix(resp.Header.Get("Agent-Gateway-Denial"), "code="), " what=")
+	status, ok := refusals[code]
+	if !ok || resp.StatusCode != status || what != "" && !slices.Contains(refusalWhats[code], what) {
+		t.Fatalf("%q: a %d refusal with a code or what off the list", in, resp.StatusCode)
+	}
+	want := &bufConn{}
+	answer(want, status, code, what)
+	if !bytes.Equal(b, want.w.Bytes()) {
+		t.Fatalf("%q: a %d %s refusal of %d bytes, where answer writes %d", in, status, code, len(b), want.w.Len())
+	}
+}
+
+// bufConn is a connection that reads r until its EOF and keeps what is written to it in w. Its deadlines do nothing:
+// a read never waits. Only one goroutine reads it, and one writes it.
+type bufConn struct {
+	r io.Reader
+	w bytes.Buffer
+}
+
+func (c *bufConn) Read(b []byte) (int, error)       { return c.r.Read(b) }
+func (c *bufConn) Write(b []byte) (int, error)      { return c.w.Write(b) }
+func (c *bufConn) Close() error                     { return nil }
+func (c *bufConn) LocalAddr() net.Addr              { return &net.UnixAddr{Name: "proxy.sock", Net: "unix"} }
+func (c *bufConn) RemoteAddr() net.Addr             { return &net.UnixAddr{Net: "unix"} }
+func (c *bufConn) SetDeadline(time.Time) error      { return nil }
+func (c *bufConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *bufConn) SetWriteDeadline(time.Time) error { return nil }

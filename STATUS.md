@@ -1,7 +1,8 @@
 # Status
 
 Updated 2026-11-30. v0 is done and public at https://github.com/dbabi/agent-gateway. CI (unit on amd64 and arm64, lint,
-docker build) runs on every push, and the `main` ruleset requires `test` and `lint`. The 12 high-priority findings of
+docker build) runs on every push, and the `main` ruleset requires `test` and `lint`. A nightly workflow fuzzes every
+fuzz test for 30 minutes (#11). The 12 high-priority findings of
 the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are the medium-priority #41 to #50, #51 (caps past
 their most are refused), #52 (a second `serve` no longer takes a running gateway's socket), #53 (shutdown keeps its
 10 s budget with every connection slot held), #55, #56 and #57 (`scripts/e2e-cli.sh -record` records only a passing
@@ -81,6 +82,11 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   wrote 88,008 records and 103,634 alerts, and the session's own key was served within 43 ms throughout. Evidence:
   `results/session/deny-bounds/` (12 mutants each caught) and the e2e run `results/e2e-cli/20261201T053639Z/`, which
   covers the shared listeners only.
+- **Fuzzing** (#11): nine fuzz tests, three of them new, for the SSE view (`FuzzSSEText`), JSON unescaping
+  (`FuzzUnescapeJSON`) and the proxy's request head (`FuzzProxyHead`). Each new one caught a mutant of the code it
+  fuzzes, and fuzzed for 2 minutes on 4 workers with no crash (`results/fuzz/`). `.github/workflows/fuzz.yml` fuzzes
+  every one for 30 minutes a night from the last night's corpus: a crash fails the run and uploads its input. Its first
+  nightly run is still to come.
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks of a
   16 MiB body that still holds an escape after one JSON decode, so gets a third scan
   ([#32](https://github.com/dbabi/agent-gateway/issues/32)), run at 29 to 58 MB/s on a host at load average 47 to 69,

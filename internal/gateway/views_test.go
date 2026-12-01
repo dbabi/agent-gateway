@@ -1,9 +1,12 @@
 package gateway
 
 import (
+	"bytes"
+	"encoding/json"
 	"io"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestUnescapeJSON(t *testing.T) {
@@ -40,6 +43,110 @@ func TestUnescapeJSON(t *testing.T) {
 			}
 		}
 	}
+}
+
+// FuzzUnescapeJSON holds unescapeJSON to encoding/json, as the client reads: b as a JSON string's body decodes to what
+// encoding/json makes of it, and b as a JSON document holds each of its strings, keys too, whole in the view. On any
+// bytes the view is no longer than b, so the views stay within the body's caps, and b with no backslash is its own.
+func FuzzUnescapeJSON(f *testing.F) {
+	for _, s := range []string{`plain`, `a\nb\tc\rd\"e\\f\/g`, `A\u002d\u00e9`, `\ud83d\ude00 smile`, `\ud83d alone`, `\uZZZZ`, `\u12`,
+		`trailing \`, `\b\f`, `sk\u002dant-api03-x`, `\ud83d\u0041`, `\udc00\ud800`, `\ud83d\\ude00`, "\xff\\u0041",
+		`{"a\u0062":["x\"y",{"k":"\\u0073k\n"}],"n":1}`, `"{\"a\":\"\\u0073k\\n\"}"`} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		got := unescapeJSON(b)
+		if len(got) > len(b) {
+			t.Fatalf("%q: the view %q is longer", b, got)
+		}
+		if bytes.IndexByte(b, '\\') < 0 && !bytes.Equal(got, b) {
+			t.Fatalf("%q has no escape, but its view is %q", b, got)
+		}
+		if !utf8.Valid(b) { // encoding/json reads invalid UTF-8 as U+FFFD; the view keeps the bytes, which the scans drop
+			return
+		}
+		var s string
+		if json.Unmarshal(append(append([]byte{'"'}, b...), '"'), &s) == nil && string(got) != s {
+			t.Fatalf("%q: the view is %q, encoding/json reads %q", b, got, s)
+		}
+		var doc any
+		if json.Unmarshal(b, &doc) == nil {
+			eachString(doc, func(s string) {
+				if !bytes.Contains(got, []byte(s)) {
+					t.Fatalf("%q: the view %q does not hold its string %q", b, got, s)
+				}
+			})
+		}
+	})
+}
+
+// eachString calls fn with every string in v, a value encoding/json decoded into an any, object keys too.
+func eachString(v any, fn func(string)) {
+	switch x := v.(type) {
+	case string:
+		fn(x)
+	case []any:
+		for _, e := range x {
+			eachString(e, fn)
+		}
+	case map[string]any:
+		for k, e := range x {
+			fn(k)
+			eachString(e, fn)
+		}
+	}
+}
+
+// FuzzSSEText holds sseText to what the stream relay needs of it. The text and why it stops are the same however the
+// stream is cut into reads, so the upstream's framing can't hide a key from the joined view. After the reads, end is
+// just past an event's end, a line's end, and the bytes up to it give the whole text: the bytes past it, which the
+// relay holds back, have given none. A prefix of a stream is a stream too, so this holds after every read.
+func FuzzSSEText(f *testing.F) {
+	for _, s := range []string{
+		"event: content_block_delta\r\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"one \"}}\r\n\r\n",
+		"data: {\"delta\":\"x\"}\rdata: {\"delta\":\"y\"}\r\r: comment\rid: 7\rdata: [DONE]\r\r",
+		"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"a\",\"arguments\":\"b\"}}]}}]}\n\ndata\n\n",
+		"data: {\"a\":\ndata: {\"delta\":\"x\"}\ndata: }\n\n",
+		"data: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"text\",\"text\":\"a\"}}\r\n\r",
+		"data: {\"type\":\"response.output_item.added\",\"item\":{\"arguments\":\"a\"}}\n\ndata: {\"delta\":\"b\"",
+	} {
+		f.Add([]byte(s), []byte{0, 2, 16})
+	}
+	f.Fuzz(func(t *testing.T, b, cuts []byte) {
+		text, why, s := sseFeed(b, nil)
+		ctext, cwhy, cs := sseFeed(b, cuts)
+		if cwhy != why || !bytes.Equal(ctext, text) || why == "" && cs.end != s.end {
+			t.Fatalf("%q cut at %v: %q, %q, end %d; in one read %q, %q, end %d", b, cuts, ctext, cwhy, cs.end, text, why, s.end)
+		}
+		if why != "" {
+			return
+		}
+		if s.n != int64(len(b)) || s.end > s.n || s.end > 0 && b[s.end-1] != '\n' && b[s.end-1] != '\r' {
+			t.Fatalf("%q: n %d, end %d", b, s.n, s.end)
+		}
+		if ptext, pwhy, ps := sseFeed(b[:s.end], nil); pwhy != "" || !bytes.Equal(ptext, text) || ps.end != s.end {
+			t.Fatalf("%q up to end %d: %q, %q, end %d; the whole stream %q", b, s.end, ptext, pwhy, ps.end, text)
+		}
+	})
+}
+
+// sseFeed feeds b to a new sseText in reads of cuts[i]+1 bytes in turn, or in one read if cuts is empty, until one
+// fails, and returns the text, why it failed, and the view.
+func sseFeed(b, cuts []byte) ([]byte, string, *sseText) {
+	var s sseText
+	var text []byte
+	for i := 0; len(b) > 0; i++ {
+		n := len(b)
+		if len(cuts) > 0 {
+			n = min(n, int(cuts[i%len(cuts)])+1)
+		}
+		t, why := s.feed(b[:n])
+		if text = append(text, t...); why != "" {
+			return text, why, &s
+		}
+		b = b[n:]
+	}
+	return text, "", &s
 }
 
 // The joined delta text of each vendor's stream, whatever the chunking.

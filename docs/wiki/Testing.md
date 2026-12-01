@@ -23,6 +23,7 @@ scripts/check.sh
 | The Docker quickstart | `scripts/docker-quickstart.sh <OUTDIR>` | the Lima VM from `scripts/vm/lima.yaml` | 727 ms for the Claude Code turn. The image builds took 0 s, from Docker's cache; a build without the cache was not timed. | `<OUTDIR>`, a source copy in `/tmp` and three images, all inside the VM |
 | Benchmarks | `scripts/bench.sh` | macOS or Linux | about 3 min | `results/bench/gateway-<UTC time>.txt` |
 | CI | runs on each push to `main`, each pull request, manual dispatch, and every Monday at 06:23 UTC | GitHub's Ubuntu runners, amd64 and arm64 | about 1.5 min | the CI run |
+| Nightly fuzzing | `.github/workflows/fuzz.yml`, every night at 02:41 UTC | GitHub's Ubuntu runners, amd64 | 30 min for each fuzz test, 5 at once | a crash input, as the run's artifact |
 
 The times come from one Apple M5 Pro and from [CI run 46349256876](https://github.com/dbabi/agent-gateway/actions/runs/46349256876).
 
@@ -81,7 +82,7 @@ The script does not run staticcheck or govulncheck. The `lint` job in [CI](#ci) 
 The unit tests are Go tests in each package.
 They need only Go, and none of them skips.
 They touch only this machine: every server listens on `127.0.0.1` or on a Unix socket under `/tmp`, and every key is fake.
-At the time of writing there are 123 top-level tests on Linux and 122 elsewhere (`TestPeerUID` sits in a `_linux_test.go` file), 6 fuzz tests and 8 benchmarks, in 9 packages. `go test -list . ./...` lists them.
+At the time of writing there are 123 top-level tests on Linux and 122 elsewhere (`TestPeerUID` sits in a `_linux_test.go` file), 9 fuzz tests and 8 benchmarks, in 9 packages. `go test -list . ./...` lists them.
 
 To run one package, or one test:
 
@@ -111,6 +112,9 @@ go test -race -count=1 -run '^TestRefusals$' -v ./internal/gateway/
 | `FuzzScan` | `internal/canary` | A canary split across two writes is found exactly when one write finds it. Skipping the numbered view where it keeps what the raw view keeps loses nothing that a full numbered pass finds. |
 | `FuzzHelloSNI` | `internal/egress` | A ClientHello that `helloSNI` accepts gives crypto/tls's own server the same name, or crypto/tls refuses it. |
 | `FuzzMatcher` | `internal/gateway` | The reply matcher finds the key at any chunk size exactly when the whole stream holds it, and passes a clean stream unchanged. |
+| `FuzzUnescapeJSON` | `internal/gateway` | Bytes read as a JSON string's body decode as `encoding/json` decodes them, and bytes that are a JSON document hold each of its strings, keys too, whole in the view: the scans see each string as the client does. The view is never longer than its bytes, so the views stay within the body's caps, and bytes with no backslash are their own view. |
+| `FuzzSSEText` | `internal/gateway` | A stream's joined text, and why the view stops, are the same in one read and in reads of 1 to 256 bytes, so the upstream's framing can't hide a key from the joined view. After the reads, `end` is just past a line's end, and the bytes up to it give the whole text: the bytes past it, which the relay holds back, have given none. |
+| `FuzzProxyHead` | `internal/egress` | A connection's first bytes, on a shared listener or on a session's own socket: a head that parses gets an answer, and one that does not gets none. Each refusal is exactly what the proxy writes for a code on its list, with that code's status, so it echoes no byte of the request. A 200 goes only to a CONNECT with a session's key, that session's on its own socket, to a listed entry that is no LLM vendor. No record holds a key. Its inputs say `{key}`, `{other}` and `{basic}` where the session keys go, so no corpus file holds one. |
 | `FuzzValidate` | `internal/schema` | No body makes `Validate` panic. Nothing the default policy passes holds a refused field or a URL key, and every tools entry, message block and input item in it has a type of the client's own: no server tool, MCP, or search the vendor ran. It finds URL keys and types with walks of its own, which call none of the code they check, so a hole in that code fails it. Its seeds are the replay corpus and the bodies of `TestValidate`, `TestPolicyOpens`, `TestClientToolSearch`, `TestReplayTurn2` and `TestToolChoice`. |
 | `FuzzValidateFamilies` | `internal/schema` | With every server-tool family allowed, nothing `Validate` passes holds a field refused whatever its value. It looks for no URL: a server tool's own output, sent back on a later turn, holds the vendor's URLs. It has the seeds of `FuzzValidate`. |
 
@@ -122,8 +126,8 @@ go test -run '^$' -fuzz '^FuzzScan$' -fuzztime 10m ./internal/canary/
 ```
 
 A crash input lands in that package's `testdata/fuzz/<fuzz test>/`. Commit it with the fix, so it stays a regression test.
-No long fuzz run has happened yet.
-A nightly fuzz job is planned, with new fuzz tests for the stream view, the JSON unescape and the proxy's request head ([#11](https://github.com/dbabi/agent-gateway/issues/11)).
+Every night, the [`fuzz` workflow](#nightly-fuzzing) fuzzes each of them for 30 minutes.
+Each of the three newest caught a mutant of the code it fuzzes, and each fuzzed for 2 minutes on 4 workers with no crash ([results/fuzz/](../../results/fuzz/)).
 
 ### What the unit tests do not show
 
@@ -405,9 +409,9 @@ The `unit` and `lint` jobs take the Go version from `go.mod`.
 The ruleset on `main` requires a pull request and the `test` and `lint` checks.
 It blocks force pushes and deleting the branch.
 
-CI does not run `scripts/e2e-cli.sh`, `scripts/docker-quickstart.sh`, long fuzz runs or `scripts/bench.sh`.
+CI does not run `scripts/e2e-cli.sh`, `scripts/docker-quickstart.sh` or `scripts/bench.sh`.
 The first two need the CLIs and a VM, so they run on a developer's machine for now.
-CI jobs for the e2e run ([#13](https://github.com/dbabi/agent-gateway/issues/13)), the quickstart ([#14](https://github.com/dbabi/agent-gateway/issues/14)) and nightly fuzzing ([#11](https://github.com/dbabi/agent-gateway/issues/11)) are planned.
+CI jobs for the e2e run ([#13](https://github.com/dbabi/agent-gateway/issues/13)) and the quickstart ([#14](https://github.com/dbabi/agent-gateway/issues/14)) are planned.
 
 To run the rest of `lint` locally, after `scripts/check.sh`:
 
@@ -417,6 +421,19 @@ go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 ```
 
 Both need internet: they download the tools, and govulncheck also reads Go's vulnerability database.
+
+### Nightly fuzzing
+
+[`.github/workflows/fuzz.yml`](../../.github/workflows/fuzz.yml) runs every night at 02:41 UTC and on manual dispatch ([#11](https://github.com/dbabi/agent-gateway/issues/11)).
+Like CI, it has read-only access to the repo.
+
+| Job | What it does |
+|---|---|
+| `targets` | Lists every fuzz test with `go test -list '^Fuzz' ./...`, so a new one joins with no edit. A package that does not build, or a list with no fuzz test, fails the run. |
+| one per fuzz test, named after it | Fuzzes it for 30 minutes, at most 5 jobs at once. It starts from the corpus that the last night saved in GitHub's cache, and saves it again, so the nights add up. A crash fails the job and the run, and uploads the package's `testdata/fuzz/<fuzz test>/` as the artifact `crash-<fuzz test>`. A fuzz test that runs the whole time with no crash passes. |
+
+A pull request that changes the workflow runs it too, with 1 minute per fuzz test and no corpus saved, so the change shows on the pull request.
+The workflow's commands, run by hand on a scratch module, exit 1 on a crash and leave the input where the upload looks, and exit 0 at the end of the time with none ([results/fuzz/exit-codes.txt](../../results/fuzz/exit-codes.txt)).
 
 ## Where results go
 
@@ -429,7 +446,8 @@ Both need internet: they download the tools, and govulncheck also reads Go's vul
 | `internal/schema/testdata/replay/` | `scripts/e2e-cli.sh -record` | the replay corpus |
 | `results/docker-quickstart/<UTC time>/` | you, with `limactl copy`, from the directory the script wrote in the VM | one quickstart run: logs, probes and timing |
 | `results/bench/gateway-<UTC time>.txt` | `scripts/bench.sh` | one benchmark run, with the CPU, Go version and load |
-| a CI run | GitHub Actions | the job logs |
+| `results/fuzz/` | you, by saving the output of the runs | the new fuzz tests' mutants and runs, and the fuzz workflow's exit codes ([#11](https://github.com/dbabi/agent-gateway/issues/11)) |
+| a CI run | GitHub Actions | the job logs, and as artifacts: a fuzz crash's input (`crash-<fuzz test>`) |
 
 - Never put a key, a session key or a canary value in a committed log, audit record, error message or test fixture ([AGENTS.md](../../AGENTS.md)). The e2e and quickstart scripts fail if a file they keep holds one of their run's keys.
 - Never attach an audit log from a run with real keys to a pull request. The planned run with real keys keeps only a summary, with no keys, in `results/real-vendors/` ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
@@ -465,7 +483,9 @@ A later commit can change a result, so run the test again before you rely on it.
 | A canary's hex with a `0x` before its last digit, cut between the `0` and the `x`: `TestScanStream`, `TestScanLarge` and `TestRequestCanary` on origin/main `6e5aaa8`, on `2750beb` and after the fix, and `TestScanReset` on a mutant whose `Reset` keeps the dump view's place | Before, on both: missed at that cut and when a 64 KiB piece of one write ended there, and a request body with the session key's hex so, its `0` at offset 65535, got 200 from the vendor. After: found, and that request got 403 and never reached the vendor. The mutant failed `TestScanReset`. | [`results/canary/one-pass/hex-tail.txt`](../../results/canary/one-pass/hex-tail.txt) | the review of [#10](https://github.com/dbabi/agent-gateway/issues/10) |
 | CI on `main` | `unit` (amd64 and arm64), `test`, `lint` and `docker` passed. | [run 46349256876](https://github.com/dbabi/agent-gateway/actions/runs/46349256876) | `77e9137` |
 | Real vendors | Not run ([#21](https://github.com/dbabi/agent-gateway/issues/21)) | | |
-| Long fuzz runs | Not run ([#11](https://github.com/dbabi/agent-gateway/issues/11)) | | |
+| The new fuzz tests, `FuzzUnescapeJSON`, `FuzzSSEText` and `FuzzProxyHead`: 7 mutants of the code they fuzz, then 2 minutes each on 4 workers, on an Apple M5 Pro | Each mutant was caught, at the fuzz test's seeds. In their 2 minutes they ran 1.6 million, 5.1 million and 4.0 million inputs, with no crash. | [`results/fuzz/`](../../results/fuzz/) | the fix for [#11](https://github.com/dbabi/agent-gateway/issues/11) |
+| The fuzz workflow's commands, on a scratch module | A fuzz test that crashes exited 1 and left its input where the upload step looks; one that does not exited 0 after its 10 s. | [`results/fuzz/exit-codes.txt`](../../results/fuzz/exit-codes.txt) | the fix for [#11](https://github.com/dbabi/agent-gateway/issues/11) |
+| The nightly fuzz run | Not run yet ([#11](https://github.com/dbabi/agent-gateway/issues/11)) | | |
 
 ## Troubleshooting
 

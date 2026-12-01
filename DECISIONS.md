@@ -604,3 +604,27 @@ Each decision, and why. Newest last.
     caught by a named test) and the e2e runs `results/e2e-cli/20261201T053236Z/`, and `20261201T053924Z/` after the
     merge with #97's branch and main's #94. Limits: one quota covers all the shared proxy listeners, so a flood of 407s
     hides the records of other 407s, though not their count. Like the model API's, it has no config field.
+
+## 2026-12-01: fuzzing, and the e2e runs in CI
+
+60. **Every fuzz test fuzzes for 30 minutes a night, in a job of its own** (#11). The fuzz tests ran only their seeds,
+    in `go test`, and the SSE view, `unescapeJSON` and the proxy's request head had none. Three new ones check what the
+    code is for, not just that it holds up: `FuzzUnescapeJSON` holds the view to `encoding/json`, as the client reads
+    (a string's body decodes as it does, and a document holds each of its strings whole in the view), and checks the
+    view is never longer than its bytes; `FuzzSSEText` checks that the joined text, and why the view stops, are the
+    same however the stream is cut into reads, and that the bytes past `end`, which the relay holds back, have given no
+    text; `FuzzProxyHead` feeds a connection's first bytes to the proxy, on a shared listener and on a session's own
+    socket, and checks that a head that parses gets one answer, that each refusal is byte for byte what `answer`
+    writes for a code on its list, that a 200 goes only to a CONNECT with a session's key to a listed entry that is no
+    vendor, and that no record holds a key. Its inputs say `{key}` where the session key goes, so a crasher holds none.
+    `.github/workflows/fuzz.yml` lists the fuzz tests with `go test -list`, so a new one joins with no edit, and fuzzes
+    each for 30 minutes, 5 jobs at once, from the corpus the last night saved in the Actions cache. `go test` exits 1
+    on a crash, which fails the job and uploads the package's `testdata/fuzz/<target>/`, and 0 once the time is up.
+    The job's 45-minute timeout leaves room for a crasher's minimizing and the build, so the time running out never
+    fails a run: a crash does, or a package that does not build.
+    A pull request that changes the workflow fuzzes each for 1 minute. Each new fuzz test caught a mutant of the code
+    it fuzzes, all 7 at their seeds (`results/fuzz/mutants.txt`), and fuzzed for 2 minutes on 4 workers on this
+    branch with no crash (`results/fuzz/new-targets.txt`); the workflow's commands exit 1 on a crash and 0 at the time
+    with none (`results/fuzz/exit-codes.txt`). Limits: the fuzzers check properties, so a bug that keeps them, such as
+    a misread line end that every chunking reads the same, is left to the unit tests; and no nightly run has happened
+    yet, so the first one is the evidence of the workflow itself.

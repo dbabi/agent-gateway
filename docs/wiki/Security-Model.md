@@ -274,7 +274,7 @@ These limits come from [DECISIONS.md](../../DECISIONS.md), [STATUS.md](../../STA
 | Metrics. Today the audit log is the only signal. | [#18] |
 | A hash chain over the audit log. Today anyone who can write the file can edit or truncate it, and nothing shows. | [#20] |
 | A reopen of the audit log on `SIGHUP`, so that logrotate can rotate it. Today the gateway rotates the log itself, by size, if `audit_max_bytes` is set ([#85]). Without it, the log grows without limit. | [#19] |
-| The end-to-end runs and the Docker quickstart in CI, and a nightly fuzz job. Today the runs are by hand, and the fuzz tests run only their seed inputs. | [#13], [#14], [#11] |
+| The end-to-end runs and the Docker quickstart in CI. Today they run by hand. A nightly job fuzzes every fuzz test for 30 minutes ([#11]). | [#13], [#14] |
 | Signed release binaries and a container image. Today you build from source. | [#22] |
 
 ### Open problems from the first code audit

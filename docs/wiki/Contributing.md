@@ -109,6 +109,8 @@ CI ([`ci.yml`](../../.github/workflows/ci.yml)) runs on every pull request, on e
 | `lint` | gofmt, `go vet`, staticcheck, shellcheck and govulncheck | Yes |
 | `docker` | Builds the image, runs `agent-gateway version` and checks that the image holds no `fake-upstream`, after `test` passes | No |
 
+The [`fuzz` workflow](Testing.md#nightly-fuzzing) fuzzes every fuzz test for 30 minutes each night, and for 1 minute in a pull request that changes it. A crash uploads its input: commit it to the package's `testdata/fuzz/<fuzz test>/` with the fix.
+
 `scripts/check.sh` runs neither staticcheck nor govulncheck.
 To run them as CI does, use these commands. Each one downloads its tool first:
 
