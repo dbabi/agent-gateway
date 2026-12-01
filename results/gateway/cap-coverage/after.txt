@@ -1,18 +1,18 @@
-# go test -count=1 -coverprofile=/tmp/c.out ./... && grep -E 'json.go:(50|101)\.|proxy.go:167\.|gateway.go:165\.' /tmp/c.out
-# after: c945bf7 with this branch's tests: TestValidate's MaxValues rows, TestRefusals' too-many-values row, TestBodySlotWait and TestProxyAuditDown
+# go test -count=1 -coverprofile=/tmp/agent-gateway-fix-hd1/c.out ./... && grep -E 'json.go:(50|101)\.|proxy.go:167\.|gateway.go:165\.' /tmp/agent-gateway-fix-hd1/c.out
+# after: this branch at df2f786 with the review's tests: TestValidate's MaxValues rows, TestRefusals' too-many-values row, TestBodySlotWait (now also a wait that runs out) and TestProxyAuditDown
 # Each block is file:start,end statements hits. proxy.go:141 at ab01d90, the issue's commit, is proxy.go:167 here.
-# gateway.go:165 is a wait for the box-wide body slot that ends without one (not one of the issue's three blocks).
-# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 54.30 40.61 29.21
-ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	8.043s	coverage: 87.5% of statements
-ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	5.301s	coverage: 48.1% of statements
-ok  	github.com/dbabi/agent-gateway/internal/audit	4.848s	coverage: 93.5% of statements
-ok  	github.com/dbabi/agent-gateway/internal/canary	7.568s	coverage: 100.0% of statements
-ok  	github.com/dbabi/agent-gateway/internal/config	5.481s	coverage: 91.5% of statements
-ok  	github.com/dbabi/agent-gateway/internal/egress	14.401s	coverage: 93.8% of statements
-ok  	github.com/dbabi/agent-gateway/internal/gateway	19.402s	coverage: 95.1% of statements
-ok  	github.com/dbabi/agent-gateway/internal/schema	6.649s	coverage: 93.7% of statements
-ok  	github.com/dbabi/agent-gateway/internal/session	5.553s	coverage: 100.0% of statements
+# gateway.go:165 is a wait for the box-wide body slot that ends without one (not one of the issue's three blocks): TestBodySlotWait runs it now.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 47.29 63.28 177.83
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	7.505s	coverage: 87.5% of statements
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	5.017s	coverage: 51.1% of statements
+ok  	github.com/dbabi/agent-gateway/internal/audit	5.183s	coverage: 93.5% of statements
+ok  	github.com/dbabi/agent-gateway/internal/canary	5.374s	coverage: 100.0% of statements
+ok  	github.com/dbabi/agent-gateway/internal/config	4.328s	coverage: 91.5% of statements
+ok  	github.com/dbabi/agent-gateway/internal/egress	14.434s	coverage: 93.8% of statements
+ok  	github.com/dbabi/agent-gateway/internal/gateway	18.216s	coverage: 95.4% of statements
+ok  	github.com/dbabi/agent-gateway/internal/schema	5.761s	coverage: 93.7% of statements
+ok  	github.com/dbabi/agent-gateway/internal/session	5.443s	coverage: 100.0% of statements
 github.com/dbabi/agent-gateway/internal/schema/json.go:50.36,52.4 1 1
 github.com/dbabi/agent-gateway/internal/schema/json.go:101.34,102.129 1 1
 github.com/dbabi/agent-gateway/internal/egress/proxy.go:167.50,171.3 3 1
-github.com/dbabi/agent-gateway/internal/gateway/gateway.go:165.49,168.3 2 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:165.49,168.3 2 1

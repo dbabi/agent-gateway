@@ -618,7 +618,9 @@ func TestCrossSessionBodySlots(t *testing.T) {
 }
 
 // With MaxBodies 1, a second body waits for the one body slot until the first is read (#68). Each session's share is
-// 1 too, so the second request is another session's: it takes its share and waits for the slot, not for a share.
+// 1 too, so the second request is another session's: it takes its share and waits for the slot, not for a share. A
+// wait that runs out first gets 503 body_slots and gives the share back: a share it kept would be lost for good, so
+// with the default share of 3, three such waits would lock the session out with 503 body_slots.
 func TestBodySlotWait(t *testing.T) {
 	other := canary.Mint()
 	e := newEnv(t, func(s *Server) {
@@ -630,6 +632,7 @@ func TestBodySlotWait(t *testing.T) {
 		s.Sessions = st
 		s.Audit.Forbid(other)
 		s.Caps.MaxBodies = 1
+		s.Caps.BodyTimeout = 2 * time.Second // a wait for a slot ends at 1 s
 	})
 	post := func(key string, body io.Reader) <-chan string {
 		got := make(chan string, 1)
@@ -641,8 +644,8 @@ func TestBodySlotWait(t *testing.T) {
 				got <- err.Error()
 				return
 			}
-			resp.Body.Close()
-			got <- resp.Status
+			status, what, _ := denial(t, resp)
+			got <- strings.TrimSpace(fmt.Sprintf("%d %s", status, what))
 		}()
 		return got
 	}
@@ -654,11 +657,16 @@ func TestBodySlotWait(t *testing.T) {
 		}
 	}
 	b := msg("hi")
-	pr, pw := io.Pipe()
-	defer pw.Close()
-	first := post(e.key, pr)
-	pw.Write([]byte(b[:len(b)-1])) // all but its last byte: its body is being read
-	until("the first request holds no body slot", func() bool { return len(e.server.bodies) == 1 })
+	// hold has s1 hold the body slot with a body that lacks its last byte; last sends that byte
+	hold := func() (last func(), got <-chan string) {
+		pr, pw := io.Pipe()
+		t.Cleanup(func() { pw.Close() })
+		got = post(e.key, pr)
+		pw.Write([]byte(b[:len(b)-1])) // all but its last byte: its body is being read
+		until("the first request holds no body slot", func() bool { return len(e.server.bodies) == 1 })
+		return func() { pw.Write([]byte(b[len(b)-1:])); pw.Close() }, got
+	}
+	last, first := hold()
 	second := post(other, strings.NewReader(msg("hi")))
 	share := e.server.shares[e.server.Sessions.Find(other)]
 	until("the second request holds no share", func() bool { return len(share) == 1 || len(second) == 1 })
@@ -667,13 +675,27 @@ func TestBodySlotWait(t *testing.T) {
 		t.Fatalf("the second request, while the first body is read: %s", got)
 	case <-time.After(300 * time.Millisecond):
 	}
-	pw.Write([]byte(b[len(b)-1:]))
-	pw.Close()
-	if got := <-first; got != "200 OK" {
+	last()
+	if got := <-first; got != "200" {
 		t.Errorf("the first request: %s", got)
 	}
-	if got := <-second; got != "200 OK" {
+	if got := <-second; got != "200" {
 		t.Errorf("the second request, once the first body was read: %s", got)
+	}
+	// s2's wait runs out while s1's body is still being read
+	last, first = hold()
+	if got := <-post(other, strings.NewReader(msg("hi"))); got != "503 body_slots" {
+		t.Errorf("s2's request, while s1's body takes longer than the 1 s wait: %s, want 503 body_slots", got)
+	}
+	if len(share) != 0 {
+		t.Errorf("s2's wait for the body slot ran out, and its share is still held")
+	}
+	last()
+	if got := <-first; got != "200" {
+		t.Errorf("s1's request: %s", got)
+	}
+	if got := <-post(other, strings.NewReader(msg("hi"))); got != "200" {
+		t.Errorf("s2's next request, once s1's body was read: %s, want 200", got)
 	}
 }
 

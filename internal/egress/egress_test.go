@@ -356,18 +356,44 @@ type failWriter struct{}
 
 func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
 
-// No connect record, no tunnel (#68): the refusal is 503 audit_unavailable, and the ClientHello sent with the CONNECT
-// never reaches the echo upstream, so nothing comes back after the refusal.
+// counted is a connection that counts the bytes written to it.
+type counted struct {
+	net.Conn
+	n *atomic.Int64
+}
+
+func (c counted) Write(b []byte) (int, error) {
+	k, err := c.Conn.Write(b)
+	c.n.Add(int64(k))
+	return k, err
+}
+
+// No connect record, no tunnel (#68): the refusal is 503 audit_unavailable, the ClientHello sent with the CONNECT
+// never reaches the upstream the proxy dialed, and nothing comes back after the refusal.
 func TestProxyAuditDown(t *testing.T) {
-	h := newHarness(t, func(p *Proxy) { p.Audit = audit.New(failWriter{}) })
+	var up atomic.Int64 // the bytes the proxy writes upstream
+	h := newHarness(t, func(p *Proxy) {
+		p.Audit = audit.New(failWriter{})
+		dial := p.Dialer.dial
+		p.Dialer.dial = func(ctx context.Context, n, addr string) (net.Conn, error) {
+			c, err := dial(ctx, n, addr)
+			if err != nil {
+				return nil, err
+			}
+			return counted{c, &up}, nil
+		}
+	})
 	resp, c, br := h.connect(t, "pub.example:443", basic(h.key), record(sni("pub.example"))...)
 	defer c.Close()
 	io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode != 503 || resp.Header.Get("Agent-Gateway-Denial") != "code=audit_unavailable" {
 		t.Fatalf("%d %q, want 503 code=audit_unavailable", resp.StatusCode, resp.Header.Get("Agent-Gateway-Denial"))
 	}
-	if rest, _ := io.ReadAll(br); len(rest) != 0 {
+	if rest, _ := io.ReadAll(br); len(rest) != 0 { // to EOF: the proxy has closed the connection, so it is done with up
 		t.Fatalf("after the refusal: %q", rest)
+	}
+	if n := up.Load(); n != 0 {
+		t.Fatalf("with the audit log down, %d bytes reached the upstream", n)
 	}
 }
 
