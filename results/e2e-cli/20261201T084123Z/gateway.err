@@ -1,0 +1,10 @@
+2026/12/01 08:41:22 WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production
+2026/12/01 08:41:22 audit: opened /tmp/agent-gateway-e2e.pZ1cVa/audit.jsonl at seq 0, sha256 0000000000000000000000000000000000000000000000000000000000000000
+2026/12/01 08:41:22 gateway on tcp:127.0.0.1:18175
+2026/12/01 08:41:22 gateway on unix:/tmp/agent-gateway-e2e.pZ1cVa/gw.sock
+2026/12/01 08:41:22 proxy on tcp:127.0.0.1:18176, 1 entries
+2026/12/01 08:41:22 DENY gw_c997015a47cb6773 status=400 what=beta_header ptr=
+2026/12/01 08:41:22 DENY gw_0708e1729ffa5dfb status=400 what=beta_header ptr=
+2026/12/01 08:41:22 DENY gw_dc8ea18302e4ee08 status=400 what=beta_header ptr=
+2026/12/01 08:41:22 DENY gw_c8a0524cb683db6b status=400 what=beta_header ptr=
+2026/12/01 08:41:23 audit: closed /tmp/agent-gateway-e2e.pZ1cVa/audit.jsonl at seq 16, sha256 c7c7926692a0a7248e2f1bbc56eb88060524edf91c333e0d42aa5778934bda04

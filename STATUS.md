@@ -92,8 +92,10 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   too. The policy applies to every body that is in after it, and a request whose session ended while its body came
   is refused before the vendor gets it. A file that is no JSON, changes `max_conns`, or names the added session is
   refused whole. Evidence: `results/config/reload/` (`TestReload` timed out waiting for the reload on the base; 16
-  mutants each caught; the review's fixes, 10 mutants each caught, `review-fixes.txt`). Limit: a reload that replaces
-  a leaked key lets the streams and tunnels it opened run on, so the FAQ's steps restart `serve` too.
+  mutants each caught; the review's fixes, 10 mutants each caught, `review-fixes.txt`) and the e2e run
+  `results/e2e-cli/20261201T084123Z/`, which sends no `SIGHUP`, and whose audit log `audit verify` reads as one chain.
+  Limit: a reload that replaces a leaked key lets the streams and tunnels it opened run on, so the FAQ's steps restart
+  `serve` too.
 - **The audit log reopens on `SIGHUP`** (#19), for logrotate: 8 writers wrote through 20 moves and reopens, with the
   log's own rotation on and off, and every record whose write returned nil was in exactly one file, whole; the files
   the log rotated itself stayed under its cap. A reopen that can't open the file fails every record until it can.
