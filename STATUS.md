@@ -18,15 +18,17 @@ beta header) and #60 (a body that can't be read gets 400 and a record, and an up
 stays off stderr), each with a regression test that failed before its fix, and the test gaps #61 (the reply tests
 cover both vendors, and every line of the reply relay) and #67 (`TestCaps` needs its 408, and a stream outlives the
 body timeout). No other finding is open in
-[milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Of what warmpool's egress needs, #85, #83, #15, #82
-and #97 are done: the audit log rotates under `audit_max_bytes` and `audit_keep`, so its size is bounded
-(`results/audit/rotation/`); a DNS answer that is one of the box's own addresses, in the network of one of its global
-addresses, or in the new `deny_prefixes` is refused (`results/egress/own-addrs/`); on Linux, an admin socket adds,
-revokes and lists sessions while the gateway runs (`results/session/admin-socket/`, `results/audit/forbid-count/bench.txt`);
-with `session_dir`, each session added there gets its own two sockets, which take only its key
-(`results/session/session-sockets/`); and those sockets bound the records their refusals and alerts write
-(`results/session/deny-bounds/`). Its `hello` lists `admin`, `body_shares` and `own_addrs`, then `session_sockets` with
-`session_dir`, and `deny_bounds` with `audit_max_bytes` too: every feature warmpool's egress design asks of it.
+[milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). #98, found while testing #85, is fixed too: the
+proxy's refusals with no session, such as a 407 to a CONNECT with no key, are under the model API's quota on refusals
+before a session, so a flood of them no longer turns the audit log over (`results/egress/refusal-quota/`). Of what
+warmpool's egress needs, #85, #83, #15, #82 and #97 are done: the audit log rotates under `audit_max_bytes` and
+`audit_keep`, so its size is bounded (`results/audit/rotation/`); a DNS answer that is one of the box's own addresses,
+in the network of one of its global addresses, or in the new `deny_prefixes` is refused (`results/egress/own-addrs/`);
+on Linux, an admin socket adds, revokes and lists sessions while the gateway runs (`results/session/admin-socket/`,
+`results/audit/forbid-count/bench.txt`); with `session_dir`, each session added there gets its own two sockets, which
+take only its key (`results/session/session-sockets/`); and those sockets bound the records their refusals and alerts
+write (`results/session/deny-bounds/`). Its `hello` lists `admin`, `body_shares` and `own_addrs`, then `session_sockets`
+with `session_dir`, and `deny_bounds` with `audit_max_bytes` too: every feature warmpool's egress design asks of it.
 Work is tracked in issues and on the project board; the wiki is synced from `docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)

@@ -139,7 +139,7 @@ It runs in the foreground and logs to stderr, with times in UTC:
 2026/11/30 06:06:35 proxy on tcp:127.0.0.1:18121, 3 entries
 ```
 
-- Each refused model request adds a `DENY` line. Past 10 a second, refusals with no known session key share one `DENY suppressed=` line a second.
+- Each refused model request adds a `DENY` line. Past 10 at once and then 10 a second, refusals with no known session key share one `DENY suppressed=` line a second. The proxy's refusals with no key share one `proxy: DENY suppressed=` line a second.
 - Ctrl-C, or SIGTERM, stops the gateway within 10 s. It closes every listener and the idle model-API connections at once, gives model requests in flight up to 10 s, then cuts what is left, tunnels included. It writes a `stop` record to the audit log.
 - Run one `serve` per socket path. A second `serve` on a Unix socket path that a running gateway serves stops with `<path> is in use: another listener serves it`, and leaves that socket alone.
 

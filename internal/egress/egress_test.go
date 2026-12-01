@@ -727,6 +727,111 @@ func TestProxySessionSocketQuotas(t *testing.T) {
 	}
 }
 
+// The proxy's refusals with no session are under the model API's quota on refusals before a session (#98): 10,000
+// CONNECTs with no key, from 32 clients as fast as they go, leave PreSessionPerSec records at once and as many a second
+// after, plus one suppressed record a second that counts the rest, every one. A CONNECT with the session's key during
+// the flood is served at once, and the session's refusals are no part of the quota: 20 of them, during the flood, get
+// 20 records. With require_session false, the refusals of requests with no key, here 2,000 plain-HTTP GETs, are under
+// the same quota.
+func TestProxyRefusalQuota(t *testing.T) {
+	for _, tc := range []struct {
+		require bool
+		total   int
+		req     string
+		status  int
+		code    string
+	}{
+		{true, 10000, "CONNECT pub.example:443 HTTP/1.1\r\nHost: pub.example:443\r\n\r\n", 407, "proxy_auth"},
+		{false, 2000, "GET http://pub.example/ HTTP/1.1\r\nHost: pub.example\r\n\r\n", 405, "plain_http"},
+	} {
+		// MaxConns: room for every client's head, so the proxy closes none of them
+		h := newHarness(t, func(p *Proxy) { p.MaxConns, p.RequireSession = 64, tc.require })
+		var sent, refused, odd atomic.Int64
+		start := time.Now()
+		var wg sync.WaitGroup
+		for range 32 {
+			wg.Go(func() {
+				for sent.Add(1) <= int64(tc.total) {
+					c, err := net.Dial("tcp", h.addr)
+					if err != nil {
+						odd.Add(1)
+						continue
+					}
+					c.SetDeadline(time.Now().Add(5 * time.Second))
+					io.WriteString(c, tc.req)
+					br := bufio.NewReader(c)
+					if resp, err := http.ReadResponse(br, &http.Request{Method: strings.Fields(tc.req)[0]}); err == nil && resp.StatusCode == tc.status {
+						io.Copy(io.Discard, br) // to EOF: the proxy closes first, so the TIME_WAIT is its side's, not a client port's
+						refused.Add(1)
+					} else {
+						odd.Add(1)
+					}
+					c.Close()
+				}
+			})
+		}
+		var took time.Duration
+		if tc.require { // the session's CONNECT, once the flood is going
+			for refused.Load() < int64(tc.total/5) && time.Since(start) < 10*time.Second {
+				time.Sleep(time.Millisecond)
+			}
+			t0 := time.Now()
+			msg := append(record(sni("pub.example")), "the session's tunnel"...)
+			resp, c, br := h.connect(t, "pub.example:443", basic(h.key), msg...)
+			got := make([]byte, len(msg))
+			_, err := io.ReadFull(br, got)
+			took = time.Since(t0)
+			c.Close()
+			if resp.StatusCode != 200 || err != nil || !bytes.Equal(got, msg) || took > time.Second {
+				t.Errorf("the session's CONNECT during the flood: %d, echo %v, in %v; want 200 and its bytes back within 1 s", resp.StatusCode, err, took)
+			}
+			for range 20 {
+				resp, c, _ := h.connect(t, "evil.example:443", basic(h.key))
+				c.Close()
+				if resp.StatusCode != 403 {
+					t.Errorf("the session's CONNECT to a host not allowed, during the flood: %d", resp.StatusCode)
+				}
+			}
+		}
+		wg.Wait()
+		elapsed := time.Since(start)
+		h.p.Flush()
+		var records, counted, supp, session int
+		for _, ln := range strings.Split(strings.TrimSpace(h.log.String()), "\n") {
+			var r struct {
+				Type, Decision, Code string
+				Session              *string
+				Suppressed           int
+			}
+			json.Unmarshal([]byte(ln), &r)
+			switch {
+			case r.Type == "connect" && r.Suppressed > 0:
+				supp++
+				counted += r.Suppressed
+			case r.Type == "connect" && r.Decision == "deny" && r.Code == tc.code && r.Session != nil && *r.Session == "":
+				records++
+			case r.Type == "connect" && r.Decision == "deny" && r.Code == "not_allowlisted" && r.Session != nil && *r.Session == "s1":
+				session++
+			}
+		}
+		most := audit.PreSessionPerSec + int(elapsed.Seconds()*audit.PreSessionPerSec) + 1 // at once, then a second, and an edge
+		t.Logf("require_session %v: %d refusals %s with no key in %v, %d other outcomes: %d records and %d suppressed records "+
+			"that count %d more; the session's CONNECT served in %v", tc.require, refused.Load(), tc.code, elapsed.Round(time.Millisecond),
+			odd.Load(), records, supp, counted, took.Round(time.Millisecond))
+		if odd.Load() != 0 || refused.Load() != int64(tc.total) || records+counted != tc.total {
+			t.Errorf("require_session %v: %d refusals, %d other outcomes: %d records plus %d counted; want %d, none, and every "+
+				"refusal counted", tc.require, refused.Load(), odd.Load(), records, counted, tc.total)
+		}
+		if want := map[bool]int{true: 20}[tc.require]; session != want {
+			t.Errorf("require_session %v: %d records of the session's refusals during the flood, want %d", tc.require, session, want)
+		}
+		if records > most || supp > int(elapsed.Seconds())+2 {
+			t.Errorf("require_session %v: %d records and %d suppressed records in %v; want at most %d and %d", tc.require, records,
+				supp, elapsed, most, int(elapsed.Seconds())+2)
+		}
+	}
+}
+
 type failWriter struct{}
 
 func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }

@@ -1,0 +1,12 @@
+# e2e-cli run 20261201T053236Z
+claude 2.1.333 exit 0; codex 0.172.0 exit 0
+real anthropic key fingerprint ok:6d132da5, real openai key ok:05059439
+upstream requests by vendor and key verdict:
+   2 anthropic	POST	/v1/messages	ok:6d132da5
+   3 openai	POST	/v1/responses	ok:05059439
+gateway audit records by type, decision and what:
+   5 llm	allow		
+   4 llm	deny	beta_header	
+   5 llm_end			ok
+   1 start			
+   1 stop			

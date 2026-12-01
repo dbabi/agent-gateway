@@ -120,19 +120,23 @@ func TestServe(t *testing.T) {
 		t.Fatalf("TLS in the tunnel: %v %v", resp, err)
 	}
 	pc.Close()
-	// 30 refusals before a session, past the 10 a second that get a record each: the count of the rest is written
-	// before the stop record, not by a timer that never fires once serve returns
-	for range 30 {
-		conn, err := net.Dial("tcp", tcp)
-		if err != nil {
-			t.Fatal(err)
+	// 30 refusals before a session on the gateway, and 30 with no session on the proxy (#98), past the 10 at once that
+	// get a record each: the count of the rest is written before the stop record, not by a timer that never fires once
+	// serve returns
+	for _, req := range []struct{ addr, head string }{{tcp, "GET /x HTTP/1.1\r\nHost: gw\r\n\r\n"},
+		{addrs["tcp"][1], "CONNECT registry.test:443 HTTP/1.1\r\nHost: registry.test:443\r\n\r\n"}} {
+		for range 30 {
+			conn, err := net.Dial("tcp", req.addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn.SetDeadline(time.Now().Add(5 * time.Second))
+			io.WriteString(conn, req.head)
+			if _, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: strings.Fields(req.head)[0]}); err != nil {
+				t.Fatalf("%s: %v", strings.Fields(req.head)[0], err)
+			}
+			conn.Close()
 		}
-		conn.SetDeadline(time.Now().Add(5 * time.Second))
-		io.WriteString(conn, "GET /x HTTP/1.1\r\nHost: gw\r\n\r\n")
-		if _, err := http.ReadResponse(bufio.NewReader(conn), nil); err != nil {
-			t.Fatalf("GET /x: %v", err)
-		}
-		conn.Close()
 	}
 	cancel()
 	select {
@@ -149,7 +153,7 @@ func TestServe(t *testing.T) {
 	if bytes.Contains(log, []byte(key)) || bytes.Contains(log, []byte(realKey)) {
 		t.Error("the audit log holds a key")
 	}
-	counted := 0
+	counted := map[string]int{}
 	for _, ln := range bytes.Split(log, []byte("\n")) {
 		var r struct {
 			Type, Decision, Session string
@@ -159,12 +163,13 @@ func TestServe(t *testing.T) {
 		if r.Type == "stop" {
 			break
 		}
-		if r.Type == "llm" && r.Decision == "deny" && r.Session == "" {
-			counted += max(r.Suppressed, 1)
+		if r.Decision == "deny" && r.Session == "" {
+			counted[r.Type] += max(r.Suppressed, 1)
 		}
 	}
-	if counted != 30 {
-		t.Errorf("the audit log counts %d refusals before a session ahead of its stop record, want 30", counted)
+	if counted["llm"] != 30 || counted["connect"] != 30 {
+		t.Errorf("the audit log counts %d refusals before a session and %d proxy refusals with no session ahead of its stop "+
+			"record, want 30 each", counted["llm"], counted["connect"])
 	}
 }
 
