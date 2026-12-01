@@ -1,0 +1,108 @@
+# Issue #10, second pass: one Scanner over 4 MiB of text made to cost the views the most, on a263dd2 and after this
+# change, in turns (before, after, three times), so the load hits both alike: one byte, or a short unit, again and
+# again. The loops a view reads a piece with have no branch, but the 0x rule, the line starts and the dump marks still
+# cost a step each, so these inputs look for a pace that falls off a cliff. None does: each ran 0.93 to 6.1 times as
+# fast as before, the one below 1 (b64) within the noise of its other turns. An earlier cut of this change read 4 MiB of
+# newlines at half the old pace, 97 to 103 MB/s: the numbered view's read of the lines' starts called IndexByte once a
+# line, and now reads a line's first byte with no call.
+#
+# The benchmark is a scratch file, copied into internal/canary/ of each tree to build its test binary, then removed:
+#
+#   package canary
+#
+#   import (
+#   	"bytes"
+#   	"strings"
+#   	"testing"
+#   )
+#
+#   // BenchmarkPatho is one Scanner over 4 MiB of each kind of adversarial text.
+#   func BenchmarkPatho(b *testing.B) {
+#   	c := Mint()
+#   	for name, unit := range map[string]string{"x": "x", "0x": "0x", "nl": "\n", "colon": ":", "pipe": "|", "plus": "+",
+#   		"digits-nl": "12\n", "b64": "QUJDRA+/xyz0x09", "space-nl": " \n"} {
+#   		data := bytes.Repeat([]byte(unit), 4<<20/len(unit))
+#   		b.Run(strings.ReplaceAll(name, " ", "-"), func(b *testing.B) {
+#   			b.SetBytes(int64(len(data)))
+#   			for b.Loop() {
+#   				if Scan(data, c) {
+#   					b.Fatal("hit")
+#   				}
+#   			}
+#   		})
+#   	}
+#   }
+#
+#   go test -c -o patho-<side>.test ./internal/canary/
+#   for s in before after before after before after; do
+#     ./patho-$s.test -test.run '^$' -test.bench BenchmarkPatho -test.benchtime 300ms -test.count 1 | grep '^Bench' | sort | sed "s/^/$s /"
+#   done
+#
+# go1.26.11 darwin/arm64, Apple M5 Pro, at 2026-12-01T07:27Z, load average 17.4 before and 21.0 after. Fake canary
+# (canary.Mint) only.
+
+before BenchmarkPatho/0x-18            	      28	  12387482 ns/op	 338.59 MB/s
+before BenchmarkPatho/b64-18           	      43	   8723522 ns/op	 480.80 MB/s
+before BenchmarkPatho/colon-18         	      15	  22892178 ns/op	 183.22 MB/s
+before BenchmarkPatho/digits-nl-18     	      14	  26112619 ns/op	 160.62 MB/s
+before BenchmarkPatho/nl-18            	      14	  23696946 ns/op	 177.00 MB/s
+before BenchmarkPatho/pipe-18          	      13	  27343513 ns/op	 153.39 MB/s
+before BenchmarkPatho/plus-18          	      48	   6883594 ns/op	 609.32 MB/s
+before BenchmarkPatho/space-nl-18      	      15	  23328867 ns/op	 179.79 MB/s
+before BenchmarkPatho/x-18  	      24	  13895120 ns/op	 301.85 MB/s
+after BenchmarkPatho/0x-18 	      49	   6905639 ns/op	 607.37 MB/s
+after BenchmarkPatho/b64-18               	      48	   8724307 ns/op	 480.76 MB/s
+after BenchmarkPatho/colon-18             	      27	  12372665 ns/op	 339.00 MB/s
+after BenchmarkPatho/digits-nl-18         	      46	   8136889 ns/op	 515.47 MB/s
+after BenchmarkPatho/nl-18                	      99	   3885155 ns/op	1079.57 MB/s
+after BenchmarkPatho/pipe-18              	      22	  16170672 ns/op	 259.38 MB/s
+after BenchmarkPatho/plus-18              	     100	   3945024 ns/op	1063.19 MB/s
+after BenchmarkPatho/space-nl-18          	      45	   7029771 ns/op	 596.65 MB/s
+after BenchmarkPatho/x-18                 	     100	   3246672 ns/op	1291.88 MB/s
+before BenchmarkPatho/0x-18            	      28	  11485412 ns/op	 365.19 MB/s
+before BenchmarkPatho/b64-18           	      38	  11936057 ns/op	 351.40 MB/s
+before BenchmarkPatho/colon-18         	      14	  22839512 ns/op	 183.64 MB/s
+before BenchmarkPatho/digits-nl-18     	      14	  28829095 ns/op	 145.49 MB/s
+before BenchmarkPatho/nl-18            	      15	  20395325 ns/op	 205.65 MB/s
+before BenchmarkPatho/pipe-18          	      13	  26146096 ns/op	 160.42 MB/s
+before BenchmarkPatho/plus-18          	      54	   6854191 ns/op	 611.93 MB/s
+before BenchmarkPatho/space-nl-18      	      14	  25928560 ns/op	 161.76 MB/s
+before BenchmarkPatho/x-18  	      22	  14909894 ns/op	 281.31 MB/s
+after BenchmarkPatho/0x-18 	      48	   7844985 ns/op	 534.65 MB/s
+after BenchmarkPatho/b64-18          	      52	   7221885 ns/op	 580.78 MB/s
+after BenchmarkPatho/colon-18        	      25	  14048173 ns/op	 298.57 MB/s
+after BenchmarkPatho/digits-nl-18    	      42	   9658966 ns/op	 434.24 MB/s
+after BenchmarkPatho/nl-18 	      68	   4988966 ns/op	 840.72 MB/s
+after BenchmarkPatho/pipe-18         	      19	  16832434 ns/op	 249.18 MB/s
+after BenchmarkPatho/plus-18         	      85	   4064696 ns/op	1031.89 MB/s
+after BenchmarkPatho/space-nl-18     	      37	   9146171 ns/op	 458.59 MB/s
+after BenchmarkPatho/x-18            	      90	   5607884 ns/op	 747.93 MB/s
+before BenchmarkPatho/0x-18 	      30	  13259421 ns/op	 316.33 MB/s
+before BenchmarkPatho/b64-18           	      38	   8625487 ns/op	 486.27 MB/s
+before BenchmarkPatho/colon-18         	      14	  29067107 ns/op	 144.30 MB/s
+before BenchmarkPatho/digits-nl-18     	      13	  27695561 ns/op	 151.44 MB/s
+before BenchmarkPatho/nl-18            	      15	  22164439 ns/op	 189.24 MB/s
+before BenchmarkPatho/pipe-18          	      13	  28458413 ns/op	 147.38 MB/s
+before BenchmarkPatho/plus-18          	      48	   7308001 ns/op	 573.93 MB/s
+before BenchmarkPatho/space-nl-18      	      13	  24640641 ns/op	 170.22 MB/s
+before BenchmarkPatho/x-18             	      25	  16346843 ns/op	 256.58 MB/s
+after BenchmarkPatho/0x-18            	      49	   8713156 ns/op	 481.38 MB/s
+after BenchmarkPatho/b64-18           	      37	   9298130 ns/op	 451.09 MB/s
+after BenchmarkPatho/colon-18         	      25	  15773763 ns/op	 265.90 MB/s
+after BenchmarkPatho/digits-nl-18     	      40	  10283756 ns/op	 407.86 MB/s
+after BenchmarkPatho/nl-18 	      72	   5719299 ns/op	 733.36 MB/s
+after BenchmarkPatho/pipe-18          	      18	  19429470 ns/op	 215.87 MB/s
+after BenchmarkPatho/plus-18          	      70	   5229300 ns/op	 802.08 MB/s
+after BenchmarkPatho/space-nl-18      	      39	   9306224 ns/op	 450.70 MB/s
+after BenchmarkPatho/x-18  	      73	   5685341 ns/op	 737.74 MB/s
+
+## each turn, after / before
+BenchmarkPatho/0x             1.46 to  1.79 times
+BenchmarkPatho/b64            0.93 to  1.65 times
+BenchmarkPatho/colon          1.63 to  1.85 times
+BenchmarkPatho/digits-nl      2.69 to  3.21 times
+BenchmarkPatho/nl             3.88 to  6.10 times
+BenchmarkPatho/pipe           1.46 to  1.69 times
+BenchmarkPatho/plus           1.40 to  1.74 times
+BenchmarkPatho/space-nl       2.65 to  3.32 times
+BenchmarkPatho/x              2.66 to  4.28 times

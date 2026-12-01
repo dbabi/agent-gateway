@@ -1,0 +1,86 @@
+# go version go1.26.11 darwin/arm64; the tree at HEAD 56b2303, merging b175544
+== reload-drops-policy: internal/session/session.go, sed 's/Canaries: n.Canaries, Policy: n.Policy, fixed: true/Canaries: n.Canaries, fixed: true/'; go test -run 'TestStoreReloadPolicy' ./internal/session/
+   321c321
+   < 			ns := &Session{Name: n.Name, Key: n.Key, Canaries: n.Canaries, Policy: n.Policy, fixed: true}
+   ---
+   > 			ns := &Session{Name: n.Name, Key: n.Key, Canaries: n.Canaries, fixed: true}
+--- FAIL: TestStoreReloadPolicy (0.00s)
+    session_test.go:450: the session given another policy: missing, the same session, or without the file's policy
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/session	0.160s
+FAIL
+== reload-drops-policy: internal/session/session.go, sed 's/Canaries: n.Canaries, Policy: n.Policy, fixed: true/Canaries: n.Canaries, fixed: true/'; go test -run 'TestReloadPolicy' ./internal/gateway/
+   321c321
+   < 			ns := &Session{Name: n.Name, Key: n.Key, Canaries: n.Canaries, Policy: n.Policy, fixed: true}
+   ---
+   > 			ns := &Session{Name: n.Name, Key: n.Key, Canaries: n.Canaries, fixed: true}
+--- FAIL: TestReloadPolicy (0.01s)
+    gateway_test.go:1214: a URL image whose body came in after a reload gave s1 a policy that closes URL images: 200, and the vendor got 1 requests; want 403 url_field and none
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.274s
+FAIL
+== reload-ignores-policy: internal/session/session.go, sed 's/reflect.DeepEqual(n.Policy, s.Policy)/reflect.DeepEqual(n.Policy, n.Policy)/'; go test -run 'TestStoreReloadPolicy' ./internal/session/
+   300c300
+   < 			if slices.Equal(n.Canaries, s.Canaries) && reflect.DeepEqual(n.Policy, s.Policy) {
+   ---
+   > 			if slices.Equal(n.Canaries, s.Canaries) && reflect.DeepEqual(n.Policy, n.Policy) {
+--- FAIL: TestStoreReloadPolicy (0.00s)
+    session_test.go:446: the session the file gives no policy now: missing, or it keeps a policy of its own
+    session_test.go:450: the session given another policy: missing, the same session, or without the file's policy
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/session	0.163s
+FAIL
+== reload-ignores-policy: internal/session/session.go, sed 's/reflect.DeepEqual(n.Policy, s.Policy)/reflect.DeepEqual(n.Policy, n.Policy)/'; go test -run 'TestReloadPolicy' ./internal/gateway/
+   300c300
+   < 			if slices.Equal(n.Canaries, s.Canaries) && reflect.DeepEqual(n.Policy, s.Policy) {
+   ---
+   > 			if slices.Equal(n.Canaries, s.Canaries) && reflect.DeepEqual(n.Policy, n.Policy) {
+--- FAIL: TestReloadPolicy (0.01s)
+    gateway_test.go:1214: a URL image whose body came in after a reload gave s1 a policy that closes URL images: 200, and the vendor got 1 requests; want 403 url_field and none
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.262s
+FAIL
+== reload-policy-by-pointer: internal/session/session.go, sed 's/reflect.DeepEqual(n.Policy, s.Policy)/reflect.ValueOf(n.Policy).Pointer() == reflect.ValueOf(s.Policy).Pointer()/'; go test -run 'TestStoreReloadPolicy' ./internal/session/
+   300c300
+   < 			if slices.Equal(n.Canaries, s.Canaries) && reflect.DeepEqual(n.Policy, s.Policy) {
+   ---
+   > 			if slices.Equal(n.Canaries, s.Canaries) && reflect.ValueOf(n.Policy).Pointer() == reflect.ValueOf(s.Policy).Pointer() {
+--- FAIL: TestStoreReloadPolicy (0.00s)
+    session_test.go:443: the session whose policy has the same fields was replaced
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/session	0.186s
+FAIL
+== policy-of-start-session: internal/gateway/gateway.go, sed 's/if ss := s.Sessions.Find(k); ss != nil \&\& ss.Policy != nil {/if ss := q.session; ss != nil \&\& ss.Policy != nil {/'; go test -run 'TestReloadPolicy|TestSessionPolicy' ./internal/gateway/
+   250c250
+   < 			if ss := s.Sessions.Find(k); ss != nil && ss.Policy != nil {
+   ---
+   > 			if ss := q.session; ss != nil && ss.Policy != nil {
+--- FAIL: TestReloadPolicy (0.00s)
+    gateway_test.go:1214: a URL image whose body came in after a reload gave s1 a policy that closes URL images: 200, and the vendor got 1 requests; want 403 url_field and none
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.265s
+FAIL
+== no-session-policy: internal/gateway/gateway.go, sed 's/if ss := s.Sessions.Find(k); ss != nil \&\& ss.Policy != nil {/if ss := s.Sessions.Find(k); ss != nil \&\& false {/'; go test -run 'TestReloadPolicy|TestSessionPolicy' ./internal/gateway/
+   250c250
+   < 			if ss := s.Sessions.Find(k); ss != nil && ss.Policy != nil {
+   ---
+   > 			if ss := s.Sessions.Find(k); ss != nil && false {
+--- FAIL: TestSessionPolicy (0.01s)
+    gateway_test.go:598: web_search opened for wp-1: wp-1's request: 403 server_tool, reached the upstream false; want 200
+    gateway_test.go:598: web_fetch's beta opened for wp-1: wp-1's request: 400 beta_header, reached the upstream false; want 200
+    gateway_test.go:598: web_search closed for wp-1: wp-1's request: 200, reached the upstream true; want 403 server_tool
+--- FAIL: TestReloadPolicy (0.01s)
+    gateway_test.go:1214: a URL image whose body came in after a reload gave s1 a policy that closes URL images: 200, and the vendor got 1 requests; want 403 url_field and none
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.259s
+FAIL
+== policies-reloadable: internal/config/config.go, sed 's/"Sessions", "Policy", "Caps"/"Sessions", "Policy", "Policies", "Caps"/'; go test -run 'TestReloadable' ./internal/config/
+   144c144
+   < var reloads = []string{"Sessions", "Policy", "Caps", "ProxyAllow", "ProxyIdle", "Warnings"}
+   ---
+   > var reloads = []string{"Sessions", "Policy", "Policies", "Caps", "ProxyAllow", "ProxyIdle", "Warnings"}
+--- FAIL: TestReloadable (0.00s)
+    config_test.go:512: "policies":{"closed":{}},"policy":{: <nil>, want a refusal that names Policies
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/config	0.203s
+FAIL

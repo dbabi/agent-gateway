@@ -1,0 +1,174 @@
+# Mutants of the #17 fix. Each swaps one piece of code, exactly once, runs the named tests (go test -count=1, no -race)
+# and puts the file back: /tmp/agent-gateway-fix-ops/mut.py with the list in mut17.json. The lines under a mutant are
+# its failing tests' output, trimmed. All 16 are caught. Apple M5 Pro, go1.26.11 darwin/arm64, on a host shared with
+# other agents' builds (load averages 20 to 46).
+
+## 1. a request reads the reply cap live, not the one it started with: caught
+# internal/gateway/gateway.go: 'case seen > q.caps.MaxReply:'
+#   -> 'case func() bool { s.mu.Lock(); defer s.mu.Unlock(); return seen > s.Caps.MaxReply }():'
+# go test -count=1 -run '^TestReload$' ./cmd/agent-gateway/
+--- FAIL: TestReload (0.74s)
+reload_test.go:322: the held stream after the reloads: 3 more bytes, unexpected EOF; want its second event and a clean end
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	1.472s
+FAIL
+
+## 2. Server.Reload keeps the old policy: caught
+# internal/gateway/gateway.go: 's.Policy, s.Caps = p, c'
+#   -> 's.Caps = c'
+# go test -count=1 -run '^TestReload$' ./cmd/agent-gateway/
+--- FAIL: TestReload (0.71s)
+reload_test.go:293: after the reload, a URL image: 403, want 200
+reload_test.go:312: after refused reload 1, a URL image: 403, want 200
+reload_test.go:312: after refused reload 2, a URL image: 403, want 200
+reload_test.go:312: after refused reload 3, a URL image: 403, want 200
+FAIL
+
+## 3. Server.Reload keeps the old caps: caught
+# internal/gateway/gateway.go: 's.Policy, s.Caps = p, c'
+#   -> 's.Policy = p'
+# go test -count=1 -run '^TestReload$' ./cmd/agent-gateway/
+--- FAIL: TestReload (0.15s)
+reload_test.go:293: after the reload, a 3 KB body: 200, want 413
+reload_test.go:293: after the reload, a new stream of 1.3 KB past the reply cap of 1000 bytes: 1442 bytes, <nil>; want it cut
+reload_test.go:312: after refused reload 1, a 3 KB body: 200, want 413
+reload_test.go:312: after refused reload 1, a new stream of 1.3 KB past the reply cap of 1000 bytes: 1442 bytes, <nil>; want it cut
+reload_test.go:312: after refused reload 2, a 3 KB body: 200, want 413
+
+## 4. Proxy.Reload keeps the old allowlist: caught
+# internal/egress/proxy.go: 'p.Allow, p.Idle = allow, idle'
+#   -> 'p.Idle = idle'
+# go test -count=1 -run '^TestReload$' ./cmd/agent-gateway/
+--- FAIL: TestReload (0.70s)
+reload_test.go:293: after the reload, s2's CONNECT to registry one: 200, want 403
+reload_test.go:293: after the reload, s2's CONNECT to registry two: 403, want 200
+reload_test.go:293: after the reload, wp-1's CONNECT to registry two on its own proxy.sock: 403, want 200
+reload_test.go:312: after refused reload 1, s2's CONNECT to registry one: 200, want 403
+reload_test.go:312: after refused reload 1, s2's CONNECT to registry two: 403, want 200
+
+## 5. reload skips the session sockets' proxy: caught
+# cmd/agent-gateway/main.go: 'proxies = append(proxies, socks.proxy)'
+#   -> ''
+# go test -count=1 -run '^TestReload$' ./cmd/agent-gateway/
+--- FAIL: TestReload (0.70s)
+reload_test.go:293: after the reload, wp-1's CONNECT to registry two on its own proxy.sock: 403, want 200
+reload_test.go:312: after refused reload 1, wp-1's CONNECT to registry two on its own proxy.sock: 403, want 200
+reload_test.go:312: after refused reload 2, wp-1's CONNECT to registry two on its own proxy.sock: 403, want 200
+reload_test.go:312: after refused reload 3, wp-1's CONNECT to registry two on its own proxy.sock: 403, want 200
+FAIL
+
+## 6. Store.Reload ends the added sessions too: caught
+# internal/session/session.go: 'if !s.fixed {\n\t\t\tcontinue\n\t\t}\n\t\tif n := from.by[name]'
+#   -> 'if n := from.by[name]'
+# go test -count=1 -run '^(TestReload|TestStoreReload)$' ./internal/session/ ./cmd/agent-gateway/
+--- FAIL: TestStoreReload (0.00s)
+session_test.go:333: after the reload: a kept or added session was replaced, a new one is missing, or the dropped one is found
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/session	0.692s
+--- FAIL: TestReload (5.27s)
+reload_test.go:293: after the reload, wp-1's request: 401, want 200
+
+## 7. Store.Reload takes a name an added session holds: caught
+# internal/session/session.go: 'if s := st.by[name]; s != nil && !s.fixed {\n\t\t\treturn nil, fmt.Errorf("session %s: the name is taken", name)\n\t\t}'
+#   -> ''
+# go test -count=1 -run '^TestStoreReload$' ./internal/session/
+--- FAIL: TestStoreReload (0.00s)
+session_test.go:314: an added session's name: held 0, <nil>; want a refusal that quotes no value
+session_test.go:318: a refused reload changed the store
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/session	0.278s
+FAIL
+
+## 8. Store.Reload takes a tomb's value: caught
+# internal/session/session.go: '!(o.fixed && st.by[o.Name] == o)'
+#   -> '!o.fixed'
+# go test -count=1 -run '^TestStoreReload$' ./internal/session/
+--- FAIL: TestStoreReload (0.00s)
+session_test.go:370: a tomb's key: <nil>, want used twice
+session_test.go:370: a tomb's canary: <nil>, want used twice
+session_test.go:375: the Sweep after TombTTL dropped 4 values, want the two the reload dropped
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/session	0.204s
+
+## 9. Store.Reload leaves no tomb: caught
+# internal/session/session.go: 'if ended {\n\t\t\tst.tombs'
+#   -> 'if ended && false {\n\t\t\tst.tombs'
+# go test -count=1 -run '^TestStoreReload$' ./internal/session/
+--- FAIL: TestStoreReload (0.00s)
+session_test.go:375: the Sweep after TombTTL dropped 0 values, want the two the reload dropped
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/session	0.211s
+FAIL
+
+## 10. Store.Reload replaces an unchanged session: caught
+# internal/session/session.go: 'n != nil && n.Key == s.Key && slices.Equal(n.Canaries, s.Canaries)'
+#   -> 'false && n != nil'
+# go test -count=1 -run '^TestStoreReload$' ./internal/session/
+--- FAIL: TestStoreReload (0.00s)
+session_test.go:333: after the reload: a kept or added session was replaced, a new one is missing, or the dropped one is found
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/session	0.189s
+FAIL
+
+## 11. Store.Reload keeps the old session caps: caught
+# internal/session/session.go: 'st.llm.Store(from.llm.Load())'
+#   -> ''
+# go test -count=1 -run '^TestStoreReload$' ./internal/session/
+--- FAIL: TestStoreReload (0.00s)
+session_test.go:346: a session at its new cap took a request slot
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/session	0.176s
+FAIL
+
+## 12. reload unforbids the old sessions' values at once, the ended one's too, as if it left no tomb: caught
+# cmd/agent-gateway/main.go: 'var held []string'
+#   -> 'for _, s := range cur.Sessions.All() {\n\t\t\tdefer al.Unforbid(s.Secrets()...)\n\t\t}\n\t\tvar held []string'
+# go test -count=1 -run '^TestReload$' ./cmd/agent-gateway/
+--- FAIL: TestReload (0.69s)
+reload_test.go:329: the audit log holds a key
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	1.217s
+FAIL
+
+## 15. reload unforbids the live sessions' values after the reload: caught
+# cmd/agent-gateway/main.go: 'al.Unforbid(held...)'
+#   -> 'for _, s := range cur.Sessions.All() {\n\t\t\t\tal.Unforbid(s.Secrets()...)\n\t\t\t}\n\t\t\tal.Unforbid(held...)'
+# go test -count=1 -run '^TestReload$' ./cmd/agent-gateway/
+--- FAIL: TestReload (0.70s)
+reload_test.go:329: the audit log holds a key
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	1.270s
+FAIL
+
+## 16. reload never forbids the file's values: caught
+# cmd/agent-gateway/main.go: 'al.Forbid(vals...) //'
+#   -> '_ = vals //'
+# go test -count=1 -run '^TestReload$' ./cmd/agent-gateway/
+--- FAIL: TestReload (0.72s)
+reload_test.go:329: the audit log holds a key
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	1.363s
+FAIL
+
+## 13. Reloadable passes any change: caught
+# internal/config/config.go: 'if !slices.Contains(reloads, f.Name) &&'
+#   -> 'if false && !slices.Contains(reloads, f.Name) &&'
+# go test -count=1 -run '^(TestReloadable|TestReload)$' ./internal/config/ ./cmd/agent-gateway/
+--- FAIL: TestReloadable (0.00s)
+config_test.go:444: "127.0.0.1:18122": <nil>, want a refusal that names Listen
+config_test.go:444: "session_requests":2,"max_conns":3: <nil>, want a refusal that names MaxConns
+config_test.go:444: "session_requests":2,"session_sockets_conns":3: <nil>, want a refusal that names SocketsConns
+config_test.go:444: "audit_keep":999: <nil>, want a refusal that names AuditKeep
+config_test.go:444: "key_env":"O_KEY": <nil>, want a refusal that names Upstreams
+
+## 14. a lower session cap counts only the requests after it: caught
+# internal/session/session.go: 'if s.n.Add(1) > s.most.Load() {'
+#   -> 'if s.n.Add(1) > s.most.Load()+1 {'
+# go test -count=1 -run '^TestStoreReload$' ./internal/session/
+--- FAIL: TestStoreReload (0.00s)
+session_test.go:346: a session at its new cap took a request slot
+session_test.go:360: keep: 4 tunnel slots, want the new cap, 3
+session_test.go:360: wp-1: 4 tunnel slots, want the new cap, 3
+session_test.go:360: new: 4 tunnel slots, want the new cap, 3
+FAIL
+

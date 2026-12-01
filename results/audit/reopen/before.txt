@@ -1,0 +1,25 @@
+# go test  -count=1 -run '^TestHangupReopensAuditLog$' -v -overlay /tmp/agent-gateway-fix-ops/before19/overlay.json ./cmd/agent-gateway/
+# before the fix: this branch's tests, with -overlay /tmp/agent-gateway-fix-ops/before19/overlay.json mapping
+# cmd/agent-gateway/main.go and internal/audit/audit.go to their versions at 67ab3ae, the #17 commit, which takes a
+# SIGHUP for the config alone. The log stays on the file it opened, which the test moved, so nothing is made at
+# audit_log's path. Lines the gateway logs are left out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages  93.37 125.28 90.25 
+=== RUN   TestHangupReopensAuditLog
+    reopen_test.go:103: 5 s after SIGHUP there is no file at audit_log's path: the gateway still writes the moved one, which now holds 5 records
+--- FAIL: TestHangupReopensAuditLog (5.02s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	5.737s
+FAIL
+# exit 1
+
+# go test  -count=1 -run '^TestReopen$' -v -overlay /tmp/agent-gateway-fix-ops/before19/overlay.json ./internal/audit/
+# the audit package's tests on the same base do not build: the log there has no Reopen.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages  91.49 123.28 90.14 
+# github.com/dbabi/agent-gateway/internal/audit [github.com/dbabi/agent-gateway/internal/audit.test]
+internal/audit/audit_test.go:316:17: l.Reopen undefined (type *Log has no field or method Reopen)
+internal/audit/audit_test.go:381:16: l.Reopen undefined (type *Log has no field or method Reopen)
+internal/audit/audit_test.go:410:14: l.Reopen undefined (type *Log has no field or method Reopen)
+internal/audit/audit_test.go:430:14: l.Reopen undefined (type *Log has no field or method Reopen)
+FAIL	github.com/dbabi/agent-gateway/internal/audit [build failed]
+FAIL
+# exit 1

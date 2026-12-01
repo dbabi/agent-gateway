@@ -1,0 +1,38 @@
+# go test  -count=1 -run '^TestHangupReopensAuditLog$' -v -overlay /tmp/agent-gateway-fix-ops/before20/overlay.json ./cmd/agent-gateway/
+# before the fix: this branch's tests, with -overlay /tmp/agent-gateway-fix-ops/before20/overlay.json, which maps
+# cmd/agent-gateway/main.go and internal/audit/audit.go to their versions at 41e0ae8, the #19 commit, and removes
+# internal/audit/chain.go and cmd/agent-gateway/verify_test.go (that test uses audit.Files, which the base lacks). The
+# records there hold no seq and no prev, and the binary has no audit verify, so the test's last step gets the usage.
+# Lines the gateway logs are left out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages  61.27 64.71 73.01 
+=== RUN   TestHangupReopensAuditLog
+    reopen_test.go:144: audit verify of the moved file and the new one: usage:
+          agent-gateway serve -config gw.json
+          agent-gateway check -config gw.json
+          agent-gateway mint
+          agent-gateway forward -listen 127.0.0.1:18120 -to unix:/path/gw.sock
+          agent-gateway version ""
+--- FAIL: TestHangupReopensAuditLog (0.03s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.737s
+FAIL
+# exit 1
+
+# go test  -count=1 -run '^(TestChain|TestVerifyBreaks|TestWrite|TestRotate)$' -v -overlay /tmp/agent-gateway-fix-ops/before20/overlay.json ./internal/audit/
+# the audit package's tests with the same overlay do not build: the base has no Verify, Files, lineHash or zeroHash.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages  62.67 64.92 72.99 
+# github.com/dbabi/agent-gateway/internal/audit [github.com/dbabi/agent-gateway/internal/audit.test]
+internal/audit/audit_test.go:28:49: undefined: zeroHash
+internal/audit/audit_test.go:206:116: undefined: zeroHash
+internal/audit/chain_test.go:46:16: undefined: Files
+internal/audit/chain_test.go:50:12: undefined: Verify
+internal/audit/chain_test.go:69:15: undefined: Verify
+internal/audit/chain_test.go:82:15: undefined: Verify
+internal/audit/chain_test.go:105:15: undefined: Verify
+internal/audit/chain_test.go:120:15: undefined: Verify
+internal/audit/chain_test.go:146:9: undefined: lineHash
+internal/audit/chain_test.go:209:17: undefined: Verify
+internal/audit/chain_test.go:209:17: too many errors
+FAIL	github.com/dbabi/agent-gateway/internal/audit [build failed]
+FAIL
+# exit 1

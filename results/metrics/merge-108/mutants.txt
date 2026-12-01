@@ -1,0 +1,29 @@
+# go version go1.26.11 darwin/arm64; the tree at HEAD 190e092, merging 606aa4c
+== counts-restart-at-reload: internal/session/session.go, sed '/ns.counts = old.counts/d'; go test -run 'TestStoreReload$' ./internal/session/
+   335d334
+   < 				ns.counts = old.counts // its metrics go on (#18): its requests in flight count there too
+--- FAIL: TestStoreReload (0.00s)
+    session_test.go:381: the session whose canaries changed: its counts start again, want the old one's
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/session	0.404s
+FAIL
+== counts-follow-the-name: internal/session/session.go, sed 's/^\(\t*\)st.insert(ns, 0)$/\1st.insert(ns, 0); for _, t := range st.tombs { if t.s.Name == name { ns.counts = t.s.counts } }/'; go test -run 'TestStoreReload$' ./internal/session/
+   330c330
+   < 			st.insert(ns, 0)
+   ---
+   > 			st.insert(ns, 0); for _, t := range st.tombs { if t.s.Name == name { ns.counts = t.s.counts } }
+--- FAIL: TestStoreReload (0.00s)
+    session_test.go:388: the session given a new key: 1 requests counted, want 0: the old key's are not its own
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/session	0.452s
+FAIL
+== metrics-listen-reloadable: internal/config/config.go, sed 's/"ProxyIdle", "Warnings"}/"ProxyIdle", "Warnings", "MetricsListen"}/'; go test -run 'TestReloadable' ./internal/config/
+   147c147
+   < var reloads = []string{"Sessions", "Policy", "Caps", "ProxyAllow", "ProxyIdle", "Warnings"}
+   ---
+   > var reloads = []string{"Sessions", "Policy", "Caps", "ProxyAllow", "ProxyIdle", "Warnings", "MetricsListen"}
+--- FAIL: TestReloadable (0.00s)
+    config_test.go:513: "metrics_listen":["127.0.0.1:9464"],"audit_log": <nil>, want a refusal that names MetricsListen
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/config	0.464s
+FAIL

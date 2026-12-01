@@ -1,0 +1,45 @@
+# Issue #13: TestReplayPins with its new check, that CI's e2e job reads the CLI pins from scripts/e2e-cli.sh and names
+# no version of its own, on branch issue-11-ci at 16af189 (#11 only), before ci.yml had the e2e job, then after.
+# Apple M5 Pro, go1.26.11 darwin/arm64.
+#
+#   go test -count=1 -run 'TestReplayPins$' -v ./internal/schema
+
+## before: ci.yml as on origin/main 66ba12b, with no e2e job
+=== RUN   TestReplayPins
+    replay_test.go:306: .github/workflows/ci.yml reads the pins from scripts/e2e-cli.sh: false, and names 2.1.333 or 0.172.0 itself: false; want true, false
+--- FAIL: TestReplayPins (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.615s
+FAIL
+
+## after: ci.yml with the e2e job
+=== RUN   TestReplayPins
+--- PASS: TestReplayPins (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/schema	0.227s
+
+# The script's key fingerprint, fp, on a PATH with no shasum, as on a Linux box without perl's: the dir holds only
+# sha256sum and cut. The old fp, under the script's set -euo pipefail, exits 127 with no FAIL line at the first
+# want=$(fp ...); the new one picks sha256sum and gives the fingerprint shasum gives. The value is a made-up string.
+#
+#   printf %s sk-test-value | shasum -a 256 | cut -c1-8
+928d882b
+#   PATH=<sha256sum and cut only> bash -c 'set -euo pipefail; fp() { printf %s "$1" | shasum -a 256 | cut -c1-8; }; want=$(fp sk-test-value); echo "the old fp: $want"'
+/bin/bash: shasum: command not found
+old fp exit: 127
+#   PATH=<sha256sum and cut only> bash -c 'set -euo pipefail; <the script's sha256 and fp lines>; echo "new fp, with sha256sum only: $(fp sk-test-value)"'
+new fp, with sha256sum only: 928d882b
+#   bash -c 'set -euo pipefail; <the script's sha256 and fp lines>; echo "new fp, with shasum: $(fp sk-test-value)"'
+new fp, with shasum: 928d882b
+
+# The e2e job's pin step, its first line, run here against the script: it reads all three pins.
+#
+#   bash -ec 'set -u; eval "$(grep -E '^(CLAUDE|CODEX)_[A-Z0-9_]+=[0-9a-f.]+$' scripts/e2e-cli.sh)"; echo ...'
+claude 2.1.333, codex 0.172.0, sha256 a2342a8f7f68f088be30620ccfe9cb84162c93a6b56177855961cda3ed6be392
+
+# CODEX_SHA256 is GitHub's own digest of the release file, and the URL the job fetches is the file's:
+#
+#   gh api repos/openai/codex/releases/tags/rust-v0.172.0 --jq '.assets[] | select(.name == "codex-x86_64-unknown-linux-musl.tar.gz") | .browser_download_url + " " + .digest'
+https://github.com/openai/codex/releases/download/rust-v0.172.0/codex-x86_64-unknown-linux-musl.tar.gz sha256:a2342a8f7f68f088be30620ccfe9cb84162c93a6b56177855961cda3ed6be392
+#   gh api repos/openai/codex/releases/tags/rust-v0.172.0 --jq '.immutable'   (so its files can still change: the job checks the digest)
+false

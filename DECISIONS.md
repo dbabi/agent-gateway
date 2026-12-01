@@ -26,8 +26,8 @@ Each decision, and why. Newest last.
    client joins them). Now the request body and buffered replies are also scanned with JSON escapes decoded. Streams
    are also scanned as the joined delta text (Anthropic `text`, `partial_json` and `thinking`; OpenAI Responses
    `delta`; Chat `choices[].delta`). While the joined text ends in what could start the real key, events are held
-   back, so the event that would complete it is cut and the earlier ones never reach the agent. Limit: an escape split
-   across two delta events in `partial_json` is not decoded.
+   back, so the event that would complete it is cut and the earlier ones never reach the agent. An escape split across
+   two delta events in `partial_json` was not decoded, until the view kept it open for the next one (60).
 7. **The model API has no TLS on the agent side.** The agent talks plain HTTP over a Unix socket or loopback, and the
    gateway does TLS to the vendor. There is no MITM CA to install or trust, and no TLS termination of anything.
 8. **The proxy is CONNECT only and authenticates with the session key** in `Proxy-Authorization` (Basic password or
@@ -307,7 +307,7 @@ Each decision, and why. Newest last.
     on. `audit_keep` is 1 to 1000 with it and 0 without: a keep of 0 could mean "keep none", and a keep alone bounds
     nothing. warmpool's 64 MiB and 8 take at most 576 MiB of its 1 GiB audit filesystem (`results/audit/rotation/`).
     Limits: by size only, with no compression and no fsync. Files past a lowered `audit_keep` stay. No outside rotator,
-    such as logrotate, may rotate the same file, since a reopen on `SIGHUP` (#19) is still open. A flood of refusals
+    such as logrotate, could rotate the same file until the reopen on `SIGHUP` (#19, 61). A flood of refusals
     turns the kept files over, and a client with no key can make one: each proxy 407 to a CONNECT with no key gets a
     record of its own, with no rate bound. Here 30,000 of them took 1.9 to 3.1 s, and the `start` record was then in
     neither file of a 1 MiB × 1 log (`results/audit/rotation/flood-*.txt`). At about 100 bytes a record, 576 MiB holds
@@ -364,9 +364,10 @@ Each decision, and why. Newest last.
     record. Evidence: `results/session/admin-socket/` (#15's tests, six mutants each caught, `TestAddedSession` before
     and after, and a macOS run that refuses every peer) and the e2e run `results/e2e-cli/20261201T041459Z/`, after the merge with #83 and #85. Limits:
     Linux only, for `SO_PEERCRED`. Added sessions and tombs live in memory only, so after a restart the caller adds its
-    sessions again. Requests and tunnels already in flight on the shared listeners outlive a revoke (#82). An ended
-    key's refusal is the plain 401 `session` or 407 `proxy_auth`, under the quota of 10 records a second (21). Once its
-    tomb is gone, a dead key may reach a record, and an add may use it again. A config session can't be revoked.
+    sessions again. Streams and tunnels already in flight on the shared listeners outlive a revoke (#82), and since 60
+    a request whose body is still coming is refused once it is in. An ended key's refusal is the plain 401 `session`
+    or 407 `proxy_auth`, under the quota of 10 records a second (21). Once its tomb is gone, a dead key may reach a
+    record, and an add may use it again. A config session can't be revoked.
 
 ## 2026-11-30: fixes from the first audit
 
@@ -605,9 +606,309 @@ Each decision, and why. Newest last.
     merge with #97's branch and main's #94. Limits: one quota covers all the shared proxy listeners, so a flood of 407s
     hides the records of other 407s, though not their count. Like the model API's, it has no config field.
 
+## 2026-12-01: fast checks, continued
+
+60. **The joined text is decoded again as the tool decodes it, across deltas** (#12). A tool joins its `partial_json`
+    or arguments deltas and then decodes the JSON, so one escape may span two deltas: `\u00` at the end of one and `2d`
+    at the start of the next is a `-`. The view decoded the joined text of each read alone, so an escape split between
+    two reads stayed as it was. The real key with `\u002d` for its first `-`, `\u0073` for its first byte or `\n` in its
+    middle, and a canary the same way, reached the agent whole when the two deltas came in two reads, on origin/main
+    a263dd2 (`results/gateway/split-escape/before.txt`). Now the view keeps an escape still open at the end of a read's
+    text, a `\` that starts one or a `\u` short of its four hex digits, and decodes it with the next read's text, or as
+    it stands at the stream's end. While one is open, events are held back, as while the text ends in a start of the
+    key: it may stand for the key's first byte. `TestSSEText` cuts a text with escapes of each kind between two deltas
+    after each of its bytes, in reads of 1, 3, 17 and all of the stream, and gets what decoding it whole gets. In
+    `TestReplyChecks`, each of the three escapes inside the real key and a canary, cut after each of its bytes, cuts
+    the stream with nothing passed. Five mutants, each caught: no carry, no hold, no check that a backslash starts an
+    escape, a search one byte short, and an escape still open at the end left out
+    (`results/gateway/split-escape/mutants.txt`). Limit: a surrogate pair split between two reads decodes as two
+    U+FFFD, not as its one rune. Neither can be part of a key or a canary, which are ASCII; only a hex dump's text
+    column, of which the canary scan reads at most 258 bytes, counts the two bytes more. The review found two more gaps,
+    each now with a test that fails without its fix (`results/gateway/review-fixes/12-mutants.txt`). No test sent a
+    clean stream with an escape split at a read's end, and the cut cases took a cut for any reason: a hold that cut such
+    a stream, or held every event to the end once an escape had been open, passed all 9 packages. Now `\n` or `\u0041`
+    split between two `partial_json` or two Chat arguments deltas, a read each, arrives as sent, both deltas before the
+    upstream's end, and each cut case ends as `reflect` for the real key and `canary_reply` for a canary. And the view
+    read a Chat call's `name` before its `arguments` in every delta (on main too), while the SDKs keep the two apart: an
+    upstream that repeats the name beside each arguments delta split the arguments in the view, and the real key or a
+    canary split across two of them reached the agent whole, uncut. Now a name counts only in a delta with no arguments
+    text, where OpenAI sends it, at the call's start; the raw and per-event checks still read every name. Names in a
+    view of their own, as the Python SDK joins them, would hold a stream to its end whenever a name ends in what could
+    start the key, as `list_files` does, since no later name need come. Limit: a value split across two names, the
+    second beside arguments, hides from the view, as across another block's deltas (37); a server sends a call's name
+    whole, in its first delta.
+
+## 2026-12-01: fuzzing, and the e2e runs in CI
+
+61. **Every fuzz test fuzzes for 30 minutes a night, in a job of its own** (#11). The fuzz tests ran only their seeds,
+    in `go test`, and the SSE view, `unescapeJSON` and the proxy's request head had none. Three new ones check what the
+    code is for, not just that it holds up: `FuzzUnescapeJSON` holds the view to `encoding/json`, as the client reads
+    (a string's body decodes as it does, and a document holds each of its strings whole in the view), and checks the
+    view is never longer than its bytes; `FuzzSSEText` checks that the text an SDK reads by its own line rules, with a
+    BOM at a line's start dropped and kept (`sdkText`, apart from the view's code), is a start of the view's text
+    unless the view fails, that the joined text, and why the view stops, are the same however the stream is cut into
+    reads, and that the bytes past `end`, which the relay holds back, have given no text; `FuzzProxyHead` feeds a
+    connection's first bytes to the proxy, on a shared listener and on a session's own socket, and checks that a head
+    that parses gets one answer, that each refusal is byte for byte what `answer` writes for a code on its list, that
+    a 200 goes only to a CONNECT with a session's key to a listed entry that is no vendor, that no record holds a key,
+    nor any the proxy writes, which the audit log would swap for `audit_redacted`, and that no log line holds one. Its
+    inputs say `{key}` where the session key goes, and `{hexkey}` for its hex in DNS labels, so a crasher holds none.
+    The review found the first and the last of those checks blind: `FuzzSSEText` held the view only to itself, and
+    `FuzzProxyHead` read records the audit log had already swapped, and sent the proxy's log lines nowhere. Each now
+    fails on the bug the review found with it (64, 65), and on 7 mutants (`results/fuzz/review/`).
+    `.github/workflows/fuzz.yml` lists the fuzz tests with `go test -list`, so a new one joins with no edit, and fuzzes
+    each for 30 minutes, 5 jobs at once, from the corpus the last night saved in the Actions cache. `go test` exits 1
+    on a crash, which fails the job and uploads the package's `testdata/fuzz/<target>/`, and 0 once the time is up.
+    The job's 45-minute timeout leaves room for a crasher's minimizing and the build, so the time running out never
+    fails a run: a crash does, or a package that does not build.
+    A pull request that changes the workflow fuzzes each for 1 minute. Each new fuzz test caught a mutant of the code
+    it fuzzes, all 7 at their seeds (`results/fuzz/mutants.txt`), and fuzzed for 2 minutes on 4 workers on this
+    branch with no crash (`results/fuzz/new-targets.txt`); the workflow's commands exit 1 on a crash and 0 at the time
+    with none (`results/fuzz/exit-codes.txt`). Limits: the fuzzers check properties, so a bug that keeps them, such as
+    a misread field, which `sdkText` reads with the view's own `deltaText`, is left to the unit tests; and no nightly
+    run has happened yet, so the first one is the evidence of the workflow itself.
+62. **CI runs the e2e run on Linux, with the CLIs the script pins** (#13). `scripts/e2e-cli.sh` ran only on the
+    owner's Mac. Now CI's `e2e` job, after `test`, greps the pins out of the script, installs Claude Code with
+    `npm install -g` and Codex from its GitHub release, `codex-x86_64-unknown-linux-musl.tar.gz`, runs the script with
+    stdin from `/dev/null`, and uploads its run directory. The pins stay in one place: `TestReplayPins` fails if
+    `ci.yml` does not read them from the script or names either version itself, and the script stops if a CLI is not
+    its pin, so the corpus, the test and the job can't drift apart. On the base, `ci.yml` read no pin, and the test
+    failed (`results/ci/e2e/before-after.txt`). The release is not immutable, so the job checks the file against
+    `CODEX_SHA256`, GitHub's own digest of it, which the script keeps next to `CODEX_VERSION`: a new Codex version
+    needs its digest too, or the job fails. npm's own integrity check covers Claude Code, whose version can't be
+    published twice. The script's key fingerprint used `shasum`, which comes with perl: on a Linux box without it, the
+    script stopped with exit 127 and no `FAIL` line, so it now falls back to `sha256sum`, which gives the same
+    fingerprint. Every run file that holds a key is now deleted, each with its `FAIL` line, before the script fails,
+    so no key reaches `results/` or the job's public artifact; at first only the first such file was, and the review
+    found a second one left (`results/ci/key-scrub/`). The keys are fake and made per run, as on the Mac, and every
+    listener is on loopback.
+    Limits: the job installs no `bwrap`, which Codex's read-only sandbox uses on Linux, so there Codex's `echo hi` may
+    fail while its turn still goes through the gateway; it runs on amd64 only; and no CI run of it has happened yet,
+    so the first one is its evidence.
+63. **CI runs the Docker quickstart on the runner's own Docker** (#14). `scripts/docker-quickstart.sh` ran only in the
+    Lima VM: it copied the sources from `/src`, the VM's mount of the repo, so on a runner its first step after the
+    cleanup failed (`results/ci/docker-quickstart/before-after.txt`), and it ran every `docker` through `sudo`, for a
+    login whose `docker` group was not active yet. Now it finds the repo from its own path, which is `/src` in the VM,
+    and goes through `sudo` only when `docker info` fails without it, as in the VM; a runner's user is in the group
+    already, so there `docker cp` writes as that user and the closing `chown` needs no `sudo` either. CI's `docker`
+    job, after its image checks, runs the script into `$RUNNER_TEMP` and uploads that directory, whether it passed or
+    not, so its probes, Claude Code's output and the logs are in every CI run; every run file that holds a key is
+    deleted before the script fails, as in the e2e run (62), and again from its EXIT trap, so a step that fails after
+    Claude Code's output is written, such as a `docker cp` of a log the stand-in never wrote, leaves none either: at
+    first such a step skipped the check (`results/ci/key-scrub/`). The job has a 20-minute timeout now. The probes
+    still stay on the runner: the allowlisted registry is the stand-in, reached through `unsafe_test_hosts` (18).
+    Limits: the script was not run here, only its new lines in a fake repo with a fake `docker` (they read the repo,
+    copy the five paths and pick `sudo` or not as they should), and the key check with a fake `docker`; the job runs
+    on amd64 only; and no CI run of it has happened yet, so the first one is its evidence.
+64. **A stream line that starts with a BOM cuts the stream** (#11's review). The joined view read a line's field by
+    its exact name, so a `data:` line behind a UTF-8 BOM (EF BB BF) was no data line for it, and a line of only a BOM
+    no empty line. Claude Code 2.1.333's SSE reader drops one BOM at a line's start, and so do the TypeScript SDKs,
+    which decode each line with a `TextDecoder` call of its own; the Python SDKs keep it, and read no field there
+    (`results/fuzz/review/sse-readers.txt`). So an upstream could split the injected key, or a canary, across two
+    text deltas and put a BOM before the second one's `data:`: the stream passed the reflect and canary checks whole,
+    with no alert, and Claude Code joined the key, on main too. A line of only a BOM, which ends an event for Claude
+    Code, did the same to a delta on two `data:` lines that a junk line after it made no JSON for the view. Now any
+    line that starts with a BOM cuts the stream, `event_lines`, as an event that two clients read as two texts does
+    (37): no vendor sends one. Reading each line both ways would keep a stream no vendor sends, for a second reading
+    of every event, and the two readings group lines into events apart. Through the gateway with the fix, the real
+    Claude Code got its two streams cut, asked again with no stream, and its output never held the key; on 8ddaaf8
+    the stream passed and its output held the key whole (`results/fuzz/review/bom-e2e.txt`).
+65. **A proxy refusal's record leaves out a target that holds a key or a canary** (#11's review). A CONNECT's target
+    passes the host grammar, then is named in its refusal's record, and a host may spell the session key's hex in its
+    labels: the audit log swapped that 403's deny record for an `audit_redacted` line, which names no session and no
+    code. Now `refuse` asks the audit log (`Holds`) about the entry and leaves it out, as the model API's `deny`
+    leaves out request bytes that hold a secret (23), so the record is written whole, with its session and code. No
+    log line names a refused target. `FuzzProxyHead` could not see this (61): it now fails on an `audit_redacted`
+    line, and on a log line in which `Holds` finds a key, and its `{hexkey}` input builds such a host
+    (`results/fuzz/review/`). The e2e run with this and 64 passed: `results/e2e-cli/20261201T083325Z/`.
+
+## 2026-12-01: fast checks, continued again
+
+66. **The JSON is decoded in one pass, each view reads a piece in a loop of its own, and a form that would give the hex
+    view the same digits skips it** (#10). After 57, `scripts/bench.sh` ran the request checks of the 16 MiB body at
+    62.5 to 74.9 MB/s at load average 10 to 19 (`results/bench/gateway-20261201T060339Z.txt`). A CPU profile put half
+    of their time in `schema.Validate`, whose token walk and decode each read every byte through encoding/json's
+    scanner and unquoted the 16 MiB string, a third in `Set.write`, whose one loop stored each byte into 4 views, and
+    the rest in `unescapeJSON` and the two forms it allocates (`results/canary/speed/profile.txt`).
+    `decodeLimited` now reads the body once: it counts the values and levels as it builds the tree, so no tree grows past
+    the caps, refuses a repeated key, keeps a number's text, and unquotes strings as encoding/json does (a control byte
+    or an escape JSON lacks is refused, and a lone `\u` surrogate becomes U+FFFD). A number that a float64 cannot hold is
+    still refused, as the walk's decode to a float64 refused it. A string's text up to each escape is copied whole: its
+    end is found with `bytes.IndexByte`, and its escapes 8 bytes at a time. The walk and decode it replaced are kept as an
+    oracle (`internal/schema/json_oracle_test.go`), and `FuzzDecodeOracle` checks that both give the same tree, refuse
+    the same bodies, and refuse the same ones for a cap, which needs a value counted wherever the walk counted one. Its
+    first run found one difference: the walk's `More` is false at a `}` where an array's next element would start, so
+    it counted no element there. Two seeds pin it, and then 38 million inputs in 3 minutes found none
+    (`results/schema/one-pass/fuzz.txt`).
+    A `canary.Set` now reads each 64 KiB piece with a loop for each view that needs one, while the piece is in the
+    cache, each with no branch, where 57's one loop stored each byte into 4 views and tested it for the line views and
+    the `0x` rule. The raw view reads the piece, and the hex view reads what the raw view kept, which holds every hex
+    digit, unless the piece may hold a `0x`. The numbered view keeps the raw view's bytes while their tails are the same
+    and no line in the piece starts with a number, which the starts of its lines alone tell, and the base64 view while
+    the piece holds no `+` or `/`. Until then each is the raw view: it reads nothing and is searched with it. Once it
+    has bytes of its own, the numbered view copies the raw view's past each line's start. The dump view reads only from
+    each `:` or `|` on. The views, tails and search points are 57's, so `FuzzOracle` still finds each canary exactly
+    where the scanner before 57 did: 2.4 million inputs in 3 minutes (`results/canary/speed/fuzz.txt`).
+    No test pinned a text column's cap in the dump view's new loop, `dumps`: `TestScanLarge` read a test helper that
+    went a byte at a time, so `dumps` could keep a whole piece after a `|` and every test passed (from the review). Now
+    that check reads `dumps`, and two `FuzzOracle` seeds put a key's first piece past a column's 258 bytes, after text
+    and after bytes that look like `xxd` hex, where a column with no cap joins it to the next line's `xxd` text. Each
+    fails on a mutant that stops a column's bytes counting, in `dumps` or in `dump`
+    (`results/canary/speed/mutants.txt`).
+    `unescapeJSON` copies the bytes between escapes whole. A form decoded with no `\b`, `\f`, `\u`, `\x` or `\X` has
+    the hex digits of the form before it, `0x` prefixes and all: no other escape holds a hex digit or stands for one,
+    or for an `x` after a `0`. So `requestCanary` calls the new `Set.ResetHex` for it, and the hex view reads nothing.
+    `TestRequestCanaryHexEscapes` hides the session key's hex behind each of those escapes, on the first decode and on
+    the second after one with only `\\`, and each of 5 mutants of the rule fails it
+    (`results/canary/speed/mutants.txt`).
+    After, `scripts/bench.sh` ran the request checks of the 16 MiB body at 330.0 to 366.1 MB/s, 47.5 to 52.7 ms, at
+    load average 14 to 21 (`results/bench/gateway-20261201T071858Z.txt`), and at 137.4 to 311.3 MB/s while the load fell
+    from 54 to 20 (`results/bench/gateway-20261201T071555Z.txt`). In turns with a263dd2, at load 14 to 33, they ran 3.2
+    to 6.1 times as fast (263.0 to 348.4 MB/s), the schema check 19 to 28 times and the canary scans 1.9 to 2.5 times
+    (`results/canary/speed/bench.txt`). Text made to cost the views the most, 4 MiB of `x`, `0x`, newlines, `:`, `|`,
+    `+` or `12` and a newline, scanned 0.93 to 6.1 times as fast in turns, the one below 1 within the noise
+    (`results/canary/speed/worst.txt`). `scripts/e2e-cli.sh` passed after the rebase onto #97 and #98: Claude Code
+    2.1.333 and Codex 0.172.0 each exit 0, and every upstream request carried the injected key and none the session key
+    (`results/e2e-cli/20261201T084019Z/`). Limits: the JSON-unescaped forms are still built whole, up to two copies of a
+    body, and a buffered reply's forms are scanned in every view, with no `ResetHex`. The 200 MB/s is the benchmark
+    body's: prose whose text has only `\\` and `\n` escapes and no `+`, `/`, `:`, `|`, `0x` or line number, so each view
+    skips all it can. 16 MiB of this repo's Go source, with its `//` comments, `:=`, `||`, `0x` constants and escapes in
+    strings, makes the views read it: in one `scripts/bench.sh` run at load 16 to 19, its request checks ran at 127.9 to
+    145.8 MB/s, short of 200, where the prose ran at 310.9 to 352.2 (`BenchmarkRequestChecks/source-16384KiB`,
+    `results/bench/gateway-20261201T084325Z.txt`).
+
+## 2026-12-01: sessions and policy
+
+67. **A session may name a policy of its own, and the default applies otherwise** (#16). One policy covered every
+    session, so one agent could not use `web_search` while another was refused it. Now `policies` names more
+    policies, each with the fields of `policy` and the same checks, and its errors name it
+    (`config: policies.search.server_tools: ...`). A session in the config file names one by its `policy` field, and
+    one added over the admin socket by `policy` in its `session.add`; every other session gets `policy`, the default.
+    A session names a policy, and never holds one inline: the operator writes every policy in the config, and the
+    admin caller only picks among them, so an `admin_uids` caller can open nothing the config does not. A named policy
+    is whole, and takes nothing from `policy`: a merge could only open, so a named policy could never close what the
+    default opens. `Session.Policy` holds the policy itself, nil for the default, so the gateway has no name to look
+    up and no lookup to fail, and a session keeps the policy it was added with. `schema.Validate` and
+    `schema.CheckBetas` get that one policy, so a session's policy picks its betas too: web_fetch's opens only for a
+    session whose policy opens `web_fetch`. A name that is not in `policies` is refused: in the config, with the name
+    quoted, as the config's other refusals quote its names; on the admin socket, with no quote, since its replies
+    never quote a request. The same name with the same key and canaries but another policy, or none, is a taken name,
+    not a no-op: an ack would leave the old policy in force while the caller believed it changed. A policy is told by
+    which one it is, not by its fields. A `session_add` record has `policy` when the add names one, so the audit log
+    says what each added session may do. An empty name in `policies` is refused: `""` would be the default's, which a
+    session that names none gets. `hello` lists no feature for it: on a gateway without #16, an add that names a
+    policy gets `bad request`, and no session is added. Evidence: `results/session/policy/` (`TestSessionPolicy`,
+    `TestParsePolicies`, `TestAdminPolicy` and `TestStoreAdd` failed on the base, where one policy covered every
+    session; the before run adds to the base only the two fields the tests read, which nothing set or read there; 12
+    mutants, each caught by a named test, of which the 4 that drop a field of the parsed policy, `models` among them,
+    passed every package until `TestParsePolicies` checked every field).
+    Limits: a policy covers the model API only, and the proxy's allowlist and the caps are the same for every session. A
+    session keeps its policy until it ends: to change it, revoke the session and add it again with a new key and new
+    canaries, since the old ones stay taken while its tomb lasts (45), and a change to a policy in the config file needs
+    a restart (#17). `session.list` does not show a session's policy. No e2e run covers a named policy:
+    `scripts/e2e-cli.sh` runs both CLIs under the default policy only, and was not run for this change.
+
+## 2026-12-01: operations
+
+68. **`SIGHUP` reloads the config file, and a reload is all or nothing** (#17). A config change needed a restart,
+    which cut every live stream and tunnel and lost every session the admin socket had added. Now `serve` reads its
+    file again on `SIGHUP`, with `check`'s checks and the environment it started with. It applies the sessions, the
+    policy each names (67), their caps, the default policy, `proxy.allow` and the caps but `max_conns` and
+    `session_sockets_conns`, which size the listeners' connection slots. `Config.Reloadable` compares every other
+    field of the new config with the running one, by reflection, so a field added later is one a reload refuses until
+    it is named as reloadable; a change to one, such as a listener, `deny_prefixes`, `require_session`, a new key in a
+    `key_file` or `policies`, refuses the whole reload, as a file that fails a check does. Applying part of a file
+    would leave the running config matching no file, and a restart would later apply the rest by surprise; the refusal
+    names the field and never its value. `policies` stays one of those fields: a session the admin socket added keeps
+    the policy it was added with (67), so a named policy a reload changed would be the new one for a config session
+    and the old one for an added session, under one name. A request reads the caps once, at its start, and keeps them,
+    so a stream in flight is never cut by a reply cap a reload lowered, and the policy once its body is in, a
+    session's own as the session its key finds then has it: the policy plays no part once the request is forwarded,
+    and read at the start, it held for a body that trickled in for up to `body_timeout_s` after a reload that
+    tightened it. A CONNECT reads the allowlist and the idle timeout when its request comes, and a tunnel open stays
+    open though its entry is gone.
+    `Store.Reload` swaps the config sessions under the store's lock: one the file holds unchanged stays the same
+    session, with what it has in flight; one whose canaries or policy alone changed is a new session with its key and
+    the file's policy, which takes over what the old one has in flight, its share of the body slots too, so its caps
+    hold; any other ends as a revoke ends a session (45), with a tomb for the values the file drops, which a sweep now
+    runs for with no admin socket too. A policy is told by its fields here, not by which one it is, as an add tells it
+    (67): each reading of the file makes its own, so told by which one, every session with a policy of its own would be
+    a new session at each reload. A session given a new key starts with nothing in flight: the old key's requests may
+    be someone else's. A request whose key finds no live session once its body is in, after a reload, a revoke or a
+    TTL, gets 401 `session` before anything goes to the vendor: a body held back carried an ended key's request there.
+    The added sessions and the tombs stay, and a file that uses an added session's name, or a value of an added
+    session or a tomb, is refused.
+    The file's values are forbidden in the audit log before the store can find them, as an add's are, and the count
+    is undone once for each value an old config session held too. A session's caps were the room in two channels made
+    at its insert, so a reload could not change them for a session in flight; each session now counts its requests and
+    tunnels against a most that its whole store shares, which the reload sets, so a lower cap holds back new ones until
+    enough end, and a higher one applies at once, to the added sessions too. Each reload writes a `reload` record, with
+    `outcome` `applied` or `refused`; the reason goes to stderr. Evidence: `results/config/reload/` (`TestReload` timed
+    out waiting for the reload on the base; 16 mutants, each caught by a named test; the review's fixes, 10 mutants
+    each caught, `review-fixes.txt`; the merge with #16, 6 mutants each caught, `merge-104/`). Limits: a lowered
+    `max_bodies` leaves the bodies in flight in the slots they took, so for as long as those take, more may be read at
+    once than the new cap, and a session's share of the slots is made again at its next request. The HTTP servers' own
+    read timeout, a last bound on a body no handler reads, stays the `body_timeout_s` at start. A dropped config
+    session's streams and tunnels in flight on the shared listeners run on, as a revoked one's do, and a tunnel stays
+    open for as long as bytes move: a leaked key needs a restart too, as the FAQ's steps say. Ending them would need
+    the proxy and the gateway to track each session's connections on the shared listeners, as the session sockets do
+    theirs.
+69. **`SIGHUP` reopens the audit log, and a reopen that can't open it fails closed** (#19). An outside rotator such as
+    logrotate moves the file and then asks the program to open it again, and the gateway never did, so it kept writing
+    the moved file, which the rotator compresses or removes later. Now the same `SIGHUP` that reloads the config (68)
+    first calls `Log.Reopen`, so the reload's record is in the new file. The open runs under the lock `Write` takes,
+    so each line goes whole into the moved file or the new one, and the log counts the bytes of the file it opens, so
+    its own rotation (43) holds its cap through a reopen, and a `SIGHUP` with no file moved changes nothing. If the open
+    fails, every `Write` tries it first and fails until it works: writing on in the moved file would hand records to a
+    file the rotator may remove, the way a rotation that fails refuses instead (43). The refusal is 503
+    `audit_unavailable` for what must be audited first, as on a full disk. `Close` ends a reopen too. With
+    `audit_max_bytes` set, an outside rotator must keep its files apart from `<audit_log>.1` to `.<audit_keep>`, which
+    the gateway's own rotation renames: logrotate's `dateext` does. `copytruncate` loses the lines between its copy and
+    its truncate, and `compress` without `delaycompress` may read the moved file before the reopen. Evidence:
+    `results/audit/reopen/` (8 writers through 20 moves and reopens, every record whose write returned nil in exactly
+    one file, whole; through the whole binary, no file came back at the path in 5 s on the base; 7 mutants, each
+    caught by a named test). Limits: logrotate sends the signal and goes on, so it can't know when the reopen is done.
+70. **Each record holds the hash of the one before it, and `audit verify` names the first break** (#20). Anyone who
+    could write the file could edit, remove or cut records, and nothing showed. Now `Write` adds `seq`, one more than
+    the line before, and `prev`, the hex SHA-256 of that line without its newline, as agentbox's chain does
+    (`internal/audit/chain.go` there). The log keeps both in memory, so the chain runs from file to file across its own
+    rotation and a reopen, and `Open` reads the file's last whole line, so a restart goes on from it. An empty file
+    starts a chain at seq 1 with 64 zeros as `prev`; a last line with no `seq`, from before the chain, gives seq 1 and
+    that line's hash. A line not written whole leaves the chain where it was, so a refused write is no gap, and a
+    redacted line is in the chain too. A full disk, a quota or the file size limit takes the part of a line it has room
+    for, then fails the write; the log cuts that part off the file at once, so the next line starts a line of its own,
+    where run on from that part it would be no record, and the chain would break there for good. A file that ends
+    inside a line, after a crash or a cut that failed, has that part cut off before the next line. Each cut logs a
+    line to stderr. `agent-gateway audit verify` reads files oldest first: with one path, the log's own old files and
+    then the log, and a missing number is an error, and so is a file of another tool's rotation next to the log's own
+    old files, such as logrotate's `<audit_log>-20261201`: its name does not say where it goes among them, and with it
+    left out, its records' gap read as a removal. With more paths, it reads those, as logrotate names them. It takes the
+    first record as given, since rotation drops the oldest files, skips lines from before the chain at its head, and
+    then wants each line to be a record with the next seq and the previous line's hash, or a new chain, at seq 1 with
+    the zero hash, only at a file's first line. The first line where that fails is the break, named by file and line,
+    with nothing of the line quoted, and the command exits 1. There is no marker at each file's start: one would show a
+    cut at the oldest file's head, which rotation's drop of whole files makes look the same anyway. Agentbox seals its
+    segments, which needs root; a key for the chain would sit on the box next to the files. Evidence:
+    `results/audit/chain/` (tests for an edit, a deletion, a truncation at a line's end and inside one, a swap and a
+    missing file; on the base the records hold no chain and the binary has no `audit verify`; 16 mutants, each caught
+    by a named test; a record costs about 0.8 us and 85 bytes more, `bench.txt`; the review's fixes,
+    `review-fixes.txt`). Limits: whoever can write the files can write a new chain over them, so the chain shows only
+    edits by someone who does not, or, against a seq and hash kept elsewhere, any rewrite: the record after that seq
+    holds that hash as its `prev`. An edit of the last record, or a cut after it, shows at the gateway's next record
+    only while it runs. A start goes on from the file as it finds it, so a cut, an edit or a removal made while the
+    gateway is stopped leaves the files no break. So the seq and hash kept elsewhere come at every stop and start:
+    `Close` logs `audit: closed <audit_log> at seq <n>, sha256 <hash>`, the place the chain ends at, and `Open`
+    `audit: opened ...`, the place it goes on from, to stderr, which the journal or `docker logs` keeps apart from the
+    audit volume. A start's place that is not the stop's before it shows such a change. A start on a file that is
+    gone or empty begins a new chain, which `verify` takes as given at any file's first line, so the file before it
+    can lose its last records unseen by `verify`; the closed line before that start names the record that file must
+    end with. A start with the log's own rotation does not go on from `<audit_log>.1` instead: a file another tool
+    moved may sit between the two, and the chain would name the wrong line. A crash logs no closed line. `verify` reads
+    a live file as it is, so a record in the middle of its write can read as cut short.
+
 ## 2026-12-01: metrics and operations
 
-60. **Prometheus metrics on a Unix socket or loopback, in the text format written by hand** (#18). The audit log was the
+71. **Prometheus metrics on a Unix socket or loopback, in the text format written by hand** (#18). The audit log was the
     only signal: a rate of refusals, an upstream's latency or a full pool of body slots showed only to someone who read
     the records, and the refusals past a quota (21, 58, 59) only as counts. Now `metrics_listen`, a list in `listen`'s
     forms, compared with every other listener (49), serves `GET /metrics` in Prometheus's text exposition format,
@@ -635,22 +936,26 @@ Each decision, and why. Newest last.
     chose. A refusal's `name`, such as the model it refused, stays in its audit record. A session's counts sit in its
     `Session` (`Counts`), made when the Store takes it, so they end with it and a scrape lists only the sessions live at
     it: a series kept by name would outlive its session, and grow with every session warmpool adds, scraped or not. A
-    session's name is the operator's or the admin caller's, not a request's, but one could still hold a value: a session
-    whose name the audit log's check finds a forbidden value in (`Holds`), as it is or as the text writes it, is left
-    out, with a stderr line at each scrape that counts them and names none. The text writes a line feed as a backslash
-    and an `n`, a letter a value may hold, so a name may hold one only once escaped. The check takes the log's lock,
-    which every request's records wait on, and scans every forbidden value for each name: with 64 live sessions and 128
-    tombs a scrape took 5.3 to 7.1 ms, and any local process, with no key, could scrape in a loop on `max_conns`
-    connections and slow every request's records. So a name is checked at its first scrape and again only once the
-    forbidden values change (`audit.Log.Gen`, which takes no lock), and the same scrape takes 78 to 120 µs
-    (`results/metrics/review/bench.txt`) and returns while a record's write holds the lock (`TestTextChecksNamesOnce`).
-    A nil `Set` counts nothing, so a Server or a Proxy with no metrics needs no check. Evidence: `results/metrics/`
-    (before: four packages of the new tests do not build, and the base's binary refuses `metrics_listen` as an unknown
-    field; after; 23 mutants, each caught by a named test, 10 of them for the review's fixes, whose tests are in
-    `review/` before and after) and the e2e run `results/e2e-cli/20261201T072322Z/`, which scrapes the metrics once both
-    CLIs are done: they count the session's 9 requests and 4 refusals, as its audit records do, and hold no key. Limits:
-    there is no authentication. On a loopback port, any local process reads every live session's name and its counts; on
-    a Unix socket, `socket_mode` decides, so a mode that lets the agents' group use the gateway lets it read them too,
-    if the socket is in its reach. The latency is the upstream's time to its head, not to its last byte, which for a
-    stream the agent's request decides. A session's increments since the last scrape end with it, and every count starts
-    at 0 at each start. Claude Code's `HEAD` probe is answered before any count.
+    session that a reload serves on under its key, with other canaries or another policy (68), takes over the old one's
+    counts with what it has in flight, so its series goes on, and its requests in flight count there; one that a reload
+    gives a new key starts at 0, as it starts with nothing in flight. A session's name is the operator's or the admin
+    caller's, not a request's, but one could still hold a value: a session whose name the audit log's check finds a
+    forbidden value in (`Holds`), as it is or as the text writes it, is left out, with a stderr line at each scrape that
+    counts them and names none. The text writes a line feed as a backslash and an `n`, a letter a value may hold, so a
+    name may hold one only once escaped. The check takes the log's lock, which every request's records wait on, and
+    scans every forbidden value for each name: with 64 live sessions and 128 tombs a scrape took 5.3 to 7.1 ms, and any
+    local process, with no key, could scrape in a loop on `max_conns` connections and slow every request's records. So a
+    name is checked at its first scrape and again only once the forbidden values change (`audit.Log.Gen`, which takes no
+    lock), and the same scrape takes 78 to 120 µs (`results/metrics/review/bench.txt`) and returns while a record's
+    write holds the lock (`TestTextChecksNamesOnce`). A nil `Set` counts nothing, so a Server or a Proxy with no metrics
+    needs no check. Evidence: `results/metrics/` (before: four packages of the new tests do not build, and the base's
+    binary refuses `metrics_listen` as an unknown field; after; 23 mutants, each caught by a named test, 10 of them for
+    the review's fixes, whose tests are in `review/` before and after; and the merge with the reload (68), 3 mutants,
+    each caught by a named test, in `merge-108/`) and the e2e run `results/e2e-cli/20261201T072322Z/`, which scrapes the
+    metrics once both CLIs are done: they count the session's 9 requests and 4 refusals, as its audit records do, and
+    hold no key. Limits: there is no authentication. On a loopback port, any local process reads every live session's
+    name and its counts; on a Unix socket, `socket_mode` decides, so a mode that lets the agents' group use the gateway
+    lets it read them too, if the socket is in its reach. The latency is the upstream's time to its head, not to its
+    last byte, which for a stream the agent's request decides. A session's increments since the last scrape end with it,
+    and every count starts at 0 at each start, and a reload keeps it. Claude Code's `HEAD` probe is answered before any
+    count.

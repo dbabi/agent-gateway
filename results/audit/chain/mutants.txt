@@ -1,0 +1,177 @@
+# Mutants of the #20 fix. Each swaps one piece of code, exactly once, runs the named tests (go test -count=1, no -race)
+# and puts the file back: /tmp/agent-gateway-fix-ops/mut.py with the list in mut20.json. The lines under a mutant are
+# its failing tests' output, trimmed; the temp dirs in the paths are go test's. All 16 are caught. Apple M5 Pro,
+# go1.26.11 darwin/arm64, on a host shared with other agents' builds (load averages 50 to 75).
+
+## 1. Write puts the zero hash in every prev: caught
+# internal/audit/audit.go: 'out["seq"], out["prev"] = l.seq+1, l.prev'
+#   -> 'out["seq"], out["prev"] = l.seq+1, zeroHash'
+# go test -count=1 -run '^(TestChain|TestVerifyBreaks)$' ./internal/audit/
+--- FAIL: TestChain (0.03s)
+chain_test.go:52: own rotation and a restart: {Files:1 Records:1 Unchained:0 Restarts:0 First:1 Last:1 LastHash:34de67b59bbd3f6888fb1466b8a08e82d48b67ac4f667b6ec8c12904b6447db7}, /var/folders/5n/fr97kgh11539tdl34hvd01g40000gq/T/TestChain3263258214/001/audit.jsonl.5:2: its prev is not the hash of the line before it: one of the two was changed; want 40 records, seq 1 to 40, in the 6 files
+--- FAIL: TestVerifyBreaks (0.19s)
+--- FAIL: TestVerifyBreaks/an_edit (0.01s)
+chain_test.go:210: before the change: /var/folders/5n/fr97kgh11539tdl34hvd01g40000gq/T/TestVerifyBreaksan_edit1878884193/001/audit.jsonl:2: its prev is not the hash of the line before it: one of the two was changed
+--- FAIL: TestVerifyBreaks/a_deletion (0.01s)
+
+## 2a. a Write the file refuses moves the chain on: caught
+# internal/audit/audit.go: 'n, err := l.w.Write(b)\n\tl.size += int64(n)\n\tif err != nil {\n\t\treturn err\n\t}\n\tl.seq, l.prev = l.seq+1, lineHash(b[:len(b)-1])'
+#   -> 'l.seq, l.prev = l.seq+1, lineHash(b[:len(b)-1])\n\tn, err := l.w.Write(b)\n\tl.size += int64(n)\n\tif err != nil {\n\t\treturn err\n\t}'
+# go test -count=1 -run '^TestChain$' ./internal/audit/
+--- FAIL: TestChain (0.05s)
+chain_test.go:89: one chain of 48 records across 9 files: [audit.jsonl.5 audit.jsonl.4 audit.jsonl.3 audit.jsonl.2 audit.jsonl.1 audit.jsonl-20261201 audit.jsonl-20261202 audit.jsonl-20261203 audit.jsonl]
+chain_test.go:121: after a write the file refused: {Files:1 Records:1 Unchained:0 Restarts:0 First:1 Last:1 LastHash:d9a11e3ed6accb0f0aaf1a8692afcf091aa870af35a9b4e820efe06d356ba5c6}, /var/folders/5n/fr97kgh11539tdl34hvd01g40000gq/T/TestChain1081915975/002/audit.jsonl:2: seq 3 after seq 1: a record was removed, added or moved before it, or the file was cut there; want 2 records, seq 1 to 2
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.591s
+FAIL
+
+## 2b. a Write whose rotation fails moves the chain on: caught
+# internal/audit/audit.go: "b = append(b, '\\n')\n\tif l.reopen {"
+#   -> "b = append(b, '\\n')\n\tl.seq, l.prev = l.seq+1, lineHash(b[:len(b)-1])\n\tdefer func() { l.seq-- }()\n\tif l.reopen {"
+# go test -count=1 -run '^TestChain$' ./internal/audit/
+--- FAIL: TestChain (0.05s)
+chain_test.go:89: one chain of 48 records across 9 files: [audit.jsonl.5 audit.jsonl.4 audit.jsonl.3 audit.jsonl.2 audit.jsonl.1 audit.jsonl-20261201 audit.jsonl-20261202 audit.jsonl-20261203 audit.jsonl]
+chain_test.go:106: after a failed rotation: {Files:3 Records:2 Unchained:0 Restarts:0 First:1 Last:2 LastHash:87b7e12d1758e1124c5a9a33f3e1e530f6f9658480640c1d0951b58b6b4a1580}, /var/folders/5n/fr97kgh11539tdl34hvd01g40000gq/T/TestChain4167814129/002/audit.jsonl:1: its prev is not the hash of the line before it: one of the two was changed; want 3 records, seq 1 to 3
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.597s
+FAIL
+
+## 3. a redacted line holds no seq or prev: caught
+# internal/audit/audit.go: '"of": out["type"], "seq": out["seq"],\n\t\t\t"prev": l.prev})'
+#   -> '"of": out["type"]})'
+# go test -count=1 -run '^TestChain$' ./internal/audit/
+--- FAIL: TestChain (0.03s)
+chain_test.go:52: own rotation and a restart: {Files:6 Records:39 Unchained:0 Restarts:0 First:1 Last:39 LastHash:4c891e462ba730e22cc244d564ac643040b9705c16b3ae4dda85497a736bb385}, /var/folders/5n/fr97kgh11539tdl34hvd01g40000gq/T/TestChain302669527/001/audit.jsonl:5: not a record of the chain; want 40 records, seq 1 to 40, in the 6 files
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.533s
+FAIL
+
+## 4. a restart begins a new chain, not the file's: caught
+# internal/audit/audit.go: 'seq, prev, err := tail(path, n)'
+#   -> 'seq, prev, err := tail(path, 0)'
+# go test -count=1 -run '^(TestChain|TestRotate)$' ./internal/audit/
+--- FAIL: TestRotate (0.08s)
+audit_test.go:248: 300 records written, the last 27 kept in 4 files of at most 1000 bytes: 3648 bytes, the cap 4000
+audit_test.go:268: stderr: 42 rotations, 39 drops of 36771 bytes in all; 3648 bytes kept, 40882 written
+audit_test.go:271: stderr: 42 rotations, 39 drops of 36771 bytes in all; with the 3648 bytes kept, the 40882 written
+--- FAIL: TestChain (0.02s)
+chain_test.go:52: own rotation and a restart: {Files:3 Records:20 Unchained:0 Restarts:0 First:1 Last:20 LastHash:3b6c0f6c2525b021300e1b8da1d06fec6c9e8031f76408bcdd5d01c767298bb8}, /var/folders/5n/fr97kgh11539tdl34hvd01g40000gq/T/TestChain2175876443/001/audit.jsonl.3:7: seq 1 after seq 20: a record was removed, added or moved before it, or the file was cut there; want 40 records, seq 1 to 40, in the 6 files
+
+## 5. tail takes the file's last bytes, not its last whole line: caught
+# internal/audit/chain.go: 'line := b[start:end]'
+#   -> 'line := b[start:]'
+# go test -count=1 -run '^(TestChain|TestVerifyBreaks)$' ./internal/audit/
+--- FAIL: TestChain (0.03s)
+chain_test.go:52: own rotation and a restart: {Files:3 Records:20 Unchained:0 Restarts:0 First:1 Last:20 LastHash:1d40d02e309c684f5129f49214ff736e2627401a36cbcfaafd0b5b3662d882dc}, /var/folders/5n/fr97kgh11539tdl34hvd01g40000gq/T/TestChain1647812721/001/audit.jsonl.3:7: its prev is not the hash of the line before it: one of the two was changed; want 40 records, seq 1 to 40, in the 6 files
+--- FAIL: TestVerifyBreaks (0.09s)
+chain_test.go:257: two lines from before the chain: {Files:1 Records:0 Unchained:2 Restarts:0 First:1 Last:0 LastHash:}, /var/folders/5n/fr97kgh11539tdl34hvd01g40000gq/T/TestVerifyBreaks1007392229/002/audit.jsonl:3: the chain's first record does not name the line before it
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.640s
+
+## 6. Verify takes a new chain anywhere, not only at a file's first line: caught
+# internal/audit/chain.go: '*r.Prev == zeroHash && n == 1:'
+#   -> '*r.Prev == zeroHash:'
+# go test -count=1 -run '^TestVerifyBreaks$' ./internal/audit/
+--- FAIL: TestVerifyBreaks (0.08s)
+--- FAIL: TestVerifyBreaks/a_new_chain_inside_a_file (0.01s)
+chain_test.go:216: Verify: <nil>, want a break at audit.jsonl:6: seq 1 after seq 5
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.679s
+FAIL
+
+## 7. Verify reads no prev: caught
+# internal/audit/chain.go: 'case *r.Prev != prev:'
+#   -> 'case false:'
+# go test -count=1 -run '^(TestVerifyBreaks|TestAuditVerify)$' ./internal/audit/ ./cmd/agent-gateway/
+--- FAIL: TestVerifyBreaks (0.06s)
+--- FAIL: TestVerifyBreaks/an_edit (0.00s)
+chain_test.go:216: Verify: <nil>, want a break at audit.jsonl:6:
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.634s
+--- FAIL: TestAuditVerify (0.02s)
+
+## 8. Verify reads no seq: caught
+# internal/audit/chain.go: 'case *r.Seq != v.Last+1:'
+#   -> 'case false:'
+# go test -count=1 -run '^TestVerifyBreaks$' ./internal/audit/
+--- FAIL: TestVerifyBreaks (0.10s)
+--- FAIL: TestVerifyBreaks/a_deletion (0.01s)
+chain_test.go:216: Verify: /var/folders/5n/fr97kgh11539tdl34hvd01g40000gq/T/TestVerifyBreaksa_deletion3465939633/001/audit.jsonl:5: its prev is not the hash of the line before it: one of the two was changed, want a break at audit.jsonl:5: seq 6 after seq 4
+--- FAIL: TestVerifyBreaks/a_truncation_at_a_line's_end,_then_a_record (0.01s)
+chain_test.go:216: Verify: /var/folders/5n/fr97kgh11539tdl34hvd01g40000gq/T/TestVerifyBreaksa_truncation_at_a_lines_end,_then_a_record2854971948/001/audit.jsonl:8: its prev is not the hash of the line before it: one of the two was changed, want a break at audit.jsonl:8: seq 11 after seq 7
+--- FAIL: TestVerifyBreaks/two_records_swapped (0.01s)
+
+## 9. Verify takes a file cut inside its last line: caught
+# internal/audit/chain.go: 'if err == io.EOF {\n\t\t\t\tf.Close()\n\t\t\t\treturn v, &Break{name, n, "cut short: the file ends inside this line"}\n\t\t\t}'
+#   -> "if err == io.EOF {\n\t\t\t\tline = append(line, '\\n')\n\t\t\t}"
+# go test -count=1 -run '^TestVerifyBreaks$' ./internal/audit/
+--- FAIL: TestVerifyBreaks (0.41s)
+--- FAIL: TestVerifyBreaks/a_truncation_inside_a_line (0.02s)
+chain_test.go:216: Verify: /var/folders/5n/fr97kgh11539tdl34hvd01g40000gq/T/TestVerifyBreaksa_truncation_inside_a_line3836545461/001/audit.jsonl:10: not a record of the chain, want a break at audit.jsonl:10: cut short
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.976s
+FAIL
+
+## 10. Verify takes lines that are no record after the chain began: caught
+# internal/audit/chain.go: 'case !chained && !started:'
+#   -> 'case !chained:'
+# go test -count=1 -run '^TestVerifyBreaks$' ./internal/audit/
+--- FAIL: TestVerifyBreaks (0.14s)
+--- FAIL: TestVerifyBreaks/a_line_that_is_no_record (0.01s)
+chain_test.go:216: Verify: /var/folders/5n/fr97kgh11539tdl34hvd01g40000gq/T/TestVerifyBreaksa_line_that_is_no_record1868460325/001/audit.jsonl:5: seq 5 after seq 3: a record was removed, added or moved before it, or the file was cut there, want a break at audit.jsonl:4: not a record of the chain
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.746s
+FAIL
+
+## 11. Verify takes the chain's first record after old lines as given: caught
+# internal/audit/chain.go: 'if *r.Seq != 1 || *r.Prev != prev {'
+#   -> 'if false {'
+# go test -count=1 -run '^TestVerifyBreaks$' ./internal/audit/
+--- FAIL: TestVerifyBreaks (0.24s)
+chain_test.go:262: the line before the chain changed: <nil>, want a break at the chain's first record
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.798s
+FAIL
+
+## 12. Files lets a gap pass: caught
+# internal/audit/chain.go: 'if i != k+1 {'
+#   -> 'if false && i != k+1 {'
+# go test -count=1 -run '^TestVerifyBreaks$' ./internal/audit/
+--- FAIL: TestVerifyBreaks (0.13s)
+chain_test.go:236: Files with .2 removed: <nil>
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.647s
+FAIL
+
+## 13. Files lists the old files lowest number first: caught
+# internal/audit/chain.go: 'out = append(out, path+"."+strconv.Itoa(len(nums)-k))'
+#   -> 'out = append(out, path+"."+strconv.Itoa(i))'
+# go test -count=1 -run '^(TestChain|TestAuditVerify)$' ./internal/audit/ ./cmd/agent-gateway/
+--- FAIL: TestChain (0.02s)
+chain_test.go:52: own rotation and a restart: {Files:2 Records:7 Unchained:0 Restarts:0 First:29 Last:35 LastHash:cd2705c5e039658e4ca0e5e59129ad8f29bbfa10f581e0d7d143b55b27ea2cba}, /var/folders/5n/fr97kgh11539tdl34hvd01g40000gq/T/TestChain3637281990/001/audit.jsonl.2:1: seq 22 after seq 35: a record was removed, added or moved before it, or the file was cut there; want 40 records, seq 1 to 40, in the 6 files
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.541s
+--- FAIL: TestAuditVerify (0.01s)
+verify_test.go:31: audit verify of the log: audit verify: /var/folders/5n/fr97kgh11539tdl34hvd01g40000gq/T/TestAuditVerify828001448/001/audit.jsonl.2:1: seq 15 after seq 28: a record was removed, added or moved before it, or the file was cut there, ""
+
+## 14. audit verify with one path reads it alone: caught
+# cmd/agent-gateway/main.go: 'if len(paths) == 1 {'
+#   -> 'if false && len(paths) == 1 {'
+# go test -count=1 -run '^TestAuditVerify$' ./cmd/agent-gateway/
+--- FAIL: TestAuditVerify (0.03s)
+verify_test.go:31: audit verify of the log: <nil>, "audit verify: ok: 2 records in 1 files, seq 29 to 30; the last record's sha256 is 1e4a965ebd17b40c2caad5eb8e00314b6e2b641d9da6639d6179db2b6927f324\n"
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.376s
+FAIL
+
+## 15. audit verify reports ok on a break: caught
+# cmd/agent-gateway/main.go: 'v, err := audit.Verify(files)\n\tif err != nil {'
+#   -> 'v, err := audit.Verify(files)\n\tif err != nil && false {'
+# go test -count=1 -run '^TestAuditVerify$' ./cmd/agent-gateway/
+--- FAIL: TestAuditVerify (0.02s)
+verify_test.go:33: audit verify: ok: 30 records in 5 files, seq 1 to 30; the last record's sha256 is de17a35d86e55bc14a117e64434cea339b8d45c32027e956e2f9b9bcf8c70612
+verify_test.go:46: audit verify after an edit of audit.jsonl.3's first line: <nil>
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.283s
+FAIL
+

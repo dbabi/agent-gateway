@@ -98,7 +98,7 @@ The shell fills in `$PWD` and the session key. The file then holds the session k
 
 - The other fields keep their defaults: `socket_mode`, `policy`, `caps`, `proxy.require_session`, `unsafe_test_hosts` (none) and `upstreams.<vendor>.base_url` (`https://api.anthropic.com` and `https://api.openai.com`). The default policy refuses server tools (tools the vendor runs, such as web search), URL images, URL PDFs and MCP servers. It allows only the models on the built-in model allowlist.
 - An unknown field is refused. [Configuration](Configuration.md) has every field.
-- The gateway reads the config only when it starts. To add a session to it, edit the file and restart `serve`. On Linux, the [admin socket](Configuration.md#the-admin-socket) adds and revokes sessions while the gateway runs, with no restart ([#15](https://github.com/dbabi/agent-gateway/issues/15)). Reload on `SIGHUP` is planned ([#17](https://github.com/dbabi/agent-gateway/issues/17)).
+- To add a session, edit the file, run `check`, and send `serve` a `SIGHUP` (`kill -HUP <pid>`): it reads the file again and applies its sessions, policy, proxy allowlist and most caps, with no live stream or tunnel cut ([#17](https://github.com/dbabi/agent-gateway/issues/17)). A file that fails a check, or that changes a field only a restart applies, such as a listener, is refused whole, and the old config stays ([Reload on `SIGHUP`](Configuration.md#reload-on-sighup)). On Linux, the [admin socket](Configuration.md#the-admin-socket) also adds and revokes sessions while the gateway runs ([#15](https://github.com/dbabi/agent-gateway/issues/15)).
 
 Any process on this machine can connect to a loopback port, including another user's. Without the session key it gets only refusals, but it can still hold the gateway's connections, 30 seconds at a time, with request headers it never finishes. On a shared machine, use [Part 2](#part-2-the-docker-quickstart).
 
@@ -282,7 +282,8 @@ After step 7, the last two records are Codex's last request, which passed, and i
 - The records of one request share its `id`.
 - A record holds names, sizes and hashes. The log refuses to write a line that holds a real key, a session key or a canary, and writes an `audit_redacted` line instead. It finds a session key or canary split by other bytes, or in base64 or hex, too ([How It Works](How-It-Works.md#the-audit-log)).
 - A refused request's `ptr`, the path of the refused field, is built from its own JSON key names. A `ptr` that holds a key or canary, even split across its parts, is left out of the record and the `DENY` line.
-- With no `audit_max_bytes` and `audit_keep`, the log grows without limit. With them, it rotates at that size ([Configuration](Configuration.md#audit_max_bytes-and-audit_keep)). Reopening it on `SIGHUP`, so that logrotate can rotate it, is planned ([#19](https://github.com/dbabi/agent-gateway/issues/19)).
+- With no `audit_max_bytes` and `audit_keep`, the log grows without limit. With them, it rotates at that size ([Configuration](Configuration.md#audit_max_bytes-and-audit_keep)). logrotate can rotate it too: a `SIGHUP` after the move reopens the file, with no record lost ([#19](https://github.com/dbabi/agent-gateway/issues/19), [Configuration](Configuration.md#audit_log)).
+- Each record holds the hash of the one before it. `agent-gateway audit verify <audit_log>` checks the chain and names the first line where it breaks ([#20](https://github.com/dbabi/agent-gateway/issues/20), [Configuration](Configuration.md#the-hash-chain-and-audit-verify)).
 
 ## Part 2: the Docker quickstart
 

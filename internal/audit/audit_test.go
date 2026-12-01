@@ -25,7 +25,7 @@ func TestWrite(t *testing.T) {
 	if err := l.Write(map[string]any{"type": "llm", "n": 1}); err != nil {
 		t.Fatal(err)
 	}
-	if got := b.String(); got != `{"n":1,"ts":"2026-11-29T00:02:03.004Z","type":"llm"}`+"\n" {
+	if got := b.String(); got != `{"n":1,"prev":"`+zeroHash+`","seq":1,"ts":"2026-11-29T00:02:03.004Z","type":"llm"}`+"\n" {
 		t.Fatalf("line %q", got)
 	}
 }
@@ -202,7 +202,8 @@ func TestRotate(t *testing.T) {
 		if err := l.Write(map[string]any{"type": "t", "i": i}); err != nil {
 			t.Fatal(err)
 		}
-		b, _ := json.Marshal(map[string]any{"type": "t", "i": i, "ts": "2026-11-30T00:00:00.000Z"}) // every ts is 24 bytes
+		// every ts is 24 bytes, and every prev 64; seq goes on across the restarts
+		b, _ := json.Marshal(map[string]any{"type": "t", "i": i, "ts": "2026-11-30T00:00:00.000Z", "seq": i + 1, "prev": zeroHash})
 		written += int64(len(b)) + 1
 	}
 	l.Close()
@@ -249,7 +250,7 @@ func TestRotate(t *testing.T) {
 	// the first keep rotations drop nothing, and each later one drops path.<keep>
 	var rotations, drops int
 	var dropped int64
-	for _, ln := range strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n") {
+	for _, ln := range strings.Split(strings.TrimSuffix(rotLines(stderr), "\n"), "\n") {
 		rotations++
 		_, rest, ok := strings.Cut(ln, "audit: rotated "+p)
 		if ok && rest == "" {
@@ -269,6 +270,184 @@ func TestRotate(t *testing.T) {
 	}
 	t.Logf("stderr: %d rotations, %d drops of %d bytes in all; with the %d bytes kept, the %d written", rotations, drops,
 		dropped, total, written)
+}
+
+// Reopen (#19) lets an outside rotator such as logrotate move the file, then send SIGHUP: 8 writers write while the
+// file is moved and the log reopened 20 times, and every record whose Write returned nil is in exactly one file,
+// whole, and no other record is. With the log's own rotation on too, every file it made holds at most maxBytes, and a
+// Reopen of a file nobody moved counts the bytes already in it. A Reopen whose open fails makes each Write fail,
+// writing nowhere, until an open works; Close ends a Reopen too.
+func TestReopen(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		maxBytes, keep int
+	}{{"alone", 0, 0}, {"with the log's own rotation", 8192, 300}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			p := filepath.Join(dir, "audit.jsonl")
+			logTo(t)
+			l, err := Open(p, int64(tc.maxBytes), tc.keep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const writers, moves = 8, 20
+			type rec struct{ W, I int }
+			ok := make([][]rec, writers) // each writer's records whose Write returned nil
+			moved, done := make(chan struct{}), make(chan struct{})
+			for w := range writers {
+				go func() { // until the moves are done, and 100 records more
+					defer func() { done <- struct{}{} }()
+					for i, left := 0, 100; left > 0; i++ {
+						select {
+						case <-moved:
+							left--
+						default:
+						}
+						if l.Write(map[string]any{"type": "t", "w": w, "i": i}) == nil {
+							ok[w] = append(ok[w], rec{w, i})
+						}
+					}
+				}()
+			}
+			for k := range moves {
+				time.Sleep(2 * time.Millisecond)
+				if err := os.Rename(p, p+".moved"+strconv.Itoa(k)); err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+				if err := l.Reopen(); err != nil {
+					t.Fatalf("Reopen %d: %v", k, err)
+				}
+			}
+			close(moved)
+			for range writers {
+				<-done
+			}
+			l.Close()
+			want := map[rec]bool{}
+			for _, rs := range ok {
+				for _, r := range rs {
+					want[r] = true
+				}
+			}
+			ents, _ := os.ReadDir(dir)
+			got, full := map[rec]int{}, 0 // full: the files that hold a record
+			for _, e := range ents {
+				b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.maxBytes > 0 && !strings.Contains(e.Name(), ".moved") && len(b) > tc.maxBytes {
+					t.Errorf("%s: %d bytes, past the cap of %d", e.Name(), len(b), tc.maxBytes)
+				}
+				if len(b) > 0 {
+					full++
+				}
+				for _, ln := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+					var r rec
+					if ln == "" {
+						continue
+					}
+					if err := json.Unmarshal([]byte(ln), &r); err != nil {
+						t.Fatalf("%s: a line that is not a whole record: %q", e.Name(), ln)
+					}
+					got[r]++
+				}
+			}
+			for r, n := range got {
+				if n != 1 || !want[r] {
+					t.Errorf("record %v: in %d files, its Write returned nil %v", r, n, want[r])
+				}
+			}
+			for r := range want {
+				if got[r] == 0 {
+					t.Errorf("record %v: its Write returned nil, and it is in no file", r)
+				}
+			}
+			if full < moves/2 {
+				t.Errorf("records in %d of %d files: the writes did not span the moves", full, len(ents))
+			}
+			t.Logf("%d records written, in %d of %d files, through %d moves and reopens", len(want), full, len(ents), moves)
+		})
+	}
+	// a Reopen of a file no rotator moved, as for a SIGHUP that only reloads the config: the cap counts its bytes
+	dir := t.TempDir()
+	p := filepath.Join(dir, "audit.jsonl")
+	logTo(t)
+	l, err := Open(p, 1000, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 30 { // about 1600 bytes, past the cap once
+		if i == 10 {
+			if err := l.Reopen(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := l.Write(map[string]any{"type": "t", "i": i}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.Close()
+	for _, name := range []string{p, p + ".1"} {
+		if st, err := os.Stat(name); err != nil || st.Size() > 1000 {
+			t.Errorf("%s after a Reopen in place: %v, want at most 1000 bytes", filepath.Base(name), err)
+		}
+	}
+	// a Reopen whose open fails: the log fails closed until a later open works
+	dir = t.TempDir()
+	p = filepath.Join(dir, "audit.jsonl")
+	if l, err = Open(p, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Write(map[string]any{"type": "t", "i": 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(p, p+".1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(p, 0o700); err != nil { // the path can't be opened as a file
+		t.Fatal(err)
+	}
+	if err := l.Reopen(); err == nil {
+		t.Fatal("Reopen opened a directory")
+	}
+	if err := l.Write(map[string]any{"type": "t", "i": 2}); err == nil {
+		t.Fatal("a Write after a Reopen that failed wrote")
+	}
+	os.Remove(p)
+	if err := l.Write(map[string]any{"type": "t", "i": 3}); err != nil {
+		t.Fatalf("a Write once the path opens again: %v", err)
+	}
+	one, _ := os.ReadFile(p + ".1")
+	cur, _ := os.ReadFile(p)
+	if !strings.Contains(string(one), `"i":1`) || strings.Contains(string(one)+string(cur), `"i":2`) ||
+		!strings.Contains(string(cur), `"i":3`) || strings.Count(string(one)+string(cur), "\n") != 2 {
+		t.Fatalf("the moved file %q, the new one %q", one, cur)
+	}
+	if err := os.Rename(p, p+".2"); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	if err := l.Reopen(); err != nil {
+		t.Fatalf("Reopen after Close: %v", err)
+	}
+	if err := l.Write(map[string]any{"type": "t", "i": 4}); err == nil {
+		t.Error("a Write after Close and Reopen wrote")
+	}
+	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Reopen after Close made a file: %v", err)
+	}
+}
+
+// rotLines is the process log without the lines of Open and Close, which name the chain's place.
+func rotLines(b *bytes.Buffer) string {
+	var out strings.Builder
+	for _, ln := range strings.SplitAfter(b.String(), "\n") {
+		if !strings.Contains(ln, "audit: opened ") && !strings.Contains(ln, "audit: closed ") {
+			out.WriteString(ln)
+		}
+	}
+	return out.String()
 }
 
 // logTo sends the process log to a buffer until the test ends.
@@ -340,7 +519,7 @@ func TestRotateFailClosed(t *testing.T) {
 		t.Fatalf("with a gap: path.2 %q, path.1 %q, path %q", read(p+".2"), read(p+".1"), read(p))
 	}
 	// the shifts of writes 2, 4 and 6, none of which dropped a file; the failed one and the one with path gone made none
-	if got := stderr.String(); strings.Count(got, "audit: rotated "+p+"\n") != 3 || strings.Count(got, "\n") != 3 {
+	if got := rotLines(stderr); strings.Count(got, "audit: rotated "+p+"\n") != 3 || strings.Count(got, "\n") != 3 {
 		t.Fatalf("stderr: %q", got)
 	}
 }
