@@ -13,6 +13,19 @@ set -euo pipefail
 OUT=${1:?usage: docker-quickstart.sh OUTDIR}
 mkdir -p "$OUT"
 die() { echo "FAIL: $*" >&2; exit 1; }
+REAL_ANTHROPIC='' REAL_OPENAI='' SESSION='' # made below
+# scrub deletes every file in OUT that holds a key, so no key stays in the results, nor in CI's upload of them, and
+# fails if one did. It runs before the checks, and again at the exit, however the script ends: a step that fails after
+# Claude Code's output is written skips the checks.
+scrub() {
+  local f k held=0
+  for f in "$OUT"/*; do
+    for k in "$REAL_ANTHROPIC" "$REAL_OPENAI" "$SESSION"; do
+      if [ -n "$k" ] && grep -qsF -- "$k" "$f"; then rm -f "$f"; echo "FAIL: $f held a key value; it is deleted" >&2; held=1; break; fi
+    done
+  done
+  return $held
+}
 ROOT=$(cd "$(dirname "$0")/.." && pwd) # the repo: /src in the VM
 # docker runs through sudo only if this login can't reach the daemon: in the VM, the docker group is new in this login,
 # and a runner's user is in it already
@@ -25,7 +38,13 @@ cleanup() {
   docker rm -f "${names[@]}" >/dev/null 2>&1 || true
   docker volume rm agent-gateway-sock agent-gateway-audit agent-gateway-conf >/dev/null 2>&1 || true
 }
-trap cleanup EXIT
+finish() {
+  local rc=$?
+  scrub || rc=1
+  cleanup
+  exit "$rc"
+}
+trap finish EXIT
 cleanup
 
 SRC=$(mktemp -d /tmp/agent-gateway-src.XXXXXX)
@@ -95,12 +114,7 @@ docker cp agent-gateway-gw:/var/lib/agent-gateway/upstream.jsonl "$OUT/upstream.
 docker logs agent-gateway-gw >"$OUT/gateway.log" 2>&1
 command ${SUDO[@]+"${SUDO[@]}"} chown "$(id -u):$(id -g)" "$OUT"/* # docker cp through sudo writes as root
 docker run --rm agent-gateway version >"$OUT/version.txt"
-for f in "$OUT"/*; do
-  for k in "$REAL_ANTHROPIC" "$REAL_OPENAI" "$SESSION"; do
-    # the file goes, so no key stays in the results, nor in CI's upload of them
-    if grep -qF -- "$k" "$f"; then rm -f "$f"; die "$f held a key value; it is deleted"; fi
-  done
-done
+scrub || exit 1
 cat "$OUT/probes.out"
 want=$(printf '%s\n' "== TLS in a tunnel to the allowlisted stand-in (it names the host, so it passes; the stand-in is not TLS):" "200 000" \
   "== plain HTTP in a tunnel to the allowlisted stand-in (not TLS, so refused):" "200 403" "== a host not on the list:" "403 000" \

@@ -68,7 +68,8 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   `limactl start --name agent-gateway scripts/vm/lima.yaml`, then the command at the top of the script. It is due a
   run: since #69 the stand-in runs from its own image (`docker build --target fake-upstream`), which no run has built.
   CI's `docker` job now runs the script after each push and on each pull request, on the runner's own Docker (#14),
-  and keeps its output as the CI run's artifact. No CI run of it has happened yet.
+  and keeps its output as the CI run's artifact. No CI run of it has happened yet. Its key check does the same, and
+  runs again at the script's exit, however it ends (`results/ci/key-scrub/docker.txt`).
 - **Sessions at run time, over the admin socket** (Linux, #15): a session is added with the caller's key, listed,
   served on the model API and the proxy, and refused at once after its revoke or its TTL. No added key reaches the
   audit log, and a peer outside `admin_uids` gets no reply. Evidence: `results/session/admin-socket/` (#15's tests, six

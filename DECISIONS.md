@@ -659,12 +659,14 @@ Each decision, and why. Newest last.
     and goes through `sudo` only when `docker info` fails without it, as in the VM; a runner's user is in the group
     already, so there `docker cp` writes as that user and the closing `chown` needs no `sudo` either. CI's `docker`
     job, after its image checks, runs the script into `$RUNNER_TEMP` and uploads that directory, whether it passed or
-    not, so its probes, Claude Code's output and the logs are in every CI run; a run file that holds a key is deleted
-    before the script fails, as in the e2e run (61). The job has a 20-minute timeout now. The probes still stay on the
-    runner: the allowlisted registry is the stand-in, reached through `unsafe_test_hosts` (18). Limits: the script was
-    not run here, only its new lines in a fake repo with a fake `docker` (they read the repo, copy the five paths and
-    pick `sudo` or not as they should); the job runs on amd64 only; and no CI run of it has happened yet, so the first
-    one is its evidence.
+    not, so its probes, Claude Code's output and the logs are in every CI run; every run file that holds a key is
+    deleted before the script fails, as in the e2e run (61), and again from its EXIT trap, so a step that fails after
+    Claude Code's output is written, such as a `docker cp` of a log the stand-in never wrote, leaves none either: at
+    first such a step skipped the check (`results/ci/key-scrub/`). The job has a 20-minute timeout now. The probes
+    still stay on the runner: the allowlisted registry is the stand-in, reached through `unsafe_test_hosts` (18).
+    Limits: the script was not run here, only its new lines in a fake repo with a fake `docker` (they read the repo,
+    copy the five paths and pick `sudo` or not as they should), and the key check with a fake `docker`; the job runs
+    on amd64 only; and no CI run of it has happened yet, so the first one is its evidence.
 63. **A stream line that starts with a BOM cuts the stream** (#11's review). The joined view read a line's field by
     its exact name, so a `data:` line behind a UTF-8 BOM (EF BB BF) was no data line for it, and a line of only a BOM
     no empty line. Claude Code 2.1.333's SSE reader drops one BOM at a line's start, and so do the TypeScript SDKs,
