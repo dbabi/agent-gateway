@@ -1,29 +1,29 @@
 # go test -race -count=1 -run '^(TestSessionPolicy|TestParsePolicies|TestAdminPolicy|TestStoreAdd)$' -v ./cmd/agent-gateway/ ./internal/config/ ./internal/gateway/ ./internal/session/
-# after the fix (#16), on this branch, with the review's check that every field reaches the parsed policy. Lines the
-# gateway logs are left out.
-# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 92.33 119.08 90.31
+# after the fix (#16), on this branch rebased onto origin/main 66ba12b (#97 and #98). Lines the gateway logs are left
+# out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 68.58 69.08 76.55
 === RUN   TestAdminPolicy
 --- PASS: TestAdminPolicy (0.03s)
 PASS
-ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	3.129s
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	1.339s
 === RUN   TestParsePolicies
-    config_test.go:346: models with no model:      config: policies.closed.models: it names no model of a vendor in upstreams, so every request would be refused; leave it out for the built-in list
-    config_test.go:346: no policies:               config: sessions: session one: policy "search" is not in policies
-    config_test.go:346: an unknown field:          config: json: unknown field "server_tool"
-    config_test.go:346: a model of 0 max tokens:   config: policies.closed.models.anthropic.claude-opus-5-5: max output tokens must be at least 1
+    config_test.go:346: mcp in server_tools:       config: policies.search.server_tools: "mcp": want one of web_search, web_fetch, code_execution, tool_search, advisor, file_search, code_interpreter, image_generation, computer_use
     config_test.go:346: a policy with no name:     config: policies: each policy needs a name
     config_test.go:346: an unknown policy:         config: sessions: session one: policy "serch" is not in policies
     config_test.go:346: an unknown server tool:    config: policies.search.server_tools: "web_crawl": want one of web_search, web_fetch, code_execution, tool_search, advisor, file_search, code_interpreter, image_generation, computer_use
-    config_test.go:346: mcp in server_tools:       config: policies.search.server_tools: "mcp": want one of web_search, web_fetch, code_execution, tool_search, advisor, file_search, code_interpreter, image_generation, computer_use
+    config_test.go:346: an unknown field:          config: json: unknown field "server_tool"
     config_test.go:346: a session's unknown field: config: json: unknown field "polcy"
+    config_test.go:346: models with no model:      config: policies.closed.models: it names no model of a vendor in upstreams, so every request would be refused; leave it out for the built-in list
+    config_test.go:346: a model of 0 max tokens:   config: policies.closed.models.anthropic.claude-opus-5-5: max output tokens must be at least 1
+    config_test.go:346: no policies:               config: sessions: session one: policy "search" is not in policies
 --- PASS: TestParsePolicies (0.00s)
 PASS
-ok  	github.com/dbabi/agent-gateway/internal/config	2.533s
+ok  	github.com/dbabi/agent-gateway/internal/config	2.075s
 === RUN   TestSessionPolicy
 --- PASS: TestSessionPolicy (0.03s)
 PASS
-ok  	github.com/dbabi/agent-gateway/internal/gateway	2.872s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	1.823s
 === RUN   TestStoreAdd
 --- PASS: TestStoreAdd (0.00s)
 PASS
-ok  	github.com/dbabi/agent-gateway/internal/session	3.277s
+ok  	github.com/dbabi/agent-gateway/internal/session	1.508s

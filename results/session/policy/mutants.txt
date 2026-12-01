@@ -251,3 +251,122 @@ FAIL	github.com/dbabi/agent-gateway/internal/config	0.259s
 FAIL
 
 # 12 mutants, 0 not caught; the last 4 were not caught before TestParsePolicies checked every field
+
+# Re-run after the rebase onto origin/main 66ba12b (#97 and #98): the same 12 mutants, each applied to this branch's
+# file as it now is, at the line it now has, with go test -overlay, then the test that should catch it. Only the
+# failing lines are kept: the gateway's log lines and TestParsePolicies' t.Logf of each refusal are left out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 62.42 68.44 75.69
+
+## the gateway checks the schema against the default policy alone
+# internal/gateway/gateway.go:221
+# < c, rj = schema.Validate(ep, body, pol)
+# > c, rj = schema.Validate(ep, body, s.Policy)
+# go test -count=1 -run '^TestSessionPolicy$' ./internal/gateway/   (exit 1)
+--- FAIL: TestSessionPolicy (0.01s)
+    gateway_test.go:588: web_search opened for wp-1: wp-1's request: 403 server_tool, reached the upstream false; want 200
+    gateway_test.go:588: web_search closed for wp-1: wp-1's request: 200, reached the upstream true; want 403 server_tool
+
+## the gateway checks the betas against the default policy alone
+# internal/gateway/gateway.go:244
+# < r.Header.Values(betaHeader(ep.Vendor)), pol)
+# > r.Header.Values(betaHeader(ep.Vendor)), s.Policy)
+# go test -count=1 -run '^TestSessionPolicy$' ./internal/gateway/   (exit 1)
+--- FAIL: TestSessionPolicy (0.01s)
+    gateway_test.go:588: web_fetch's beta opened for wp-1: wp-1's request: 400 beta_header, reached the upstream false; want 200
+
+## a re-add with another policy is a no-op
+# internal/session/session.go:217
+# < slices.Equal(old.Canaries, s.Canaries) && old.Policy == s.Policy {
+# > slices.Equal(old.Canaries, s.Canaries) {
+# go test -count=1 -run '^TestStoreAdd$' ./internal/session/   (exit 1)
+--- FAIL: TestStoreAdd (0.00s)
+    session_test.go:130: no policy: false <nil>, want "session wp-1: the name is taken"
+    session_test.go:130: another policy: false <nil>, want "session wp-1: the name is taken"
+
+## a config session gets no policy of its own
+# internal/config/config.go:341
+# < Canaries: s.Canaries, Policy: p})
+# > Canaries: s.Canaries})
+# go test -count=1 -run '^TestParsePolicies$' ./internal/config/   (exit 1)
+--- FAIL: TestParsePolicies (0.00s)
+    config_test.go:318: session one: no session, or its policy is not search's whole
+
+## a named policy is checked as the default is not
+# internal/config/config.go:331
+# < policy("policies."+n, f.Policies[n], c.Upstreams)
+# > policy("policies."+n, Policy{}, c.Upstreams)
+# go test -count=1 -run '^TestParsePolicies$' ./internal/config/   (exit 1)
+--- FAIL: TestParsePolicies (0.00s)
+    config_test.go:318: session one: no session, or its policy is not search's whole
+    config_test.go:348: a model of 0 max tokens: <nil>, want "config: policies.closed.models.anthropic.claude-opus-5-5: max output tokens must be at least 1"
+    config_test.go:348: mcp in server_tools: <nil>, want "config: policies.search.server_tools: \"mcp\": want one of"
+    config_test.go:348: an unknown server tool: <nil>, want "config: policies.search.server_tools: \"web_crawl\": want one of"
+    config_test.go:348: models with no model: <nil>, want "config: policies.closed.models: it names no model of a vendor in upstreams"
+    config_test.go:362: policies.all: &{ServerTools:[] URLImages:false URLDocuments:false MCPServers:false Models:map[] ExtraBetas:[]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+
+## an added session gets no policy of its own
+# cmd/agent-gateway/admin.go:148
+# < Canaries: r.Canaries, Policy: pol}
+# > Canaries: r.Canaries}
+# go test -count=1 -run '^TestAdminPolicy$' ./cmd/agent-gateway/   (exit 1)
+--- FAIL: TestAdminPolicy (0.08s)
+    admin_test.go:402: wp-search with none: {"ok":true}, want {"error":"session wp-search: the name is taken","ok":false}
+    admin_test.go:402: wp-default with search: {"ok":true}, want {"error":"session wp-default: the name is taken","ok":false}
+    admin_test.go:407: wp-search's web_search: 403, want 200
+    admin_test.go:434: the audit log: session_add policies map[wp-default:<nil> wp-search:search], want search for wp-search alone; 0 allow records for wp-search, want 1
+
+## an unknown policy name on the admin socket is the default
+# cmd/agent-gateway/admin.go:145
+# < if r.Policy != "" && pol == nil {
+# > if false && r.Policy != "" && pol == nil {
+# go test -count=1 -run '^TestAdminPolicy$' ./cmd/agent-gateway/   (exit 1)
+--- FAIL: TestAdminPolicy (0.01s)
+    admin_test.go:402: wp-x with an unknown policy: {"ok":true}, want {"error":"policy: want the name of one of the config's policies","ok":false}
+    admin_test.go:413: session.list: {"ok":true,"sessions":[{"name":"wp-default"},{"name":"wp-search"},{"name":"wp-x"}]}
+    admin_test.go:434: the audit log: session_add policies map[wp-default:<nil> wp-search:search wp-x:<nil>], want search for wp-search alone; 1 allow records for wp-search, want 1
+
+## the session_add record never names the policy
+# cmd/agent-gateway/admin.go:161
+# < if pol != nil { // a name of the config's, so no value
+# > if false { // a name of the config's, so no value
+# go test -count=1 -run '^TestAdminPolicy$' ./cmd/agent-gateway/   (exit 1)
+--- FAIL: TestAdminPolicy (0.02s)
+    admin_test.go:434: the audit log: session_add policies map[wp-default:<nil> wp-search:<nil>], want search for wp-search alone; 1 allow records for wp-search, want 1
+
+## a parsed policy drops url_documents
+# internal/config/config.go:409
+# < return &schema.Policy{ServerTools: p.ServerTools, URLImages: p.URLImages, URLDocuments: p.URLDocuments,
+# > return &schema.Policy{ServerTools: p.ServerTools, URLImages: p.URLImages,
+# go test -count=1 -run '^TestParsePolicies$' ./internal/config/   (exit 1)
+--- FAIL: TestParsePolicies (0.00s)
+    config_test.go:362: policy: &{ServerTools:[web_fetch] URLImages:true URLDocuments:false MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+    config_test.go:362: policies.all: &{ServerTools:[web_fetch] URLImages:true URLDocuments:false MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+
+## a parsed policy drops mcp_servers
+# internal/config/config.go:410
+# < MCPServers: p.MCPServers, Models: p.Models, ExtraBetas: p.ExtraBetas}, nil
+# > Models: p.Models, ExtraBetas: p.ExtraBetas}, nil
+# go test -count=1 -run '^TestParsePolicies$' ./internal/config/   (exit 1)
+--- FAIL: TestParsePolicies (0.00s)
+    config_test.go:362: policies.all: &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:false Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+    config_test.go:362: policy: &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:false Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+
+## a parsed policy drops models
+# internal/config/config.go:410
+# < MCPServers: p.MCPServers, Models: p.Models, ExtraBetas: p.ExtraBetas}, nil
+# > MCPServers: p.MCPServers, ExtraBetas: p.ExtraBetas}, nil
+# go test -count=1 -run '^TestParsePolicies$' ./internal/config/   (exit 1)
+--- FAIL: TestParsePolicies (0.00s)
+    config_test.go:362: policy: &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[] ExtraBetas:[files-api-2025-04-14]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+    config_test.go:362: policies.all: &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[] ExtraBetas:[files-api-2025-04-14]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+
+## a parsed policy drops extra_betas
+# internal/config/config.go:410
+# < MCPServers: p.MCPServers, Models: p.Models, ExtraBetas: p.ExtraBetas}, nil
+# > MCPServers: p.MCPServers, Models: p.Models,}, nil
+# go test -count=1 -run '^TestParsePolicies$' ./internal/config/   (exit 1)
+--- FAIL: TestParsePolicies (0.00s)
+    config_test.go:362: policy: &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+    config_test.go:362: policies.all: &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+
+# 12 mutants, 0 not caught

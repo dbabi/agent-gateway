@@ -81,7 +81,7 @@ The script does not run staticcheck or govulncheck. The `lint` job in [CI](#ci) 
 The unit tests are Go tests in each package.
 They need only Go, and none of them skips.
 They touch only this machine: every server listens on `127.0.0.1` or on a Unix socket under `/tmp`, and every key is fake.
-At the time of writing there are 123 top-level tests on Linux and 122 elsewhere (`TestPeerUID` sits in a `_linux_test.go` file), 6 fuzz tests and 8 benchmarks, in 9 packages. `go test -list . ./...` lists them.
+At the time of writing there are 126 top-level tests on Linux and 125 elsewhere (`TestPeerUID` sits in a `_linux_test.go` file), 6 fuzz tests and 8 benchmarks, in 9 packages. `go test -list . ./...` lists them.
 
 To run one package, or one test:
 
