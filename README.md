@@ -19,10 +19,10 @@ gateway over a Unix socket or loopback. The gateway:
   by bytes outside `A-Za-z0-9_-`, split across lines numbered as `cat -n` numbers them, in the text column of an `xxd`
   or `hexdump -C` dump, in base64 or hex, or behind JSON escapes. A reply that carries one is refused or cut.
 - **runs a CONNECT proxy for package registries.** It has a host:port allowlist and resolves DNS in-process. Every
-  answer must be a public address, or the whole name is refused. It dials only the checked addresses (no rebinding),
-  never forwards to LLM vendors, and never terminates TLS. A tunnel must open with a TLS ClientHello whose server
-  name (SNI) is the CONNECT host, and so must the second one a server may ask for, so a CDN that routes by SNI serves
-  that host only.
+  answer must be a public address, and none may be the box's own, in one of its networks or in `deny_prefixes`, or
+  the whole name is refused. It dials only the checked addresses (no rebinding), never forwards to LLM vendors, and
+  never terminates TLS. A tunnel must open with a TLS ClientHello whose server name (SNI) is the CONNECT host, and so
+  must the second one a server may ask for, so a CDN that routes by SNI serves that host only.
 
 It ships as one static binary with one JSON config file and one JSON-lines audit log, which rotates at a size you
 set. The binary is 6.8 MB on disk for linux/arm64 ([results/docker/image-contents/](results/docker/image-contents/)).

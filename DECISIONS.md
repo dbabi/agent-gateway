@@ -316,3 +316,23 @@ Each decision, and why. Newest last.
     With it, the stderr line is the only trace of what was dropped. A quota on the proxy's refusals with no session,
     like the one #28 put on the model API's, is a follow-up. warmpool's `deny_bounds` also needs a denial bound per
     session socket, which needs per-session sockets first, so `hello` (#15) lists it only with both.
+
+44. **An answer that is the box's own, in one of its networks or in `deny_prefixes` is refused** (#83). Only the
+    special-purpose ranges were refused. On a box with a public address, a name that resolved to that address reached
+    the box's own services, one that resolved to another address on its LAN reached that host, and Azure's platform
+    address 168.63.129.16, which is public, passed. Now an answer that `CheckAddr` passes gets a check of the box
+    itself, as agentbox's resolver does: it is refused if it is one of the box's interface addresses (`own_address`), or
+    in the network of a global one (`own_prefix`), where an IPv6 network counts as at least its /64, so a DHCPv6 /128
+    still covers its LAN. It is also refused if it is in a prefix of the new top-level `deny_prefixes`, which is empty
+    by default. The IPv4 address that a NAT64 or 6to4 answer carries gets the same checks (`wraps <IPv4> <check>`). The
+    interfaces are read at each lookup that finds addresses, never from a cache, since SLAAC, DHCP and VPNs change them.
+    If they cannot be read, the name is refused (on the proxy, 502 `resolve_failed` with `what=unavailable`). The
+    refusal is the proxy's 403 `non_public`, or a vendor request's 502 `upstream`, as before
+    (`results/egress/own-addrs/`). The address and the check's name go to stderr only: never into the reply, where they
+    would tell an agent the box's addresses, nor into the audit record, whose `what` the reply repeats.
+    `unsafe_test_hosts` names still get no check. warmpool's design calls this G5, and #15's `hello` is to list it as
+    the feature `own_addrs`. Limits: an address that reaches the box but is on none of its interfaces passes, such as
+    its public address behind the 1:1 NAT of most cloud VMs. So does a network that the box reaches through an on-link
+    route with no address of its own in it: agentbox's resolver also checks each answer's route, through netlink (Linux
+    only), and that was left out. List both in `deny_prefixes`. A `base_url` host in one of the box's own networks is
+    refused too, and so is every answer under a NAT64 prefix taken from the box's own /64.

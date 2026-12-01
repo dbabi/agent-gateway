@@ -40,7 +40,7 @@ Contents:
 It protects two things:
 
 1. **The real keys.** The agent never holds one. The gateway adds the right key to each request as it leaves for the vendor.
-2. **What leaves the box.** A model request leaves only after every check passes. A tunnel opens only to an allowlisted `host:port`, at a public address, and carries only TLS that names that host.
+2. **What leaves the box.** A model request leaves only after every check passes. A tunnel opens only to an allowlisted `host:port`, at a public address that is not the box's own, and carries only TLS that names that host.
 
 ### The real keys
 
@@ -192,7 +192,7 @@ Cap and policy fields are under `caps` and `policy` in the config ([Configuratio
 | `api.anthropic.com` and `api.openai.com` are refused. The config also refuses them in `proxy.allow`. | Model traffic that skips the gateway's checks | `403 llm_vendor` | — |
 | The exact `host:port` is in `proxy.allow` | Every other host and port | `403 not_allowlisted` | — |
 | At most `caps.session_conns` (default 32) tunnels per session. The sessions share `caps.max_conns`, so two at the defaults can fill it. | One session using every tunnel | `429 session_conns` | — |
-| The gateway resolves the name itself. Every answer must be a public address, or the whole name is refused. An IPv6 answer is public only in `2000::/3`, outside the special-purpose ranges, or under NAT64 (`64:ff9b::/96` or `proxy.nat64_prefixes`) with a public IPv4 address in it. | Names that point to loopback, the LAN or the cloud metadata address (`169.254.169.254`), also in an IPv6 form | `403 non_public`, `502 resolve_failed` | [#64] |
+| The gateway resolves the name itself. Every answer must be a public address, or the whole name is refused. An IPv6 answer is public only in `2000::/3`, outside the special-purpose ranges, or under NAT64 (`64:ff9b::/96` or `proxy.nat64_prefixes`) with a public IPv4 address in it. No answer may be one of the box's interface addresses, in the network of one of its global ones (an IPv6 network counts as at least its /64), or in `deny_prefixes`, and neither may the IPv4 address that a NAT64 or 6to4 answer carries. The box's interfaces are read at each lookup, and a name is refused if they cannot be. | Names that point to loopback, the LAN or the cloud metadata address (`169.254.169.254`), also in an IPv6 form. Names that point to the box itself or its LAN at a public address, and to a listed public address such as Azure's `168.63.129.16`. | `403 non_public`, `502 resolve_failed` | [#64] |
 | The dial goes only to the checked addresses, in order, within 10 s | A name whose answer changes between the check and the dial (DNS rebinding) | `502 dial_failed` | — |
 | A `connect` record, with the address dialed, goes to the audit log before the tunnel opens | A tunnel that leaves no record | `503 audit_unavailable` | — |
 | The tunnel's first record, within 10 s and at most 16 KiB, is one TLS ClientHello with one server name (SNI): the CONNECT host, ASCII case aside. So is the second ClientHello that a HelloRetryRequest asks for. Encrypted ClientHello (ECH) is refused. | A TLS session with another site on the same CDN, an LLM vendor included. Plain HTTP, or another protocol, in the tunnel. | `403 sni_mismatch`, inside the tunnel | — |
@@ -248,6 +248,7 @@ These limits come from [DECISIONS.md](../../DECISIONS.md), [STATUS.md](../../STA
 | The agent side is plain HTTP, with no TLS. | Keep the listeners on Unix sockets. The config allows only those and loopback. |
 | `proxy.require_session: false` lets any local process that reaches the proxy use it, and hold every slot that connections with no key share (not the sessions'). The gateway logs a warning at start. | Leave it at the default, `true`. |
 | `unsafe_test_hosts` answers its names with loopback addresses, with no DNS and no check. It also allows plain `http` upstreams for those names. Each name logs a warning at start. | Never use it in production. |
+| The check of the box's own addresses knows only the addresses on its interfaces. A public address that reaches the box but is on none of them, such as one behind the 1:1 NAT of most cloud VMs, passes, and so does a network the box reaches through an on-link route with no address of its own in it. | List such addresses and networks in [`deny_prefixes`](Configuration.md#deny_prefixes). |
 | The config file holds every session key and canary in plain text. | Mount it only into the gateway, read-only. |
 
 ### Not built yet

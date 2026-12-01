@@ -330,7 +330,7 @@ The session key, the agent's `Authorization` header, cookies and every other hea
 `egress.Dialer.Transport` in [internal/egress/dial.go](../../internal/egress/dial.go) makes every vendor connection:
 
 - It ignores `HTTPS_PROXY` and the other proxy settings.
-- It dials through `Dialer.Dial`: the gateway resolves the name itself, every answer must be public, and it dials only those answers. [DNS check of every answer](#dns-check-of-every-answer) and [Pinned dial](#pinned-dial) under the proxy have the details.
+- It dials through `Dialer.Dial`: the gateway resolves the name itself, every answer must be public and not the box's own, and it dials only those answers. [DNS check of every answer](#dns-check-of-every-answer) and [Pinned dial](#pinned-dial) under the proxy have the details.
 - TLS checks the vendor's host name.
 - It waits up to 10 minutes for the reply's headers, and takes at most 64 KiB of them.
 
@@ -499,7 +499,7 @@ With no `proxy_listen` in the config, there is no proxy.
 | 6 | [Vendor refusal](#allowlist-and-vendor-refusal) | `Proxy.ServeConn` | 403 `llm_vendor` |
 | 7 | [Allowlist](#allowlist-and-vendor-refusal) | `Proxy.ServeConn` | 403 `not_allowlisted` |
 | 8 | Tunnel slots: `caps.session_conns` per session (default 32) | `Session.TryConn` | 429 `session_conns` |
-| 9 | [DNS check of every answer](#dns-check-of-every-answer) | `Dialer.Addrs`, `CheckAddr` | 403 `non_public`, 502 `resolve_failed` |
+| 9 | [DNS check of every answer](#dns-check-of-every-answer) | `Dialer.Addrs`, `CheckAddr`, `hostCheck` | 403 `non_public`, 502 `resolve_failed` |
 | 10 | [Pinned dial](#pinned-dial) | `Dialer.Dial` | 502 `dial_failed` |
 | 11 | Audit: a `connect` record with `decision: allow`, before any byte flows | `audit.Log.Write` | 503 `audit_unavailable` |
 | 12 | [First record](#first-record-the-tls-server-name): after the 200, a TLS ClientHello whose SNI is the host, and a second one if the server asks for a retry | `peekRecord`, `helloSNI`, `helloRetry` | 403 `sni_mismatch`, inside the tunnel |
@@ -560,11 +560,26 @@ Every answer must be public. One answer that is not refuses the whole name.
 
 An IPv4-mapped IPv6 answer is checked as IPv4.
 
+An answer that `CheckAddr` passes then gets `hostCheck`, the check of the box itself.
+For it, `ownAddrs` reads the addresses on the box's interfaces, with their prefix lengths, at each lookup that finds addresses. It never caches them: SLAAC, DHCP and a VPN change them.
+`hostCheck` refuses these answers:
+
+| Check | Refuses |
+|---|---|
+| `own_address` | One of the box's interface addresses |
+| `own_prefix` | An address in the network of one of the box's global addresses. An IPv6 network counts as at least its /64, so a DHCPv6 `/128` still covers its LAN. Loopback and link-local networks are left to `CheckAddr`. |
+| `deny_prefixes` | An address in a prefix of [`deny_prefixes`](Configuration.md#deny_prefixes) |
+| `wraps <IPv4> <check>` | A NAT64 or 6to4 answer whose IPv4 address fails one of the checks above, such as `wraps 168.63.129.16 deny_prefixes`. The translator or relay delivers to that address. |
+
+The address and the check's name go only to stderr, as in `proxy: CONNECT own4.example:443: resolve non_public: own4.example answered 93.184.215.99 (own_address)`.
+The reply and the audit record leave both out: they would tell an agent the box's addresses.
+An address that the box reaches but holds on none of its interfaces is not its own to this check, such as its public address behind the 1:1 NAT of a cloud VM. List such addresses in `deny_prefixes`.
+
 | Result | Refusal |
 |---|---|
-| An answer is not public | 403 `non_public` |
+| An answer is not public, or fails `hostCheck` | 403 `non_public` |
 | No such name, or no address | 502 `resolve_failed`, `what=no_such_name` |
-| The resolver failed or timed out | 502 `resolve_failed`, `what=unavailable` |
+| The resolver failed or timed out, or the box's interfaces could not be read | 502 `resolve_failed`, `what=unavailable` |
 
 ### Pinned dial
 
@@ -682,7 +697,7 @@ It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway (
 | [internal/gateway/reflect.go](../../internal/gateway/reflect.go) | The reflect matcher for the real key | `newMatcher`, `feed`, `rest`, `contains` |
 | [internal/gateway/views.go](../../internal/gateway/views.go) | The JSON-unescaped and SSE-joined views | `unescapeJSON`, `unescapedViews`, `sseText.feed`, `deltaText` |
 | [internal/canary/canary.go](../../internal/canary/canary.go) | Minting canaries, and scanning for them | `Mint`, `Valid`, `New`, `NewSet`, `Set.Hit` |
-| [internal/egress/check.go](../../internal/egress/check.go) | Address checks and allowlist entries | `CheckAddr`, `Private4`, `Private6`, `ParseEntry` |
+| [internal/egress/check.go](../../internal/egress/check.go) | Address checks, the check of the box itself, and allowlist entries | `CheckAddr`, `Private4`, `Private6`, `hostCheck`, `ownAddrs`, `ParseDeny`, `ParseEntry` |
 | [internal/egress/dial.go](../../internal/egress/dial.go) | DNS in the process, and pinned dialing | `Dialer.Addrs`, `Dialer.Dial`, `Dialer.Transport` |
 | [internal/egress/proxy.go](../../internal/egress/proxy.go) | The CONNECT proxy | `Proxy.Serve`, `Proxy.ServeConn`, `proxyKey`, `tunnel`, `refuse` |
 | [internal/egress/hello.go](../../internal/egress/hello.go) | A tunnel's first record and its SNI, and whether the server asks for a retry. New code, not from agentbox. | `peekRecord`, `helloSNI`, `helloRetry`, `tlsReader` |

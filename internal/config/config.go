@@ -32,6 +32,9 @@ type File struct {
 	Policy      Policy              `json:"policy"`
 	Caps        Caps                `json:"caps"`
 	Proxy       Proxy               `json:"proxy"`
+	// DenyPrefixes are more networks no answer may be in, such as Azure's public 168.63.129.16/32. Every pinned dial
+	// checks them, the vendors' too, as it checks the box's own addresses and networks.
+	DenyPrefixes []string `json:"deny_prefixes"`
 	// UnsafeTestHosts answers these names with these loopback addresses, with no DNS and no public-address check: for
 	// stand-in upstreams in tests. Never in production.
 	UnsafeTestHosts map[string][]string `json:"unsafe_test_hosts"`
@@ -106,6 +109,7 @@ type Config struct {
 	ProxyAllow          []egress.Entry
 	RequireSession      bool
 	NAT64               []netip.Prefix
+	Deny                []netip.Prefix
 	ProxyIdle           time.Duration
 	TestHosts           map[string][]netip.Addr
 	Warnings            []string
@@ -292,6 +296,13 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 			return nil, fmt.Errorf("config: proxy.nat64_prefixes: %v", err)
 		}
 		c.NAT64 = append(c.NAT64, p)
+	}
+	for _, s := range f.DenyPrefixes {
+		p, err := egress.ParseDeny(s)
+		if err != nil {
+			return nil, fmt.Errorf("config: deny_prefixes: %v", err)
+		}
+		c.Deny = append(c.Deny, p)
 	}
 	c.RequireSession = f.Proxy.RequireSession == nil || *f.Proxy.RequireSession
 	if len(c.ProxyListen) > 0 && !c.RequireSession {
