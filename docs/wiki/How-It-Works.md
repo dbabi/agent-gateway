@@ -4,7 +4,7 @@
 
 > **Early alpha (v0). Do not use it to protect anything that matters yet.**
 > It has run only with fake keys and stand-in upstreams. A run with real keys is planned ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
-> Bugs found by the first code audit are still open ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)). This page names each one that changes what a step does.
+> Every bug found by the first code audit is fixed ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)).
 
 This page follows a model request, its reply and a proxy tunnel through the code.
 Each step names its function and its file. Paths are relative to the repo root.
@@ -61,7 +61,7 @@ The first step that fails answers the agent, and the vendor gets nothing.
 |---|---|---|---|
 | 1 | [Connection cap](#1-connection-cap) | `limit` in `cmd/agent-gateway/main.go` | none: the connection waits |
 | 2 | [Route](#2-route) | `Server.serve`, `schema.Endpoints` | 404 `endpoint` |
-| 3 | [Session](#3-session) | `clientKey`, `session.Store.Find` | 401 `session` |
+| 3 | [Session](#3-session) | `clientKey`, `session.Store.Find`, and `session.Store.Owner` on a session's own socket | 401 `session`, 403 `wrong_session` |
 | 4 | [Slots](#4-slots) | `Session.TryLLM`, then a body slot | 429 `session_requests`, 503 `body_slots` |
 | 5 | [Body caps](#5-body-caps) | `Server.readBody` | 413 `body_bytes` or `decoded_bytes`, 408 `read_timeout`, 400 `field` |
 | 6 | [Schema](#6-schema) | `schema.Validate` | 400 or 403, with a `what` for each check |
@@ -72,7 +72,7 @@ The first step that fails answers the agent, and the vendor gets nothing.
 | 11 | [Key injection](#11-key-injection) | `Server.send` | none |
 | 12 | [Pinned dial](#12-pinned-dial) | `egress.Dialer.Transport` | 502 `upstream` |
 
-Steps 6 to 8 answer in the reverse order. `schema.Validate` runs first, while the request holds its body slot, but a canary gets its refusal first, then a beta, then the schema.
+Steps 6 to 8 answer in the reverse order. `schema.Validate` and then the canary scan run first, while the request holds its body slot, but a canary gets its refusal first, then a beta, then the schema.
 So a canary used as a JSON key name or a beta gets 403 `canary`, never a refusal that would quote it.
 
 ### Refusals
@@ -109,7 +109,7 @@ For an OpenAI request with the `web_search` server tool, the body is:
 |---|---|---|
 | 400 | `invalid_request_error` | `field` with the vendor's wording, `beta_header` |
 | 401 | `authentication_error` | `session` |
-| 403 | `permission_error` | `canary`, `url_field`, `server_tool`, `tool_type`, `block_type`, `source_type`, `model`, `max_tokens`, and `field` with no wording |
+| 403 | `permission_error` | `wrong_session`, `canary`, `url_field`, `server_tool`, `tool_type`, `block_type`, `source_type`, `model`, `max_tokens`, and `field` with no wording |
 | 404 | `not_found_error` | `endpoint` |
 | 408 | `timeout_error` | `read_timeout` |
 | 413 | `request_too_large` | `body_bytes`, `decoded_bytes` |
@@ -128,13 +128,22 @@ The server has no write timeout, which would cut a long stream. `readBody` lifts
 
 A listener is a Unix socket, or a loopback IP literal with a port.
 `config.Parse` refuses any other address, even `localhost`, and `bind` checks again.
+`config.Parse` also refuses a listener named twice, in one list or across both. It compares an address in the form it binds, unmapped and with no zone, and a path with `//` and `/./` read as `/`. Port 0 is never a repeat.
+A path binds as written: after a symlink, `..` leads where the kernel goes, not where the text says.
 `bind` creates a socket that only its owner can use, then sets `socket_mode` (default `0600`).
-`socket_mode` may open the socket to its group, never to others.
+`socket_mode` may open the socket to its group, never to others. It must give the owner write permission, and the group too if it has any group bit, since a connect needs it.
+`config.Parse` also refuses a socket path too long to bind: one that, as written and with its NUL, does not fit the socket address (104 bytes on macOS, 108 on Linux). It refuses a path that holds a NUL too, since a bind would cut the path there.
 A socket file already at the path is replaced only if a dial to it is refused, so no process serves it. If a listener answers, `bind` fails with `is in use`, and the running gateway keeps its socket.
 `serve` binds every listener before it serves any, so a `serve` that fails to bind one serves nothing and removes only the sockets it made.
 
 In a container with `--network none`, `agent-gateway forward` relays a loopback port to the socket, byte for byte.
 The [Docker quickstart](../../README.md#quickstart-next-to-docker) uses it.
+
+A session's own sockets ([session sockets](Configuration.md#session-sockets-session_dir-and-relay_uids), [#82](https://github.com/dbabi/agent-gateway/issues/82)) are listeners too. `sockets.go` in `cmd/agent-gateway` serves them.
+`sockets.ensure` binds a session's `gw.sock` and `proxy.sock` at its add, mode 0600, in a 0700 dir that `checkDir` checks. Every bind after start runs under one lock, so no two change the umask at once.
+Each socket's listener, a `peered`, hands a connection on only when its `SO_PEERCRED` uid is in `relay_uids`, and closes any other one with no byte back.
+It takes a slot of the socket's own `caps.max_conns` first, before the accept, as `limit` does. Then, once a connection has come and its peer passed, it takes a slot of `caps.session_sockets_conns`, the cap across every session socket. Taken before the accept, each idle socket would hold a shared slot, and enough idle sockets would hold them all.
+`gw.sock`'s HTTP server has keep-alives off, so it serves one request per connection and sends `Connection: close`.
 
 An accept error, such as too many open files (EMFILE), does not stop a listener. The proxy and `forward` try again after a pause that doubles from 5 ms to 1 s (`egress.Accept`), on any error but a closed listener. The HTTP server does the same for EMFILE and the other errors that Go calls temporary.
 A listener that still stops takes no other with it. `serve` logs it and goes on until a signal comes or the last listener stops, then returns the error, so the process exits non-zero.
@@ -168,15 +177,29 @@ A probe that has a body gets 404 `endpoint`.
 `clientKey` reads the session key from `x-api-key`, or else from `Authorization: Bearer`.
 OpenAI's SDKs and `ANTHROPIC_AUTH_TOKEN` use the second form.
 `session.Store.Find` in [internal/session/session.go](../../internal/session/session.go) looks the key up by its SHA-256, then confirms it in constant time.
-An unknown key, an empty one or a real key gets 401 `session`.
+It returns only a live session: one that was not revoked, and whose TTL, if it has one, has not run out.
+An unknown key, an empty one, a real key, or the key of a session that ended gets 401 `session`.
+The store takes a read lock for each lookup, so sessions can come and go while requests run.
 
 At start, `session.NewStore` checks each session: a unique name, and a session key and decoys of 24 to 512 URL-safe characters (`canary.Valid`).
 No value may appear twice, in any session.
 `config.Parse` also refuses a session value that equals a real key.
 
-The agent's auth headers never go to the vendor, and the canary scan skips them: they always hold the session key.
+The [admin socket](Configuration.md#the-admin-socket) adds and revokes sessions while the gateway runs ([#15](https://github.com/dbabi/agent-gateway/issues/15)):
 
-Sessions live in the config file. Short-lived session keys over an admin socket are planned ([#15](https://github.com/dbabi/agent-gateway/issues/15)).
+- `Store.Add` makes the same checks, plus a name of `^[a-z0-9-]{1,48}$` and no value that equals a real key. The same name with the same key and canaries again is a no-op.
+- `Store.Revoke` ends an added session at once. A config session can't be revoked.
+- A session added with a TTL is refused from the moment it runs out. Once a second, `Store.Sweep` ends it, and `serve` writes a `session_expire` record.
+- An ended session leaves a tomb for `session.TombTTL`, an hour, and at most `session.MaxTombs`, 128, are kept. While a tomb lasts, its values stay taken: an add that uses one gets `is used twice`. When `Sweep` drops a tomb, it returns the tomb's values, and `serve` stops forbidding them in the audit log.
+
+On a session's own socket ([#82](https://github.com/dbabi/agent-gateway/issues/82)), `Server.SessionHandler` serves the route, bound to that session:
+
+- The key must find that session, live. Then the request goes on as on a shared listener.
+- Otherwise `session.Store.Owner` looks the value up among every live and tombstoned session's key and canaries. If another session holds it, the request gets 403 `wrong_session`, and `wrongSession` writes an `alert` record with `socket`, `owner` and `live`. The 403 names no session.
+- Any other value gets 401 `session`: a real key, an unknown one, the bound session's own decoy, and its own key once it has ended.
+- Both refusals are made before a session is known, so their records carry `socket` and no `session`, under the quota of 10 a second. The alert is never under it.
+
+The agent's auth headers never go to the vendor, and the canary scan skips them: they always hold the session key.
 
 ### 4. Slots
 
@@ -185,12 +208,9 @@ Sessions live in the config file. Short-lived session keys over an admin socket 
 | Model requests in flight | `caps.session_requests` | 8 | One session. The slot is held until the reply ends. | 429 `session_requests`, with `X-Should-Retry: true` |
 | Bodies read and checked at once | `caps.max_bodies` | 6 | All sessions. One session holds at most half of them (at least 1). | The request waits up to 5 s, or half of `caps.body_timeout_s` if that is shorter, then gets 503 `body_slots`, with `X-Should-Retry: true`. |
 
-A request takes one of its session's share of the body slots, then a body slot, before `readBody`. It gives both back after `schema.Validate`, or when `readBody` or `schema.Validate` panics.
+A request takes one of its session's share of the body slots, then a body slot, before `readBody`. It gives both back after the canary scan, the costliest check, or when `readBody`, `schema.Validate` or the scan panics.
+`Session.Share` makes a session's share at its first request, so a session the admin socket adds later gets one too.
 So one session that stalls its bodies holds only its share, and the other sessions still get slots.
-
-| Known limit | Issue |
-|---|---|
-| The canary scan runs after the body slot is given back, so `max_bodies` does not bound it. | [#58](https://github.com/dbabi/agent-gateway/issues/58) |
 
 ### 5. Body caps
 
@@ -205,6 +225,7 @@ So one session that stalls its bodies holds only its share, and the other sessio
 `config.Parse` refuses a cap below 0 or past its most (1 GiB for bytes, a day for seconds) before it uses it, so no cap can overflow and turn itself off.
 `Content-Encoding` may be absent, `identity`, or `gzip` once.
 Anything else, or a broken gzip stream, gets 400 `field`: `Content-Encoding: only identity and gzip are accepted`.
+A body that can't be read, such as one cut short or with a bad chunk, gets 400 `field`: `the request body could not be read`. If the client has left, the refusal goes nowhere, and its audit record stays.
 The gateway checks and forwards the decoded body.
 Once the body is in, `readBody` lifts the read deadline, so a long reply is not cut.
 
@@ -224,6 +245,7 @@ Once the body is in, `readBody` lifts the read deadline, so a long reply is not 
 |---|---|---|---|
 | A key outside the closed schema | `field` | 400, `Extra inputs are not permitted` | nothing |
 | A value of the wrong type, or outside its list | `field` | 400 | nothing |
+| A `tool_search_call` or `tool_search_output` item with no `execution` | `field` | 400, `Field required` | nothing |
 | A body that fails check 1 or 2 | `field` | 400 | nothing |
 | One of the six fields of check 3 | `field` | 403 | `policy.mcp_servers`, for Anthropic's `mcp_servers` only |
 | The URL of an image or a document | `url_field` | 403 | `policy.url_images`, `policy.url_documents` |
@@ -236,11 +258,13 @@ Once the body is in, `readBody` lifts the read deadline, so a long reply is not 
 
 Codex runs its own `tool_search` over its own tools, and sends `{"type":"tool_search","execution":"client"}`.
 Only a `tool_search` entry with `"execution":"client"` passes as a client tool. Any other `tool_search` is a server tool.
+Codex sends back the tools a search found in a `tool_search_output` item, each with `"defer_loading": true`, and they are checked as a tools list.
 
 A later turn sends back the blocks and items that an allowed server tool made, as the vendor sent them: search results, code output, citations.
 Each has a closed schema of its own, by family: `anthropicReplays`, `anthropicCites`, `responsesReplays` and `responsesAnnotations` in [internal/schema/schema.go](../../internal/schema/schema.go).
 A type the client itself sends, such as Codex's `tool_search_call`, is checked as the client's first.
 OpenAI's server-run search shares those types: with `tool_search` allowed, a `tool_search_call` or `tool_search_output` may say `"execution":"server"` and have no `call_id`.
+Either item must say `execution`: one that says none may be taken for the vendor's own search, so it is refused with 400 `field`, whatever the policy.
 A block or item of a family that the policy does not allow is refused like any unknown type.
 
 One policy applies to every session. A policy per session is planned ([#16](https://github.com/dbabi/agent-gateway/issues/16)).
@@ -261,14 +285,11 @@ Any other value gets 400 `beta_header`.
 A refused value that matches `^[a-z0-9][a-z0-9=_.-]{0,63}$` gets the vendor's own wording: `capability_rejected: beta_header:<value>`. The audit record also names it in `name`.
 Claude Code then retries without that beta. [Testing](Testing.md) covers the run that measured it.
 Any other refused value, such as one with upper case or a space, gets only the message `agent-gateway beta_header`. Its audit record has no `name`.
-
-| Known limit | Issue |
-|---|---|
-| Both vendors' beta headers go to either vendor, and only the target vendor's header is checked. | [#59](https://github.com/dbabi/agent-gateway/issues/59) |
+Only the header checked goes to the vendor: a request to `/openai` drops `anthropic-beta`, and one to `/anthropic` drops `openai-beta`.
 
 ### 8. Canary scan
 
-`Server.requestCanary` scans what would leave for the vendor:
+`Server.requestCanary` scans what would leave for the vendor, while the request still holds its body slot ([step 4](#4-slots)):
 
 1. The values of the forwarded headers ([step 11](#11-key-injection)), then the checked body, as one stream.
 2. If the body holds a backslash, the body again with its JSON escapes decoded (`unescapeJSON`). That is the body as the vendor's JSON parser reads it.
@@ -298,7 +319,7 @@ So no drop cuts a pattern short, and a Set finds exactly what one scanner for ea
 So a canary split across two writes is still found.
 The scanner reads in 64 KiB pieces, so a large body costs about as much memory as a small one.
 Each view's bytes are then searched once for every canary's patterns. Every pattern is at least 24 bytes long, so the search reads an 8-byte gram every 17 to 64 bytes and looks it up in a table of each pattern's grams at the offsets such a read can land on. Only a pattern whose gram is there is compared in full.
-Until it has searched 1 KiB, a Set searches pattern by pattern instead, so the scan of a header value builds no table.
+Until it has searched 1 KiB, a Set searches pattern by pattern instead, so a short scan, such as one of a few headers, builds no table.
 Where no line starts with a number, the numbered view keeps what the raw view keeps, so it is not searched apart from it.
 The scan is a detection aid, not a guarantee: a cipher, compression or a reversed string gets past it.
 
@@ -325,7 +346,8 @@ If the write fails, the request gets 503 `audit_unavailable`, and the vendor get
 - The URL: the vendor's base URL and its own path. The base URL is `upstreams.<vendor>.base_url`, by default `https://api.anthropic.com` or `https://api.openai.com`.
 - The query, only as `beta=true`.
 - The checked body.
-- These headers of the agent's request, and no others: `Content-Type`, `Accept`, `Anthropic-Version` (only as a date, `YYYY-MM-DD`), `Anthropic-Beta`, `Openai-Beta`, `User-Agent`, and `X-Openai-Internal-Codex-Responses-Lite` (only `true`, Codex's request format).
+- These headers of the agent's request, and no others: `Accept`, `Anthropic-Version` (only as a date, `YYYY-MM-DD`), `User-Agent`, `X-Openai-Internal-Codex-Responses-Lite` (only `true`, Codex's request format), and the vendor's own beta header, the one [step 7](#7-betas) checked: `Anthropic-Beta` to Anthropic, `Openai-Beta` to OpenAI.
+- `Content-Type: application/json` on a POST, whatever the agent sent: the one type the body was checked as.
 - The real key, in `x-api-key` for Anthropic or in `Authorization: Bearer` for OpenAI.
 - `Accept-Encoding: identity`, so the reply comes back uncompressed and the reply checks read it as sent.
 
@@ -336,11 +358,12 @@ The session key, the agent's `Authorization` header, cookies and every other hea
 `egress.Dialer.Transport` in [internal/egress/dial.go](../../internal/egress/dial.go) makes every vendor connection:
 
 - It ignores `HTTPS_PROXY` and the other proxy settings.
-- It dials through `Dialer.Dial`: the gateway resolves the name itself, every answer must be public, and it dials only those answers. [DNS check of every answer](#dns-check-of-every-answer) and [Pinned dial](#pinned-dial) under the proxy have the details.
+- It dials through `Dialer.Dial`: the gateway resolves the name itself, every answer must be public and not the box's own, and it dials only those answers. [DNS check of every answer](#dns-check-of-every-answer) and [Pinned dial](#pinned-dial) under the proxy have the details.
 - TLS checks the vendor's host name.
 - It waits up to 10 minutes for the reply's headers, and takes at most 64 KiB of them.
 
-`base_url` must use `https`.
+`base_url` must use `https`, and its host must be a name: the dialer refuses an IP literal, so `config.Parse` does too.
+The name follows the host rules of `proxy.allow`, in ASCII, with a final dot allowed: net/http maps a non-ASCII host to ASCII before it dials, so fullwidth digits would reach the dialer as an IP literal, and `.` would ask DNS for the root.
 Plain `http` is allowed only for a name in `unsafe_test_hosts`.
 That field maps names to loopback for a stand-in upstream in tests, with no DNS and no check. Never use it in production.
 
@@ -356,13 +379,13 @@ A match found later cuts the stream.
 | # | Step | On a hit |
 |---|---|---|
 | 1 | Auth failure: the vendor answered 401 or 403. | 502 `upstream`, with no vendor byte |
-| 2 | Header scan: the vendor's `Agent-Gateway-*` headers are dropped. Every other header value is checked. | 502 `upstream` for the real key, 502 `canary_reply` for a canary, and an alert |
-| 3 | Encoding: `Content-Encoding` must be absent or one `identity` value, and `Content-Type` must name at most one type. A client may decode each coding listed, or read the body as any type listed. It reads two `Content-Type` lines as one value, joined by a comma, so a comma refuses the reply too. The type does not pick step 5 or 6: the request's `stream` does, since that is how the agent's SDK reads the reply. | 502 `upstream` |
+| 2 | Header scan: the vendor's `Agent-Gateway-*` headers are dropped. Every other header is checked, its name too, sorted by name as the agent gets them: as `name: value` lines, and the names and the values each on lines of their own, so a key split between a name and its value, or across two names or two values, is found. | 502 `upstream` for the real key, 502 `canary_reply` for a canary, and an alert |
+| 3 | Encoding: `Content-Encoding` must be absent or one `identity` value, and `Content-Type` must name at most one type. A client may decode each coding listed, or read the body as any type listed. It reads two `Content-Type` lines as one value, joined by a comma, so a comma refuses the reply too. A type that names a charset must name `utf-8`: the checks read the reply as UTF-8, and httpx decodes an error body by the charset its type names. The type does not pick step 5 or 6: the request's `stream` does, since that is how the agent's SDK reads the reply. | 502 `upstream` |
 | 4 | Headers out: every header passes, except the connection-level ones (such as `Connection` and `Transfer-Encoding`), `Content-Length` and `Set-Cookie`. | none |
-| 5 | A buffered reply: a 2xx to a request without `stream: true`, whatever its type, or any reply that is not a 2xx. The gateway reads it whole, then checks it. | 502 `reply_bytes`, `upstream` or `canary_reply`. A key or a canary also raises an alert. |
+| 5 | A buffered reply: a 2xx to a request without `stream: true`, whatever its type, or any reply that is not a 2xx. The gateway reads it whole, then checks it. A body with a NUL byte, or that is not UTF-8, is refused too: Python's `json.loads` reads bytes with NULs as UTF-16 or UTF-32. | 502 `reply_bytes`, `upstream` or `canary_reply`. A key or a canary also raises an alert. |
 | 6 | A stream: a 2xx to a request with `stream: true`, read as SSE whatever its type. The status line goes out first. Each read is checked before it passes. | The stream is cut, and an alert is raised. |
 
-The refusal's audit record tells the 502 `upstream` cases apart by its `name`: `auth`, `reflect` (the real key), `encoding`, `content_type`, `timeout` or `unreachable`.
+The refusal's audit record tells the 502 `upstream` cases apart by its `name`: `auth`, `reflect` (the real key), `encoding`, `content_type`, `charset`, `timeout` or `unreachable`.
 A vendor error such as a 429 reaches the agent as the vendor sent it, after the same checks.
 
 ### The reflect matcher
@@ -381,12 +404,12 @@ A vendor error such as a 429 reaches the agent as the vendor sent it, after the 
 The canary scanner holds nothing back, as for a canary: a stream that splits a form only it reads across events may pass the part before the cut.
 So a key split across two reads is caught, and every other byte passes at once.
 `rest` releases that tail when the stream ends.
-`contains` checks header values, which never stream.
+`contains` checks the header text, names and values, which never streams.
 
 ### Canary scans of the reply
 
 The reply relay scans for the session's canaries as [the request path](#8-canary-scan) does, with a fresh `canary.Set` from `Session.Scanner`.
-It reads the header values first, then the body.
+It reads the headers first, then the body.
 
 ### Two more views
 
@@ -467,7 +490,7 @@ What was held back stays held.
 
 ### How a reply ends
 
-When the vendor has answered, the request ends with an `llm_end` record. Its `outcome` says how:
+When the vendor has answered, or the agent has gone away before it did, the request ends with an `llm_end` record. Its `outcome` says how:
 
 | `outcome` | What happened |
 |---|---|
@@ -477,12 +500,13 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 | `canary_reply` | The reply held a canary. |
 | `encoding` | The vendor sent a compressed reply, or more than one `Content-Encoding` value. |
 | `content_type` | The vendor sent more than one `Content-Type` value: two lines, or one line that lists two types. |
+| `charset` | The vendor's `Content-Type` named a charset other than `utf-8`, or a buffered body held a NUL byte or was not UTF-8. |
 | `reply_bytes` | The reply passed `caps.max_reply_bytes`. |
 | `event_bytes` | A stream's line, or an event's data, passed 4 MiB, more than the SSE-joined view holds. |
 | `event_lines` | A stream's event has `data:` lines that read as one text joined and as another one by one. |
 | `upstream_read` | Reading a buffered reply failed. |
 | `upstream_cut` | The vendor's stream broke, so the agent's broke too. |
-| `client_gone` | The agent stopped reading, or went away mid-stream. |
+| `client_gone` | The agent stopped reading, or went away mid-stream, or before the vendor answered, which cancels the vendor request. That last record has no `status`. An agent that went away before the head went out gets no reply at all: the connection is aborted, since net/http also takes a client that only half-closed, and may still read, for gone. |
 
 | Known limit | Issue |
 |---|---|
@@ -498,14 +522,14 @@ With no `proxy_listen` in the config, there is no proxy.
 | # | Step | Function | Refusal: status and `code` |
 |---|---|---|---|
 | 1 | Request head: one request, at most 16 KiB, within 5 s. At most `caps.max_conns` connections wait for theirs at once (default 64): a new one closes the one that has waited longest. | `Proxy.ServeConn`, `awaitHead` | none: the connection closes |
-| 2 | [Auth](#auth) | `proxyKey`, `session.Store.Find` | 407 `proxy_auth` |
+| 2 | [Auth](#auth) | `proxyKey`, `session.Store.Find`, and `session.Store.Owner` on a session's own socket | 407 `proxy_auth`, 403 `wrong_session` |
 | 3 | Connection cap: `caps.max_conns` connections whose session key checked out, across the proxy's listeners (default 64). With `require_session: false`, as many again for connections with no key. | `Proxy.ServeConn` | 503 `too_many_conns` |
 | 4 | Method: CONNECT only | `Proxy.ServeConn` | 405 `plain_http` |
 | 5 | [Target](#allowlist-and-vendor-refusal) | `ParseEntry` | 403 `not_allowlisted` |
 | 6 | [Vendor refusal](#allowlist-and-vendor-refusal) | `Proxy.ServeConn` | 403 `llm_vendor` |
 | 7 | [Allowlist](#allowlist-and-vendor-refusal) | `Proxy.ServeConn` | 403 `not_allowlisted` |
 | 8 | Tunnel slots: `caps.session_conns` per session (default 32) | `Session.TryConn` | 429 `session_conns` |
-| 9 | [DNS check of every answer](#dns-check-of-every-answer) | `Dialer.Addrs`, `CheckAddr` | 403 `non_public`, 502 `resolve_failed` |
+| 9 | [DNS check of every answer](#dns-check-of-every-answer) | `Dialer.Addrs`, `CheckAddr`, `hostCheck` | 403 `non_public`, 502 `resolve_failed` |
 | 10 | [Pinned dial](#pinned-dial) | `Dialer.Dial` | 502 `dial_failed` |
 | 11 | Audit: a `connect` record with `decision: allow`, before any byte flows | `audit.Log.Write` | 503 `audit_unavailable` |
 | 12 | [First record](#first-record-the-tls-server-name): after the 200, a TLS ClientHello whose SNI is the host, and a second one if the server asks for a retry | `peekRecord`, `helloSNI`, `helloRetry` | 403 `sni_mismatch`, inside the tunnel |
@@ -540,6 +564,10 @@ Then any local process that can reach the socket can use the proxy, with no tunn
 Such a connection takes its slot once its head is read, from `caps.max_conns` more that only these connections share. So one process can hold all of those, but none of the sessions'.
 agent-gateway prints a warning at start when it is set.
 
+On a session's own `proxy.sock` ([#82](https://github.com/dbabi/agent-gateway/issues/82)), `Proxy.ServeSession` binds each connection to that session.
+Its key must find that session, live, whatever `require_session` says. A key or canary of another session, live or in its tomb, gets 403 `wrong_session` and an `alert` record; any other key, or none, gets 407 `proxy_auth`. `refuseSocket` writes both refusals' records, with `socket` and an empty `session`.
+The session sockets have a `Proxy` of their own, whose `max_conns` is `caps.session_sockets_conns`, so their tunnels take none of the shared proxy's slots.
+
 ### Allowlist and vendor refusal
 
 `ParseEntry` in [internal/egress/check.go](../../internal/egress/check.go) accepts only `host:port`.
@@ -553,6 +581,7 @@ A target that fails gets 403 `not_allowlisted`, and its record leaves the target
 ### DNS check of every answer
 
 `Dialer.Addrs` in [internal/egress/dial.go](../../internal/egress/dial.go) resolves the name in the gateway process, with Go's resolver, within 10 s.
+It asks for the name with a final dot, such as `registry.npmjs.org.`, so the resolver tries that name alone: no search domain from `resolv.conf` answers for it.
 Every answer must be public. One answer that is not refuses the whole name.
 
 `CheckAddr` refuses these addresses:
@@ -566,11 +595,26 @@ Every answer must be public. One answer that is not refuses the whole name.
 
 An IPv4-mapped IPv6 answer is checked as IPv4.
 
+An answer that `CheckAddr` passes then gets `hostCheck`, the check of the box itself.
+For it, `ownAddrs` reads the addresses on the box's interfaces, with their prefix lengths, at each lookup that finds addresses. It never caches them: SLAAC, DHCP and a VPN change them.
+`hostCheck` refuses these answers:
+
+| Check | Refuses |
+|---|---|
+| `own_address` | One of the box's interface addresses |
+| `own_prefix` | An address in the network of one of the box's global addresses. An IPv6 network counts as at least its /64, so a DHCPv6 `/128` still covers its LAN. Loopback and link-local networks are left to `CheckAddr`. |
+| `deny_prefixes` | An address in a prefix of [`deny_prefixes`](Configuration.md#deny_prefixes) |
+| `wraps <IPv4> <check>` | A NAT64 or 6to4 answer whose IPv4 address fails one of the checks above, such as `wraps 168.63.129.16 deny_prefixes`. The translator or relay delivers to that address. |
+
+The address and the check's name go only to stderr, as in `proxy: CONNECT own4.example:443: resolve non_public: own4.example answered 93.184.215.99 (own_address)`.
+The reply and the audit record leave both out: they would tell an agent the box's addresses.
+An address that the box reaches but holds on none of its interfaces is not its own to this check, such as its public address behind the 1:1 NAT of a cloud VM. List such addresses in `deny_prefixes`.
+
 | Result | Refusal |
 |---|---|
-| An answer is not public | 403 `non_public` |
+| An answer is not public, or fails `hostCheck` | 403 `non_public` |
 | No such name, or no address | 502 `resolve_failed`, `what=no_such_name` |
-| The resolver failed or timed out | 502 `resolve_failed`, `what=unavailable` |
+| The resolver failed or timed out, or the box's interfaces could not be read | 502 `resolve_failed`, `what=unavailable` |
 
 ### Pinned dial
 
@@ -623,17 +667,14 @@ An error on either side closes both.
 The tunnel is idle when no byte has moved either way for `caps.proxy_idle_s` (default 5 minutes). Then both sides close. Both directions share the time of the last byte moved: a read or write deadline that runs out while the other direction still moves is set again, so a long one-way download or upload is not cut.
 A `connect_end` record then gives the bytes sent up and down, and the time in ms.
 
-| Known limit | Issue |
-|---|---|
-| Lookups use the name as written, so a search domain in `resolv.conf` can answer for it. | [#64](https://github.com/dbabi/agent-gateway/issues/64) |
-
 ## The audit log
 
 `audit.Log` in [internal/audit/audit.go](../../internal/audit/audit.go) appends one JSON line per decision to the file that `audit_log` names.
 
-- `audit.Open` opens the file for append, and creates it with mode `0600`.
+- `audit.Open` opens the file for append, and creates it with mode `0600`. It counts the bytes already in the file.
+- With `audit_max_bytes` and `audit_keep` set, `Write` rotates the file before a line that would take it past `audit_max_bytes`, under the same lock. It renames `<audit_log>.<audit_keep-1>` onto `.<audit_keep>`, which drops the oldest, and so on down to `<audit_log>`, which becomes `.1`, then opens a new `<audit_log>`. A rename or open that fails fails the `Write`, and the line goes into no file. The next `Write` tries again, and moves no file if `<audit_log>` is already gone. Each shift logs one line to stderr, `audit: rotated <audit_log>`, which names the oldest file and its size when the shift drops it. [Configuration](Configuration.md#audit_max_bytes-and-audit_keep) has the bound.
 - `Write` adds `ts`, the time in UTC to the millisecond, and writes the line under a lock.
-- At start, `serve` passes every real key, session key and decoy to `Forbid`. A record that holds one, raw or JSON-escaped, becomes an `audit_redacted` line, and `Write` returns an error. For a value that is a valid canary (every session key and decoy), the check also runs its canary scanner over the line, so a value split by other bytes, such as the `/` between `ptr` segments, or in base64 or hex, is found too.
+- At start, `serve` passes every real key, session key and decoy to `Forbid`. The admin socket forbids an added session's values just before its add, and `Unforbid`s them when `Store.Sweep` drops its tomb, or at once if the add is refused. Each `Forbid` of a value counts, and the value stays forbidden until every one is undone, so an add refused for a value that another session holds leaves it forbidden. A record that holds one, raw or JSON-escaped, becomes an `audit_redacted` line, and `Write` returns an error. For a value that is a valid canary (every session key and decoy), the check also runs its canary scanner over the line, so a value split by other bytes, such as the `/` between `ptr` segments, or in base64 or hex, is found too.
 - `Holds` runs the same check on any text. `Server.deny` uses it to leave out a `ptr`, name or wording that holds a value, before it writes the record and the `DENY` line.
 - The gateway writes its `llm` allow record before it connects to the vendor. If that write fails, the request gets 503 `audit_unavailable`, and the vendor gets nothing.
 - The proxy writes its `connect` allow record after the pinned dial, so its TCP connection to the registry is already open. If that write fails, the proxy answers 503 `audit_unavailable` and closes that connection. No tunnel byte flows.
@@ -642,13 +683,16 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 
 | `type` | Written when | Fields besides `ts` and `type` |
 |---|---|---|
-| `start` | `serve` starts | `version`, `listeners`, `proxy_listeners` |
+| `start` | `serve` starts | `version`, `listeners`, `proxy_listeners`, `admin` (whether the admin socket is on) |
 | `stop` | `serve` stops | none |
-| `llm` | The gateway allows or refuses a request. | `id`, `decision`. Allow: `session`, `vendor`, `endpoint`, `model`, `stream`, `server_tools`, `body.sha256`, `body.len`. Refusal: `status`, `what`, `vendor`, and when known `endpoint`, `session`, `ptr`, `name`. Refusals before the session check past 10 a second: only `decision` and `suppressed`, their count, with no `id`. |
-| `llm_end` | The vendor's reply ends. | `id`, `session`, `status` (the vendor's), `outcome`, `bytes` (what reached the agent), `ms` |
-| `alert` | A reply is refused or cut for the real key or a canary, or a stream for its size or an event's, or for an event that reads as two texts. | `id`, `session`, `reason` (`reflect`, `canary_reply`, `reply_bytes`, `event_bytes` or `event_lines`), `where` (`header`, `body` or `stream`) |
-| `connect` | The proxy allows or refuses a CONNECT. A tunnel refused at a ClientHello gets a second one, a refusal with `code` `sni_mismatch`, after its allow record. | `decision`, `session` (empty with no session key). Allow: `entry`, `addr`. Refusal: `code`, and when known `entry`, `what`. |
+| `llm` | The gateway allows or refuses a request. | `id`, `decision`. Allow: `session`, `vendor`, `endpoint`, `model`, `stream`, `server_tools`, `body.sha256`, `body.len`. Refusal: `status`, `what`, `vendor`, and when known `endpoint`, `session`, `ptr`, `name`, and `socket` on a session's own socket. Refusals before the session check past 10 a second: only `decision` and `suppressed`, their count, with no `id`. |
+| `llm_end` | The vendor's reply ends, or the agent goes away before it comes. | `id`, `session`, `status` (the vendor's, if it answered), `outcome`, `bytes` (what reached the agent), `ms` |
+| `alert` | A reply is refused or cut for the real key or a canary, or a stream for its size or an event's, or for an event that reads as two texts. Also a request on a session's own socket with another session's key or canary. | `id`, `session`, `reason` (`reflect`, `canary_reply`, `reply_bytes`, `event_bytes` or `event_lines`), `where` (`header`, `body` or `stream`). For a request on a session's own socket: `reason` `wrong_session`, `where` (`gw.sock`, with `id`, or `proxy.sock`), `socket` (its session), `owner` (the session that holds the value) and `live`, and no `session`. |
+| `connect` | The proxy allows or refuses a CONNECT. A tunnel refused at a ClientHello gets a second one, a refusal with `code` `sni_mismatch`, after its allow record. | `decision`, `session` (empty with no session key). Allow: `entry`, `addr`. Refusal: `code`, and when known `entry`, `what`. A refusal of the key on a session's own socket: `socket`, and `session` empty. |
 | `connect_end` | A tunnel closes. A tunnel refused at a ClientHello has none. | `session`, `entry`, `up` and `down` (bytes), `ms` |
+| `session_add` | The admin socket adds a new session. A repeated add writes none. | `session`, `ttl_s`, `uid` (the caller's) |
+| `session_revoke` | The admin socket revokes a live session. | `session`, `uid` |
+| `session_expire` | The sweep ends a session whose TTL ran out. | `session` |
 | `audit_redacted` | A record held a forbidden value. | `of`: the `type` of the record it replaced |
 
 `endpoint` is the vendor's own path, such as `/v1/messages`.
@@ -664,34 +708,36 @@ These lines come from the [Docker quickstart run](../../results/docker-quickstar
 ```
 
 The process log on stderr is a separate stream.
-It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway (past 10 a second, refusals before the session check share one `DENY suppressed=` line a second), and an `ALERT` line for each `alert` record.
+It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway (past 10 a second, refusals before the session check share one `DENY suppressed=` line a second), an `ALERT` line for each `alert` record, and an `audit: rotated` line for each rotation of the audit log.
+A line about an upstream error leaves the error's text out if it holds a secret: Go's HTTP client quotes the upstream's bytes in it, such as a malformed status line.
 
 | Known limit | Issue |
 |---|---|
-| The file grows with no end. Reopening it on SIGHUP, for log rotation, is planned. | [#19](https://github.com/dbabi/agent-gateway/issues/19) |
+| With no `audit_max_bytes`, the file grows with no end. The gateway's own rotation is by size only ([#85](https://github.com/dbabi/agent-gateway/issues/85)). Reopening the file on SIGHUP, so that logrotate can rotate it, is planned. | [#19](https://github.com/dbabi/agent-gateway/issues/19) |
 | Nothing shows an edited or truncated log. A hash chain over the records is planned. | [#20](https://github.com/dbabi/agent-gateway/issues/20) |
-| A body read error that is not a cap gets an empty 200 and no record. A vendor call that fails after the agent left leaves an allow record with no outcome. | [#60](https://github.com/dbabi/agent-gateway/issues/60) |
 
 ## Package map
 
 | Path | What it holds | Names to look for |
 |---|---|---|
 | [cmd/agent-gateway/main.go](../../cmd/agent-gateway/main.go) | The binary: `serve`, `check`, `mint`, `forward` and `version` | `run`, `serve`, `bind`, `listenLoopback`, `limit`, `forward` |
+| [cmd/agent-gateway/admin.go](../../cmd/agent-gateway/admin.go) | The admin socket: its calls, its records and the sweep. `peerUID` is in `peer_linux.go`. | `admin.conn`, `admin.do`, `admin.sweep`, `peerUID` |
+| [cmd/agent-gateway/sockets.go](../../cmd/agent-gateway/sockets.go) | Each added session's own `gw.sock` and `proxy.sock`: made at its add, closed at its revoke or TTL, their peer check and caps | `sockets.ensure`, `sockets.prune`, `sockets.stop`, `peered`, `checkDir` |
 | [cmd/fake-upstream/main.go](../../cmd/fake-upstream/main.go) | The stand-in upstream for tests. It checks the injected key on every request. | `main` |
 | [internal/config/config.go](../../internal/config/config.go) | The config file: parse it, check every field, load the real keys | `Load`, `Parse`, `loadKey`, `listeners`, `VendorHosts` |
-| [internal/session/session.go](../../internal/session/session.go) | Sessions by session key, and their slots | `NewStore`, `Store.Find`, `Session.Scanner`, `Session.TryLLM`, `Session.TryConn` |
+| [internal/session/session.go](../../internal/session/session.go) | Sessions by session key, their slots, and the sessions added and ended at run time | `NewStore`, `Store.Find`, `Store.Owner`, `Store.Add`, `Store.Revoke`, `Store.Sweep`, `Session.Scanner`, `Session.TryLLM`, `Session.TryConn`, `Session.Share` |
 | [internal/schema/schema.go](../../internal/schema/schema.go) | The routes, the closed schemas and the beta list | `Endpoints`, `Validate`, `urlScan`, `CheckBetas`, `Betas` |
 | [internal/schema/policy.go](../../internal/schema/policy.go) | What a policy can open, and the model allowlist | `Policy`, `Families`, `DefaultModels` |
 | [internal/schema/json.go](../../internal/schema/json.go) | The JSON depth and value caps | `decodeLimited`, `walkJSON`, `MaxDepth`, `MaxValues` |
-| [internal/gateway/gateway.go](../../internal/gateway/gateway.go) | The request path and the reply relay | `Server.serve`, `readBody`, `requestCanary`, `deny`, `send`, `relay`, `alert`, `DefaultCaps` |
+| [internal/gateway/gateway.go](../../internal/gateway/gateway.go) | The request path and the reply relay | `Server.Handler`, `Server.SessionHandler`, `Server.serve`, `readBody`, `requestCanary`, `deny`, `send`, `relay`, `alert`, `wrongSession`, `DefaultCaps` |
 | [internal/gateway/reflect.go](../../internal/gateway/reflect.go) | The reflect matcher for the real key | `newMatcher`, `feed`, `rest`, `contains` |
 | [internal/gateway/views.go](../../internal/gateway/views.go) | The JSON-unescaped and SSE-joined views | `unescapeJSON`, `unescapedViews`, `sseText.feed`, `deltaText` |
 | [internal/canary/canary.go](../../internal/canary/canary.go) | Minting canaries, and scanning for them | `Mint`, `Valid`, `New`, `NewSet`, `Set.Hit` |
-| [internal/egress/check.go](../../internal/egress/check.go) | Address checks and allowlist entries | `CheckAddr`, `Private4`, `Private6`, `ParseEntry` |
+| [internal/egress/check.go](../../internal/egress/check.go) | Address checks, the check of the box itself, and allowlist entries | `CheckAddr`, `Private4`, `Private6`, `hostCheck`, `ownAddrs`, `ParseDeny`, `ParseEntry` |
 | [internal/egress/dial.go](../../internal/egress/dial.go) | DNS in the process, and pinned dialing | `Dialer.Addrs`, `Dialer.Dial`, `Dialer.Transport` |
-| [internal/egress/proxy.go](../../internal/egress/proxy.go) | The CONNECT proxy | `Proxy.Serve`, `Proxy.ServeConn`, `proxyKey`, `tunnel`, `refuse` |
+| [internal/egress/proxy.go](../../internal/egress/proxy.go) | The CONNECT proxy | `Proxy.Serve`, `Proxy.ServeSession`, `Proxy.ServeConn`, `proxyKey`, `tunnel`, `refuse`, `refuseSocket` |
 | [internal/egress/hello.go](../../internal/egress/hello.go) | A tunnel's first record and its SNI, and whether the server asks for a retry. New code, not from agentbox. | `peekRecord`, `helloSNI`, `helloRetry`, `tlsReader` |
-| [internal/audit/audit.go](../../internal/audit/audit.go) | The audit log | `Open`, `Forbid`, `Write`, `ErrSecret` |
+| [internal/audit/audit.go](../../internal/audit/audit.go) | The audit log | `Open`, `Forbid`, `Unforbid`, `Write`, `ErrSecret` |
 | [scripts/](../../scripts/) | `check.sh`, `e2e-cli.sh`, `docker-quickstart.sh`, `bench.sh`, and the Lima VM config in `vm/` | |
 | [examples/docker/](../../examples/docker/) | The Docker quickstart's config, agent image and entrypoint | |
 

@@ -311,8 +311,8 @@ const gramLen = 8
 // more for the table to hold.
 const maxStep = 64
 
-// direct is how many bytes in all a finder searches needle by needle, before it builds its table: a header value or an
-// audit record is over before the table would pay for itself.
+// direct is how many bytes in all a finder searches needle by needle, before it builds its table: a short scan, such as
+// one of a few headers or of an audit record, is over before the table would pay for itself.
 const direct = 1 << 10
 
 // finder finds any of its needles in a view's bytes, in one pass that reads few of them. Every needle is at least

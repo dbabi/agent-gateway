@@ -2,6 +2,10 @@
 // and the gateway knows it by that key. The key is also the session's first canary: it is exactly what an agent that
 // tries to leak "its API key" would send out, so a request body or reply that carries it is blocked. A session may
 // hold more canaries, decoys planted where an agent looks for credentials (a fake GITHUB_TOKEN, ~/.netrc).
+//
+// Sessions come from the config file, for the life of the process, or from the admin socket, which adds and revokes
+// them at run time, each with an optional TTL. A session that ends (a revoke, or its TTL) leaves a tomb that holds its
+// values for TombTTL: while it lasts, no new session may use them.
 package session
 
 import (
@@ -9,7 +13,12 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 	"strconv"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/dbabi/agent-gateway/internal/canary"
 )
@@ -21,6 +30,9 @@ type Session struct {
 	Canaries []string // more decoys; the key is always a canary too
 	llm      chan struct{}
 	conns    chan struct{}
+	fixed    bool      // from the config file: never revoked, never expires
+	expires  time.Time // zero: no TTL
+	share    chan struct{}
 }
 
 // Scanner is a fresh scanner for every canary of s: Hit names "key" or "canaries[i]", never a value.
@@ -50,9 +62,46 @@ func try(c chan struct{}) (func(), bool) {
 	}
 }
 
-// Store finds sessions by key.
+// shareMu guards every Session's share. A Session holds no lock itself: NewStore and the config copy Sessions.
+var shareMu sync.Mutex
+
+// Share is s's share of the gateway's body slots, made with room for n at its first use, so a session added after the
+// gateway started gets one too. A later n changes nothing.
+func (s *Session) Share(n int) chan struct{} {
+	shareMu.Lock()
+	defer shareMu.Unlock()
+	if s.share == nil {
+		s.share = make(chan struct{}, n)
+	}
+	return s.share
+}
+
+const (
+	// TombTTL is how long an ended session's values stay taken, and forbidden in the audit log.
+	TombTTL = time.Hour
+	// MaxTombs bounds the tombs: past it, Sweep drops the oldest first. Each value the audit log forbids costs every
+	// record about 3.5 µs, so 128 tombs and 64 live sessions cost about 0.7 ms a record, where 256 tombs would cost
+	// about 1.1 ms (results/audit/forbid-count/bench.txt).
+	MaxTombs = 128
+)
+
+// nameRe is an added session's name; config names are not checked. Both share one name space.
+var nameRe = regexp.MustCompile(`^[a-z0-9-]{1,48}$`)
+
+// Store finds sessions by key. It is safe for concurrent use.
 type Store struct {
-	by map[[32]byte]*Session
+	mu         sync.RWMutex
+	llm, conns int                   // each session's caps, for Add
+	by         map[string]*Session   // sessions by name, until they end: a revoke, or the Sweep after their TTL
+	vals       map[[32]byte]*Session // the sha256 of every value of every live or tombstoned session
+	tombs      []tomb                // oldest first
+	now        func() time.Time
+}
+
+// tomb is an ended session, whose values stay taken until until.
+type tomb struct {
+	s     *Session
+	until time.Time
 }
 
 // NewStore checks every session: a unique name, a key that is a valid canary (24 to 512 URL-safe characters), valid
@@ -61,46 +110,186 @@ func NewStore(ss []Session, llm, conns int) (*Store, error) {
 	if llm < 1 || conns < 1 {
 		return nil, errors.New("session caps must be at least 1")
 	}
-	st := &Store{by: map[[32]byte]*Session{}}
-	names := map[string]bool{}
-	seen := map[string]bool{}
+	st := &Store{llm: llm, conns: conns, by: map[string]*Session{}, vals: map[[32]byte]*Session{}, now: time.Now}
 	for i := range ss {
 		s := ss[i]
-		if s.Name == "" || names[s.Name] {
+		if s.Name == "" || st.by[s.Name] != nil {
 			return nil, fmt.Errorf("session %d: a unique name is required", i)
 		}
-		names[s.Name] = true
-		for j, v := range s.Secrets() {
-			if !canary.Valid(v) {
-				return nil, fmt.Errorf("session %s: value %d is not %d to %d URL-safe characters (mint one with agent-gateway mint)",
-					s.Name, j, canary.MinLen, canary.MaxLen)
-			}
-			if seen[v] {
-				return nil, fmt.Errorf("session %s: value %d is used twice", s.Name, j)
-			}
-			seen[v] = true
+		if err := st.check(&s); err != nil {
+			return nil, err
 		}
-		s.llm, s.conns = make(chan struct{}, llm), make(chan struct{}, conns)
-		st.by[sha256.Sum256([]byte(s.Key))] = &s
+		s.fixed = true
+		st.insert(&s, 0)
 	}
 	return st, nil
 }
 
-// Find is the session whose key is k, or nil. The map is keyed by the key's hash, and the match is confirmed in
-// constant time.
+// check refuses a value of s that is no valid canary, or that s, a live session or a tomb already holds.
+func (st *Store) check(s *Session) error {
+	seen := map[string]bool{}
+	for j, v := range s.Secrets() {
+		if !canary.Valid(v) {
+			return fmt.Errorf("session %s: value %d is not %d to %d URL-safe characters (mint one with agent-gateway mint)",
+				s.Name, j, canary.MinLen, canary.MaxLen)
+		}
+		if seen[v] || st.vals[sha256.Sum256([]byte(v))] != nil {
+			return fmt.Errorf("session %s: value %d is used twice", s.Name, j)
+		}
+		seen[v] = true
+	}
+	return nil
+}
+
+// insert makes s's slots, sets its expiry (ttl 0: none) and makes it findable.
+func (st *Store) insert(s *Session, ttl time.Duration) {
+	s.llm, s.conns = make(chan struct{}, st.llm), make(chan struct{}, st.conns)
+	if ttl > 0 {
+		s.expires = st.now().Add(ttl)
+	}
+	st.by[s.Name] = s
+	for _, v := range s.Secrets() {
+		st.vals[sha256.Sum256([]byte(v))] = s
+	}
+}
+
+// live reports whether s is in the store and its TTL, if any, has not run out.
+func (st *Store) live(s *Session) bool {
+	return st.by[s.Name] == s && (s.expires.IsZero() || st.now().Before(s.expires))
+}
+
+// end takes s out of the live sessions and leaves a tomb, which keeps its values taken.
+func (st *Store) end(s *Session) {
+	delete(st.by, s.Name)
+	st.tombs = append(st.tombs, tomb{s, st.now().Add(TombTTL)})
+}
+
+// Find is the live session whose key is k, or nil: a revoked key, or one past its TTL, is refused at once, before any
+// Sweep. The map is keyed by the value's hash, and the match is confirmed in constant time.
 func (st *Store) Find(k string) *Session {
-	s := st.by[sha256.Sum256([]byte(k))]
-	if s == nil || subtle.ConstantTimeCompare([]byte(s.Key), []byte(k)) != 1 {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	s := st.vals[sha256.Sum256([]byte(k))]
+	if s == nil || subtle.ConstantTimeCompare([]byte(s.Key), []byte(k)) != 1 || !st.live(s) {
 		return nil
 	}
 	return s
 }
 
-// All is every session, for Forbid.
+// Owner names the session, live or in its tomb, that holds k as its key or one of its canaries: ok is false when none
+// does, as for a real key, and for a value whose tomb is dropped. live says whether that session is still live. A
+// session socket (#82) refuses another session's value with it, as wrong_session.
+func (st *Store) Owner(k string) (name string, live, ok bool) {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	s := st.vals[sha256.Sum256([]byte(k))]
+	if s == nil || !slices.ContainsFunc(s.Secrets(), func(v string) bool { return subtle.ConstantTimeCompare([]byte(v), []byte(k)) == 1 }) {
+		return "", false, false
+	}
+	return s.Name, st.live(s), true
+}
+
+// All is every session in the store, for Forbid.
 func (st *Store) All() []*Session {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
 	out := make([]*Session, 0, len(st.by))
 	for _, s := range st.by {
 		out = append(out, s)
 	}
 	return out
+}
+
+// Add adds s with a TTL (0: none), with the checks NewStore makes, and refuses a value that a tomb holds or that real
+// (the upstreams' real keys) holds. The name must match ^[a-z0-9-]{1,48}$. The same name with the same key and
+// canaries as a live added session is a no-op: added is false, err nil, and the first expiry stays. A name that is
+// taken otherwise, even by a session whose TTL ran out and that no Sweep has ended yet, is an error.
+func (st *Store) Add(s Session, ttl time.Duration, real ...string) (added bool, err error) {
+	if !nameRe.MatchString(s.Name) {
+		return false, errors.New("a session name is 1 to 48 of a-z, 0-9 and -") // quotes no name: it may be anything
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if old := st.by[s.Name]; old != nil {
+		if !old.fixed && st.live(old) && subtle.ConstantTimeCompare([]byte(old.Key), []byte(s.Key)) == 1 &&
+			slices.Equal(old.Canaries, s.Canaries) {
+			return false, nil
+		}
+		return false, fmt.Errorf("session %s: the name is taken", s.Name)
+	}
+	if err := st.check(&s); err != nil {
+		return false, err
+	}
+	for j, v := range s.Secrets() {
+		if slices.Contains(real, v) {
+			return false, fmt.Errorf("session %s: value %d is a real upstream key", s.Name, j)
+		}
+	}
+	st.insert(&s, ttl)
+	return true, nil
+}
+
+// Revoke ends the live added session name: its key is refused from now on. An unknown or ended name is no error
+// (revoked false), and a config session is one.
+func (st *Store) Revoke(name string) (revoked bool, err error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	s := st.by[name]
+	switch {
+	case s == nil:
+		return false, nil
+	case s.fixed:
+		return false, fmt.Errorf("session %s is in the config file", name)
+	case !st.live(s): // its TTL ran out: the next Sweep ends it
+		return false, nil
+	}
+	st.end(s)
+	return true, nil
+}
+
+// Listed is one session that List names: never its key, a canary or a tomb.
+type Listed struct {
+	Name    string
+	Expires time.Time // zero: no TTL
+}
+
+// List is the live sessions the admin socket added, sorted by name.
+func (st *Store) List() []Listed {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	out := []Listed{}
+	for _, s := range st.by {
+		if !s.fixed && st.live(s) {
+			out = append(out, Listed{s.Name, s.expires})
+		}
+	}
+	slices.SortFunc(out, func(a, b Listed) int { return strings.Compare(a.Name, b.Name) })
+	return out
+}
+
+// Sweep ends every session whose TTL has run out (ended), then drops the tombs whose time is up, and the oldest past
+// MaxTombs, so their values may be used again (dropped, for audit.Log.Unforbid). It runs once a second: revokes
+// between two sweeps can pass MaxTombs for that long.
+func (st *Store) Sweep() (ended, dropped []string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	now := st.now()
+	for _, s := range st.by {
+		if !s.expires.IsZero() && !now.Before(s.expires) {
+			ended = append(ended, s.Name)
+			st.end(s)
+		}
+	}
+	for len(st.tombs) > 0 && (len(st.tombs) > MaxTombs || !now.Before(st.tombs[0].until)) {
+		t := st.tombs[0]
+		st.tombs[0] = tomb{} // the ended session, its values with it, is garbage now
+		st.tombs = st.tombs[1:]
+		for _, v := range t.s.Secrets() {
+			if h := sha256.Sum256([]byte(v)); st.vals[h] == t.s {
+				delete(st.vals, h)
+				dropped = append(dropped, v)
+			}
+		}
+	}
+	return ended, dropped
 }

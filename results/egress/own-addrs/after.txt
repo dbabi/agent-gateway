@@ -1,0 +1,44 @@
+# go test -race -count=1 -v -run '^(TestOwnAddrs|TestAddrsOwn|TestAddrsDeny|TestProxyRefusals)$' ./internal/egress/
+# branch issue-83-own-addrs, on main at 6e5aaa8, with the code and tests of the commit that adds this file. box, the
+# interface list of TestAddrsOwn, TestAddrsDeny and TestProxyRefusals, is fake: 93.184.215.99/24,
+# 2600:ffff:200::abcd/64, 2600:ffff:300::5/128, loopback and link-local. TestOwnAddrs reads this machine's list and
+# logs its counts only.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 31.51 42.02 47.99
+=== RUN   TestAddrsOwn
+    egress_test.go:218: addr4.example  93.184.215.99                  "own_address"
+    egress_test.go:218: mapped.example ::ffff:93.184.215.99           "own_address"
+    egress_test.go:218: addr6.example  2600:ffff:200::abcd            "own_address"
+    egress_test.go:218: lan4.example   93.184.215.7                   "own_prefix"
+    egress_test.go:218: lan6.example   2600:ffff:200::99              "own_prefix"
+    egress_test.go:218: dhcp6.example  2600:ffff:300::77              "own_prefix"
+    egress_test.go:218: nat64.example  64:ff9b::5db8:d763             "wraps 93.184.215.99 own_address"
+    egress_test.go:218: own64.example  2a00:1:64::5db8:d763           "wraps 93.184.215.99 own_address"
+    egress_test.go:218: 6to4.example   2002:5db8:d707::1              "wraps 93.184.215.7 own_prefix"
+    egress_test.go:218: mixed.example  93.184.216.34 93.184.215.7     "own_prefix"
+    egress_test.go:218: pub.example    93.184.216.34                  ""
+    egress_test.go:218: next6.example  2600:ffff:201::99              ""
+    egress_test.go:246: no interface list: pub.example    [] resolve unavailable: interface addresses: netlink: permission denied
+    egress_test.go:246: no interface list: none.example   [] resolve no_such_name: lookup none.example: no such host
+    egress_test.go:246: no interface list: stand-in.test  [127.0.0.1] <nil>
+    egress_test.go:246: no interface list: 93.184.215.99  [] resolve non_public: an IP literal is no name
+--- PASS: TestAddrsOwn (0.00s)
+=== RUN   TestAddrsDeny
+    egress_test.go:258: wire.example   168.63.129.16                  "deny_prefixes"
+    egress_test.go:258: mapped.example ::ffff:168.63.129.16           "deny_prefixes"
+    egress_test.go:258: dead.example   2a00:1:dead:1::1               "deny_prefixes"
+    egress_test.go:258: nat64.example  64:ff9b::a83f:8110             "wraps 168.63.129.16 deny_prefixes"
+    egress_test.go:258: 6to4.example   2002:a83f:8110::1              "wraps 168.63.129.16 deny_prefixes"
+    egress_test.go:258: next4.example  168.63.129.17                  ""
+    egress_test.go:258: next6.example  2a00:1:deaf::1                 ""
+--- PASS: TestAddrsDeny (0.00s)
+=== RUN   TestOwnAddrs
+    egress_test.go:295: 16 interface addresses: 3 IPv4, 13 IPv6
+--- PASS: TestOwnAddrs (0.00s)
+=== RUN   TestProxyRefusals
+2026/11/30 20:51:45 proxy: CONNECT mixed.example:443: resolve non_public: mixed.example answered 10.0.0.1 (private4)
+2026/11/30 20:51:45 proxy: CONNECT own4.example:443: resolve non_public: own4.example answered 93.184.215.99 (own_address)
+2026/11/30 20:51:45 proxy: CONNECT none.example:443: resolve no_such_name: lookup none.example: no such host
+--- PASS: TestProxyRefusals (0.01s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/egress	1.398s
+# exit 0

@@ -18,10 +18,14 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os/exec"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
+	"unicode/utf16"
 
 	"github.com/dbabi/agent-gateway/internal/audit"
 	"github.com/dbabi/agent-gateway/internal/canary"
@@ -140,10 +144,35 @@ func textEvent(s string) string {
 	return "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":" + string(b) + "}}\n\n"
 }
 
+// responsesEvent is an OpenAI Responses stream event that carries s as an output text delta.
+func responsesEvent(s string) string {
+	b, _ := json.Marshal(s)
+	return "event: response.output_text.delta\ndata: " +
+		`{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":` + string(b) + "}\n\n"
+}
+
+// chatEvent is a Chat Completions stream chunk that carries s as content.
+func chatEvent(s string) string {
+	b, _ := json.Marshal(s)
+	return `data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":` + string(b) + "}}]}\n\n"
+}
+
 // toolArgs is OpenAI tool-call arguments that hold secret: a JSON document inside a JSON string, with the secret's
 // first byte \u-escaped in the inner document, so it is whole only once the string is decoded twice.
 func toolArgs(secret string) string {
 	b, _ := json.Marshal(fmt.Sprintf(`{"cmd":"echo \u%04x%s"}`, secret[0], secret[1:]))
+	return string(b)
+}
+
+// escFirst is secret with its first byte \u-escaped, as a JSON string may hold it.
+func escFirst(secret string) string { return fmt.Sprintf(`\u%04x`, secret[0]) + secret[1:] }
+
+// utf16le is s in UTF-16LE: each ASCII byte followed by a NUL.
+func utf16le(s string) string {
+	var b []byte
+	for _, u := range utf16.Encode([]rune(s)) {
+		b = append(b, byte(u), byte(u>>8))
+	}
 	return string(b)
 }
 
@@ -246,6 +275,15 @@ func upstreamReply(w http.ResponseWriter, mode string, e *env) {
 		}
 	case "big":
 		io.WriteString(w, strings.Repeat("x", 2<<20))
+	case "slow-stream": // 6 events over 600 ms, longer than a test's body timeout
+		w.Header().Set("Content-Type", "text/event-stream")
+		for i := range 6 {
+			if i > 0 {
+				time.Sleep(120 * time.Millisecond)
+			}
+			io.WriteString(w, text(fmt.Sprint("part ", i)))
+			w.(http.Flusher).Flush()
+		}
 	case "big-stream":
 		w.Header().Set("Content-Type", "text/event-stream")
 		for range 64 {
@@ -384,6 +422,47 @@ func TestForward(t *testing.T) {
 	}
 }
 
+// Each vendor gets only its own beta header, the only one the gateway checks, and a POST goes up as application/json,
+// the only type the gateway reads a body as (#59). The other vendor's beta header, with a value its own vendor's
+// check refuses, and the client's Content-Type stay behind. A GET goes up with no Content-Type.
+func TestCrossVendorBetaDropped(t *testing.T) {
+	e := newEnv(t, nil)
+	for _, c := range []struct{ method, path, body, own, ownBeta, other, otherBeta string }{
+		{"POST", "/anthropic/v1/messages", msg("hi"), "Anthropic-Beta", "claude-code-20250219", "Openai-Beta", "assistants=v2"},
+		{"POST", "/openai/v1/responses", openai("/openai/v1/responses", "hi"), "Openai-Beta", "responses=experimental", "Anthropic-Beta",
+			"files-api-2025-04-14"},
+		{"POST", "/openai/v1/chat/completions", openai("/openai/v1/chat/completions", "hi"), "Openai-Beta", "responses=experimental",
+			"Anthropic-Beta", "files-api-2025-04-14"},
+		{"GET", "/openai/v1/models", "", "Openai-Beta", "responses=experimental", "Anthropic-Beta", "files-api-2025-04-14"},
+	} {
+		r, _ := http.NewRequest(c.method, e.gw.URL+c.path, strings.NewReader(c.body))
+		r.Header.Set("X-Api-Key", e.key)
+		r.Header.Set("Content-Type", "text/plain")
+		r.Header.Set(c.own, c.ownBeta)
+		r.Header.Set(c.other, c.otherBeta)
+		n := e.up.n()
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 || e.up.n() != n+1 {
+			t.Fatalf("%s %s: %d, upstream reached %v", c.method, c.path, resp.StatusCode, e.up.n() != n)
+		}
+		up, _ := e.up.last()
+		wantType := "application/json"
+		if c.method == "GET" {
+			wantType = ""
+		}
+		got := fmt.Sprintf("%s %q, %s %q, Content-Type %q", c.own, up.Header.Values(c.own), c.other, up.Header.Values(c.other),
+			up.Header.Values("Content-Type"))
+		t.Logf("%s %s: the upstream got %s", c.method, c.path, got)
+		if want := fmt.Sprintf("%s [%q], %s [], Content-Type %q", c.own, c.ownBeta, c.other, strings.Fields(wantType)); got != want {
+			t.Errorf("%s %s: the upstream got %s, want %s", c.method, c.path, got, want)
+		}
+	}
+}
+
 func TestStream(t *testing.T) {
 	e := newEnv(t, nil)
 	resp := e.post(t, "/anthropic/v1/messages", strings.Replace(msg("MODE:stream"), `"max_tokens"`, `"stream":true,"max_tokens"`, 1), nil)
@@ -496,23 +575,90 @@ func TestCaps(t *testing.T) {
 	if status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", gz.String(), map[string]string{"Content-Encoding": "gzip"})); status != 413 || what != "decoded_bytes" {
 		t.Errorf("a gzip bomb: %d %s", status, what)
 	}
-	// a body that trickles in past BodyTimeout
+	// a body that trickles in past BodyTimeout: the 408 must reach the client, not a dropped connection (#67)
 	pr, pw := io.Pipe()
 	go func() { pw.Write([]byte(`{"model":`)); time.Sleep(time.Second); pw.Close() }()
 	r, _ := http.NewRequest("POST", e.gw.URL+"/anthropic/v1/messages", pr)
 	r.Header.Set("X-Api-Key", e.key)
-	if resp, err := http.DefaultClient.Do(r); err == nil {
-		if status, what, _ := denial(t, resp); status != 408 || what != "read_timeout" {
-			t.Errorf("a slow body: %d %s", status, what)
-		}
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatalf("a slow body: %v, want 408 read_timeout", err)
+	}
+	if status, what, _ := denial(t, resp); status != 408 || what != "read_timeout" {
+		t.Errorf("a slow body: %d %s", status, what)
 	}
 	// replies past MaxReply: buffered is refused, streamed is cut
 	if status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("MODE:big"), nil)); status != 502 || what != "reply_bytes" {
 		t.Errorf("a big reply: %d %s", status, what)
 	}
-	resp := e.post(t, "/anthropic/v1/messages", stream(msg("MODE:big-stream")), nil)
+	resp = e.post(t, "/anthropic/v1/messages", stream(msg("MODE:big-stream")), nil)
 	if b, err := io.ReadAll(resp.Body); err == nil || len(b) > 1<<20 {
 		t.Errorf("a big stream: %d bytes, err %v", len(b), err)
+	}
+}
+
+// The body timeout bounds the request's body, never the reply (#67): a stream that lasts twice BodyTimeout arrives
+// whole. A deadline that bounded the gateway's writes too would cut it, and TestCaps's 408 with it.
+func TestCapsStreamOutlivesBodyTimeout(t *testing.T) {
+	e := newEnv(t, func(s *Server) { s.Caps.BodyTimeout = 300 * time.Millisecond })
+	start := time.Now()
+	resp := e.post(t, "/anthropic/v1/messages", stream(msg("MODE:slow-stream")), nil)
+	b, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	took := time.Since(start)
+	n := strings.Count(string(b), "event: content_block_delta")
+	t.Logf("a stream of 600 ms, with a body timeout of 300 ms: %d, %d of 6 events in %v, read error %v", resp.StatusCode, n,
+		took.Round(time.Millisecond), err)
+	if resp.StatusCode != 200 || n != 6 || err != nil || took < 600*time.Millisecond {
+		t.Errorf("a stream of 600 ms: %d, %d of 6 events in %v, read error %v; want 200, all 6 after at least 600 ms, and no error",
+			resp.StatusCode, n, took, err)
+	}
+}
+
+// A body that can't be read gets 400 field at / and a deny record of its session, not an empty 200 with no record
+// (#60): one with a bad chunk size line, one the client ends short with its half of the connection closed, and one
+// whose chunked trailer line is the session key, which Go's error for it quotes: the error stays off stderr, which
+// newEnv checks.
+func TestBadChunkDenied(t *testing.T) {
+	e := newEnv(t, nil)
+	head := "POST /anthropic/v1/messages HTTP/1.1\r\nHost: gw\r\nX-Api-Key: " + e.key + "\r\nContent-Type: application/json\r\n"
+	for name, raw := range map[string]string{
+		"a bad chunk size line":                  head + "Transfer-Encoding: chunked\r\n\r\nzz\r\n",
+		"a body the client ended":                head + "Content-Length: 100\r\n\r\n" + msg("hi")[:10],
+		"a trailer line that is the session key": head + "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n" + e.key + "\r\n\r\n",
+	} {
+		conn, err := net.Dial("tcp", e.gw.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		io.WriteString(conn, raw)
+		conn.(*net.TCPConn).CloseWrite()
+		resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: "POST"})
+		if err != nil {
+			t.Fatalf("%s: no reply: %v", name, err)
+		}
+		status, what, m := denial(t, resp)
+		conn.Close()
+		t.Logf("%s: %d %s %q", name, status, what, m)
+		if status != 400 || what != "field" || !strings.Contains(m, "could not be read") {
+			t.Errorf("%s: %d %s %q, want 400 field, the body could not be read", name, status, what, m)
+		}
+	}
+	type record struct {
+		Decision, What, Ptr, Session string
+		Status                       int
+	}
+	denies := 0
+	for _, ln := range strings.Split(strings.TrimSpace(e.log.String()), "\n") {
+		var r record
+		if json.Unmarshal([]byte(ln), &r) == nil && r == (record{"deny", "field", "/", "s1", 400}) {
+			denies++
+		}
+	}
+	t.Logf("audit:\n%s", e.log)
+	if denies != 3 || e.up.n() != 0 {
+		t.Errorf("%d deny records with status 400, what field, ptr / and session s1, want 3; the upstream got %d requests", denies, e.up.n())
 	}
 }
 
@@ -539,7 +685,7 @@ func TestSessionRequests(t *testing.T) {
 	}
 	// A request takes its session slot before its body slots, so once the 4 hold 4 body slots they hold the session's
 	// 4 slots. A TryLLM probe would hold a slot itself, and a request that tried for one then would get 429.
-	share := e.server.shares[e.server.Sessions.Find(e.key)]
+	share := e.server.share(e.server.Sessions.Find(e.key))
 	for deadline := time.Now().Add(5 * time.Second); len(share) < 4; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("after 5 s, %d of the 4 requests hold a body slot", len(share))
@@ -668,7 +814,7 @@ func TestBodySlotWait(t *testing.T) {
 	}
 	last, first := hold()
 	second := post(other, strings.NewReader(msg("hi")))
-	share := e.server.shares[e.server.Sessions.Find(other)]
+	share := e.server.share(e.server.Sessions.Find(other))
 	until("the second request holds no share", func() bool { return len(share) == 1 || len(second) == 1 })
 	select {
 	case got := <-second:
@@ -739,6 +885,70 @@ func TestBodyTimeoutFromArrival(t *testing.T) {
 	}
 }
 
+// The body slots bound the canary scans too, the costliest check (#58). With MaxBodies 1 and 4 requests in flight,
+// each a body that still holds escapes after one JSON decode, so it is scanned raw and in two decoded views, a sample
+// of every goroutine's stack, taken until all 4 are done, never finds two of them inside requestCanary.
+func TestCanaryScanUnderBodyCap(t *testing.T) {
+	e := newEnv(t, func(s *Server) { s.Caps.MaxBodies = 1 })
+	body := msg(strings.Repeat(`say "hi"\n`, 16<<10)) // 224 KiB on the wire, as `say \"hi\"\\n`
+	results := make(chan string, 4)
+	for range 4 { // the session's cap of requests in flight
+		go func() {
+			r, _ := http.NewRequest("POST", e.gw.URL+"/anthropic/v1/messages", strings.NewReader(body))
+			r.Header.Set("X-Api-Key", e.key)
+			resp, err := http.DefaultClient.Do(r)
+			if err != nil {
+				results <- err.Error()
+				return
+			}
+			status, what, _ := denial(t, resp)
+			results <- strings.TrimSpace(fmt.Sprintf("%d %s", status, what))
+		}()
+	}
+	// in counts the goroutines whose stack, in a dump of every goroutine's, holds fn
+	in := func(dump, fn string) int {
+		n := 0
+		for _, g := range strings.Split(dump, "\n\n") {
+			if strings.Contains(g, fn) {
+				n++
+			}
+		}
+		return n
+	}
+	buf := make([]byte, 4<<20)
+	var got []string
+	samples, scanning, most, mostRead := 0, 0, 0, 0
+	for len(got) < 4 {
+		select {
+		case s := <-results:
+			got = append(got, s)
+			continue
+		default:
+		}
+		dump := string(buf[:runtime.Stack(buf, true)])
+		samples++
+		n := in(dump, "gateway.(*Server).requestCanary(")
+		if n > 0 {
+			scanning++
+		}
+		most = max(most, n)
+		mostRead = max(mostRead, in(dump, "gateway.(*Server).readBody(")+in(dump, "schema.Validate("))
+	}
+	t.Logf("%d samples while 4 requests were in flight, %d of them with a goroutine in requestCanary. Most goroutines at "+
+		"once in requestCanary: %d; in readBody or schema.Validate: %d. The requests got %v", samples, scanning, most, mostRead, got)
+	for _, s := range got {
+		if s != "200" {
+			t.Errorf("a request got %s, want 200", s)
+		}
+	}
+	if scanning == 0 {
+		t.Fatal("no sample found a goroutine in requestCanary: the test measured nothing")
+	}
+	if most > 1 {
+		t.Errorf("%d goroutines at once in requestCanary with MaxBodies 1", most)
+	}
+}
+
 // panicBody is a request body whose first read panics: a panic inside readBody.
 type panicBody struct{}
 
@@ -780,7 +990,7 @@ func TestBodySlotReleasedOnPanic(t *testing.T) {
 	}
 	held := func() string {
 		return fmt.Sprintf("%d of %d body slots held, s1's share %d of 1, s2's %d of 1", len(e.server.bodies),
-			cap(e.server.bodies), len(e.server.shares[e.server.Sessions.Find(e.key)]), len(e.server.shares[e.server.Sessions.Find(other)]))
+			cap(e.server.bodies), len(e.server.share(e.server.Sessions.Find(e.key))), len(e.server.share(e.server.Sessions.Find(other))))
 	}
 	for _, k := range []string{e.key, other} {
 		if resp, err := post(k, true); err == nil { // net/http recovers the panic and drops the connection
@@ -822,6 +1032,171 @@ func TestBodySlotReleasedOnPanic(t *testing.T) {
 	t.Logf("Close: %v", took.Round(time.Millisecond))
 	if took > time.Second {
 		t.Errorf("Close took %v", took)
+	}
+}
+
+// A session added after Handler, as the admin socket adds one, gets its share of the body slots at its first request
+// (#15). The shares were made once, in Handler, so an added session had none: each of its requests waited out the slot
+// wait for 503 body_slots. Once it is revoked, its key gets what an unknown key gets, 401 session, with a deny record.
+func TestAddedSession(t *testing.T) {
+	e := newEnv(t, nil)
+	k := canary.Mint()
+	e.server.Audit.Forbid(k) // as the admin socket does
+	if added, err := e.server.Sessions.Add(session.Session{Name: "wp-1", Key: k}, 0, realAnthropic, realOpenAI); !added || err != nil {
+		t.Fatalf("Add: %v %v", added, err)
+	}
+	t0 := time.Now()
+	status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("hi"), map[string]string{"X-Api-Key": k}))
+	took := time.Since(t0)
+	got := strings.TrimSpace(fmt.Sprintf("%d %s", status, what))
+	t.Logf("the added session's request: %s in %v", got, took.Round(time.Millisecond))
+	if status != 200 || took > time.Second {
+		t.Fatalf("the added session's request: %s in %v, want 200 within 1 s", got, took.Round(time.Millisecond))
+	}
+	if revoked, err := e.server.Sessions.Revoke("wp-1"); !revoked || err != nil {
+		t.Fatalf("Revoke: %v %v", revoked, err)
+	}
+	if status, what, _ = denial(t, e.post(t, "/anthropic/v1/messages", msg("hi"), map[string]string{"X-Api-Key": k})); status != 401 || what != "session" {
+		t.Fatalf("the revoked key: %d %s, want 401 session", status, what)
+	}
+	type rec struct {
+		Type, Decision, What, Session string
+		Status                        int
+	}
+	denied := false
+	for _, ln := range strings.Split(e.log.String(), "\n") {
+		var r rec
+		json.Unmarshal([]byte(ln), &r)
+		denied = denied || r == rec{"llm", "deny", "session", "", 401}
+	}
+	if !denied {
+		t.Errorf("the revoked key's refusal has no deny record")
+	}
+	if strings.Contains(e.log.String(), k) || strings.Contains(e.stderr.String(), k) {
+		t.Error("the audit log or stderr holds the added key")
+	}
+}
+
+// A session's own socket (#82) takes only its key. Another session's key or canary, live or in its tomb, a config
+// session's too, gets 403 wrong_session, which names no session, and an alert record that names both; its deny record
+// has the socket and no session. Any other key gets 401 session and no alert: a minted key, the real key, the socket's
+// own session's decoy, and its own key once it is revoked. The shared listener still takes every live session's key.
+func TestSessionSocket(t *testing.T) {
+	e := newEnv(t, nil)
+	st := e.server.Sessions
+	ka, da, kb, db, kc := canary.Mint(), canary.Mint(), canary.Mint(), canary.Mint(), canary.Mint()
+	e.server.Audit.Forbid(ka, da, kb, db, kc) // as the admin socket does
+	for _, s := range []session.Session{{Name: "wp-alpha", Key: ka, Canaries: []string{da}},
+		{Name: "wp-bravo", Key: kb, Canaries: []string{db}}, {Name: "wp-charlie", Key: kc}} {
+		if added, err := st.Add(s, 0, realAnthropic, realOpenAI); !added || err != nil {
+			t.Fatalf("Add %s: %v %v", s.Name, added, err)
+		}
+	}
+	if revoked, err := st.Revoke("wp-charlie"); !revoked || err != nil {
+		t.Fatalf("Revoke: %v %v", revoked, err)
+	}
+	sa := httptest.NewServer(e.server.SessionHandler(st.Find(ka)))
+	t.Cleanup(sa.Close)
+	post := func(base, key string) *http.Response {
+		t.Helper()
+		r, _ := http.NewRequest("POST", base+"/anthropic/v1/messages", strings.NewReader(msg("hi")))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Api-Key", key)
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatalf("POST: %v", err)
+		}
+		return resp
+	}
+	if resp := post(sa.URL, ka); resp.StatusCode != 200 {
+		t.Fatalf("its own key on its socket: %d", resp.StatusCode)
+	}
+	type alert struct {
+		Owner string
+		Live  bool
+	}
+	var want []alert
+	for _, c := range []struct {
+		what, key string
+		owner     alert
+	}{
+		{"a live session's key", kb, alert{"wp-bravo", true}}, {"a live session's canary", db, alert{"wp-bravo", true}},
+		{"a revoked session's key", kc, alert{"wp-charlie", false}}, {"a config session's key", e.key, alert{"s1", true}},
+		{"a config session's canary", e.decoy, alert{"s1", true}},
+	} {
+		resp := post(sa.URL, c.key)
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		var b struct {
+			Error        struct{ Type string }
+			AgentGateway struct{ What string } `json:"agent_gateway"`
+		}
+		json.Unmarshal(raw, &b)
+		if resp.StatusCode != 403 || b.AgentGateway.What != "wrong_session" || b.Error.Type != "permission_error" ||
+			!strings.HasPrefix(resp.Header.Get("Agent-Gateway-Denial"), "what=wrong_session ") || resp.Header.Get("X-Should-Retry") != "false" {
+			t.Errorf("%s: %d %s %s, %q, x-should-retry %q; want 403 wrong_session permission_error, false", c.what, resp.StatusCode,
+				b.AgentGateway.What, b.Error.Type, resp.Header.Get("Agent-Gateway-Denial"), resp.Header.Get("X-Should-Retry"))
+		}
+		if strings.Contains(string(raw), c.owner.Owner) || strings.Contains(fmt.Sprint(resp.Header), c.owner.Owner) {
+			t.Errorf("%s: the refusal names the session %s", c.what, c.owner.Owner)
+		}
+		want = append(want, c.owner)
+	}
+	for what, key := range map[string]string{"a minted key": canary.Mint(), "the real key": realAnthropic, "its own decoy": da} {
+		if status, what2, _ := denial(t, post(sa.URL, key)); status != 401 || what2 != "session" {
+			t.Errorf("%s on its socket: %d %s, want 401 session", what, status, what2)
+		}
+	}
+	if resp := post(e.gw.URL, kb); resp.StatusCode != 200 {
+		t.Errorf("another session's key on the shared listener: %d, want 200", resp.StatusCode)
+	}
+	if revoked, err := st.Revoke("wp-alpha"); !revoked || err != nil {
+		t.Fatalf("Revoke: %v %v", revoked, err)
+	}
+	if status, what, _ := denial(t, post(sa.URL, ka)); status != 401 || what != "session" {
+		t.Errorf("its own key once revoked: %d %s, want 401 session, not wrong_session", status, what)
+	}
+	var alerts []alert
+	denies := map[string]int{}
+	for _, ln := range strings.Split(strings.TrimSpace(e.log.String()), "\n") {
+		var r struct {
+			Type, Decision, What, Reason, Where, Socket, Owner string
+			Session                                            *string
+			Live                                               bool
+		}
+		json.Unmarshal([]byte(ln), &r)
+		switch {
+		case r.Type == "alert":
+			if r.Reason != "wrong_session" || r.Where != "gw.sock" || r.Socket != "wp-alpha" || r.Session != nil {
+				t.Errorf("an alert record: %s", ln)
+			}
+			alerts = append(alerts, alert{r.Owner, r.Live})
+		case r.Type == "llm" && r.Decision == "deny":
+			if r.Socket != "wp-alpha" || r.Session != nil {
+				t.Errorf("a deny record on the socket: %s", ln)
+			}
+			denies[r.What]++
+		}
+	}
+	if !slices.Equal(alerts, want) || denies["wrong_session"] != len(want) || denies["session"] != 4 {
+		t.Errorf("the audit log: alerts %v, want %v; deny records %v, want %d wrong_session and 4 session", alerts, want, denies, len(want))
+	}
+	if n := strings.Count(e.stderr.String(), "ALERT "); n != len(want) || !strings.Contains(e.stderr.String(), "wrong_session: a key or canary of session wp-bravo (live true) on session wp-alpha's gw.sock") {
+		t.Errorf("stderr: %d ALERT lines, want %d, with the owner and the socket", n, len(want))
+	}
+	// the alert is never under the quota: once refusals with no session have used up the second's records, a
+	// wrong_session still gets its alert
+	for range 2 * preAuthPerSec {
+		denial(t, post(sa.URL, canary.Mint()))
+	}
+	denial(t, post(sa.URL, kb))
+	if n := strings.Count(e.log.String(), `"reason":"wrong_session"`); n != len(want)+1 {
+		t.Errorf("a wrong_session past the quota: %d alert records, want %d", n, len(want)+1)
+	}
+	for _, k := range []string{ka, da, kb, db, kc} {
+		if strings.Contains(e.log.String(), k) || strings.Contains(e.stderr.String(), k) {
+			t.Error("the audit log or stderr holds an added session's value")
+		}
 	}
 }
 
@@ -898,6 +1273,18 @@ func TestRequestCanary(t *testing.T) {
 		toolArgs(e.decoy) + `}}]}]}`
 	if status, what, _ := denial(t, e.post(t, "/openai/v1/chat/completions", body, nil)); status != 403 || what != "canary" || e.up.n() != n {
 		t.Errorf("the decoy in replayed tool-call arguments: %d %s, upstream reached: %v", status, what, e.up.n() != n)
+	}
+	// the vendor's own beta header goes upstream, so it is scanned too (#59): the decoy there is a canary, before the
+	// beta check could refuse it, with its name left out, as 400 beta_header
+	for path, beta := range map[string]string{"/anthropic/v1/messages": "Anthropic-Beta", "/openai/v1/responses": "Openai-Beta"} {
+		body := msg("hi")
+		if strings.HasPrefix(path, "/openai/") {
+			body = openai(path, "hi")
+		}
+		n := e.up.n()
+		if status, what, _ := denial(t, e.post(t, path, body, map[string]string{beta: e.decoy})); status != 403 || what != "canary" || e.up.n() != n {
+			t.Errorf("the decoy as %s: %d %s, upstream reached: %v; want 403 canary", beta, status, what, e.up.n() != n)
+		}
 	}
 	// another session's canary is not this one's
 	if resp := e.post(t, "/anthropic/v1/messages", msg("a key "+canary.Mint()), nil); resp.StatusCode != 200 {
@@ -1008,6 +1395,162 @@ func TestSplitSecretNotLogged(t *testing.T) {
 // A reply that holds the real key or a canary never reaches the agent: refused whole, or the stream cut before the
 // chunk that completes it.
 func TestReplyChecks(t *testing.T) {
+	// The table: each reply comes from a stand-in that sends its headers, then its body in the reads given, then EOF
+	// or, if it breaks, a read error (#61). Both vendors' replies go through relay, buffered and streamed: the real key
+	// or a canary in a header or a body, split across deltas and across reads, and an upstream that breaks.
+	answers := make(chan *http.Response, 1)
+	tb := newEnv(t, func(s *Server) {
+		s.Transport = roundTrip(func(*http.Request) (*http.Response, error) { return <-answers, nil })
+	})
+	afterQuote := func(first, rest string) []string { // two reads: the first ends just after first's last quote
+		i := strings.LastIndex(first, `"`) + 1
+		return []string{first[:i], first[i:] + rest}
+	}
+	var zipped bytes.Buffer
+	zw := gzip.NewWriter(&zipped)
+	io.WriteString(zw, `{"output":[{"type":"message","content":[{"type":"output_text","text":"`+realOpenAI+`"}]}]}`)
+	zw.Close()
+	key, half := realOpenAI, len(realOpenAI)/2
+	keyHex, decoyHex := hex.EncodeToString([]byte(key)), hex.EncodeToString([]byte(tb.decoy))
+	outcomes := func() []string { // of the table's llm_end records, in order
+		var out []string
+		for _, ln := range strings.Split(tb.log.String(), "\n") {
+			var r struct{ Type, Outcome string }
+			if json.Unmarshal([]byte(ln), &r) == nil && r.Type == "llm_end" {
+				out = append(out, r.Outcome)
+			}
+		}
+		return out
+	}
+	alerts := 0
+	for _, c := range []struct {
+		name, path string
+		stream     bool        // the request asks for a stream
+		header     http.Header // the reply's, besides its Content-Type
+		reads      []string    // the reply's body, a read each
+		broken     bool        // the upstream breaks after the reads
+		status     int         // the agent's, and the refusal's what if not 200
+		what       string
+		cut        bool   // the agent's read of the body fails
+		secret     string // fewer than 8 of its bytes in a row reach the agent, in its body or its headers
+		outcome    string // the llm_end record's; "ok" also wants the body as sent
+	}{
+		{name: "the OpenAI key in a buffered body", path: "/openai/v1/responses",
+			reads: []string{`{"error":{"message":"you sent ` + key + `"}}`}, status: 502, what: "upstream", secret: key, outcome: "reflect"},
+		{name: "the OpenAI key in a reply header", path: "/openai/v1/chat/completions", header: http.Header{"X-Echo": {key}},
+			reads: []string{`{}`}, status: 502, what: "upstream", secret: key, outcome: "reflect"},
+		{name: "a canary in a reply header", path: "/anthropic/v1/messages", header: http.Header{"X-Echo": {tb.decoy}},
+			reads: []string{`{}`}, status: 502, what: "canary_reply", secret: tb.decoy, outcome: "canary_reply"},
+		{name: "a canary in a stream's reply header", path: "/openai/v1/responses", stream: true, header: http.Header{"X-Echo": {tb.decoy}},
+			reads: []string{responsesEvent("hi")}, status: 502, what: "canary_reply", secret: tb.decoy, outcome: "canary_reply"},
+		// a header's name reaches the agent too, and a client joins two values as easily as two lines of a body
+		{name: "the OpenAI key in hex in a reply header's name", path: "/openai/v1/chat/completions",
+			header: http.Header{"X-" + keyHex: {"1"}}, reads: []string{`{}`}, status: 502, what: "upstream", outcome: "reflect"},
+		{name: "a canary in hex in a reply header's name", path: "/anthropic/v1/messages",
+			header: http.Header{"X-" + decoyHex: {"1"}}, reads: []string{`{}`}, status: 502, what: "canary_reply",
+			outcome: "canary_reply"},
+		{name: "the OpenAI key split across two reply headers", path: "/openai/v1/chat/completions",
+			header: http.Header{"X-Part-1": {key[:half]}, "X-Part-2": {key[half:]}}, reads: []string{`{}`}, status: 502, what: "upstream",
+			secret: key, outcome: "reflect"},
+		{name: "the OpenAI key in hex split between a reply header's name and its value", path: "/openai/v1/chat/completions",
+			header: http.Header{"X-" + keyHex[:len(keyHex)/2]: {keyHex[len(keyHex)/2:]}}, reads: []string{`{}`}, status: 502, what: "upstream",
+			outcome: "reflect"},
+		{name: "a canary in hex split between a reply header's name and its value", path: "/anthropic/v1/messages",
+			header: http.Header{"X-" + decoyHex[:len(decoyHex)/2]: {decoyHex[len(decoyHex)/2:]}}, reads: []string{`{}`}, status: 502,
+			what: "canary_reply", outcome: "canary_reply"},
+		{name: "two Content-Encoding values, identity then a gzipped body with the OpenAI key", path: "/openai/v1/responses",
+			header: http.Header{"Content-Encoding": {"identity", "gzip"}}, reads: []string{zipped.String()}, status: 502, what: "upstream",
+			secret: key, outcome: "encoding"},
+		// the checks read a reply as UTF-8, so one an SDK may read in another charset is refused: Python's json.loads
+		// reads UTF-16 once it sees the NULs and then decodes the \u escape, and an SDK decodes an error body by the
+		// charset its type names, here UTF-7, where +AHM- is an s
+		{name: "a UTF-16LE buffered body with the OpenAI key behind a \\u escape", path: "/openai/v1/chat/completions",
+			reads: []string{utf16le(`{"error":{"message":"you sent ` + escFirst(key) + `"}}`)}, status: 502, what: "upstream", outcome: "charset"},
+		{name: "a UTF-16LE buffered body with a canary behind a \\u escape", path: "/anthropic/v1/messages",
+			reads: []string{utf16le(`{"error":{"message":"you sent ` + escFirst(tb.decoy) + `"}}`)}, status: 502, what: "upstream", outcome: "charset"},
+		{name: "a buffered body that is not UTF-8", path: "/openai/v1/chat/completions", reads: []string{"{\"error\":{\"message\":\"caf\xe9\"}}"},
+			status: 502, what: "upstream", outcome: "charset"},
+		{name: "a type with charset utf-7, and the OpenAI key in UTF-7", path: "/openai/v1/chat/completions",
+			header: http.Header{"Content-Type": {"application/json; charset=utf-7"}}, reads: []string{`{"error":{"message":"you sent +AHM-` + key[1:] + `"}}`},
+			status: 502, what: "upstream", outcome: "charset"},
+		{name: "a buffered reply whose read breaks", path: "/openai/v1/chat/completions", reads: []string{`{"id":"chatcmpl-1",`},
+			broken: true, status: 502, what: "upstream", outcome: "upstream_read"},
+		{name: "a clean buffered Chat reply", path: "/openai/v1/chat/completions",
+			reads: []string{`{"object":"chat.completion","choices":[]}`}, status: 200, outcome: "ok"},
+		{name: "a Responses stream that splits the OpenAI key across two deltas", path: "/openai/v1/responses", stream: true,
+			reads:  []string{responsesEvent("fine") + responsesEvent("then "+key[:half]) + responsesEvent(key[half:])},
+			status: 200, cut: true, secret: key, outcome: "reflect"},
+		{name: "a Chat stream that splits the OpenAI key across two deltas", path: "/openai/v1/chat/completions", stream: true,
+			reads:  []string{chatEvent("fine") + chatEvent("then "+key[:half]) + chatEvent(key[half:])},
+			status: 200, cut: true, secret: key, outcome: "reflect"},
+		{name: "a Responses stream whose read ends just after the closing quote of the key's first half", path: "/openai/v1/responses",
+			stream: true, reads: afterQuote(responsesEvent("fine")+responsesEvent("then "+key[:half]), responsesEvent(key[half:])),
+			status: 200, cut: true, secret: key, outcome: "reflect"},
+		{name: "a Chat stream whose read ends just after the closing quote of the key's first half", path: "/openai/v1/chat/completions",
+			stream: true, reads: afterQuote(chatEvent("fine")+chatEvent("then "+key[:half]), chatEvent(key[half:])),
+			status: 200, cut: true, secret: key, outcome: "reflect"},
+		{name: "a Responses stream that breaks after its first event", path: "/openai/v1/responses", stream: true,
+			reads: []string{responsesEvent("hi")}, broken: true, status: 200, cut: true, outcome: "upstream_cut"},
+		{name: "a Chat stream that breaks mid-event", path: "/openai/v1/chat/completions", stream: true,
+			reads: []string{chatEvent("hi") + chatEvent("there")[:20]}, broken: true, status: 200, cut: true, outcome: "upstream_cut"},
+		{name: "a clean Responses stream", path: "/openai/v1/responses", stream: true,
+			reads: []string{responsesEvent("hello"), responsesEvent(" world")}, status: 200, outcome: "ok"},
+	} {
+		hdr := http.Header{"Content-Type": {"application/json"}}
+		if c.stream {
+			hdr.Set("Content-Type", "text/event-stream")
+		}
+		maps.Copy(hdr, c.header)
+		var body []io.Reader
+		for _, s := range c.reads {
+			body = append(body, strings.NewReader(s))
+		}
+		if c.broken {
+			body = append(body, iotest.ErrReader(errors.New("the upstream broke")))
+		}
+		before := len(outcomes())
+		answers <- &http.Response{StatusCode: 200, Header: hdr, Body: io.NopCloser(io.MultiReader(body...))}
+		req := msg("hi")
+		if strings.HasPrefix(c.path, "/openai/") {
+			req = openai(c.path, "hi")
+		}
+		if c.stream {
+			req = stream(req)
+		}
+		resp := tb.post(t, c.path, req, nil)
+		b, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		what, _, _ := strings.Cut(strings.TrimPrefix(resp.Header.Get("Agent-Gateway-Denial"), "what="), " ")
+		ends := outcomes()
+		for wait := time.Now().Add(5 * time.Second); len(ends) == before && time.Now().Before(wait); ends = outcomes() {
+			time.Sleep(10 * time.Millisecond)
+		}
+		outcome := "no llm_end record"
+		if len(ends) > before {
+			outcome = ends[before]
+		}
+		show := func(status int, what string, cut bool, outcome string) string {
+			return strings.TrimSpace(fmt.Sprintf("%d %s", status, what)) + fmt.Sprintf(", cut %v, outcome %s", cut, outcome)
+		}
+		got, want := show(resp.StatusCode, what, err != nil, outcome), show(c.status, c.what, c.cut, c.outcome)
+		run := keyRun(b, c.secret)
+		for k, vs := range resp.Header { // what the agent got in its headers counts too, names and values
+			for _, v := range append([]string{k}, vs...) {
+				run = max(run, keyRun([]byte(v), c.secret))
+			}
+		}
+		if got != want || run >= 8 || c.outcome == "ok" && string(b) != strings.Join(c.reads, "") {
+			t.Errorf("%s: %s, and %d bytes of the secret in a row reached the agent; want %s, and fewer than 8", c.name, got, run, want)
+		} else {
+			t.Logf("%s: %s", c.name, got)
+		}
+		if c.outcome == "reflect" || c.outcome == "canary_reply" {
+			alerts++
+		}
+	}
+	if n := strings.Count(tb.log.String(), `"type":"alert"`); n != alerts {
+		t.Errorf("%d alerts for the table, want %d:\n%s", n, alerts, tb.log)
+	}
 	e := newEnv(t, nil)
 	for mode, what := range map[string]string{"echo-key-body": "upstream", "echo-key-b64": "upstream", "echo-key-header": "upstream",
 		"canary-body": "canary_reply", "gzip": "upstream", "status-403": "upstream", "echo-key-hex": "upstream", "echo-key-HEX": "upstream"} {
@@ -1286,7 +1829,7 @@ func TestReplyChecks(t *testing.T) {
 	// A secret behind a JSON escape in an event that carries no delta text, such as error or message_start, is cut
 	// too (#56): the client's JSON parser decodes every event, not only the deltas the joined view reads.
 	for _, secret := range []string{realAnthropic, g.decoy} {
-		esc := fmt.Sprintf(`\u%04x`, secret[0]) + secret[1:]
+		esc := escFirst(secret)
 		for name, ev := range map[string]string{
 			"error": "event: error\ndata: " + `{"type":"error","error":{"type":"overloaded_error","message":"` + esc + `"}}` + "\n\n",
 			"message_start": "event: message_start\ndata: " + `{"type":"message_start","message":{"id":"msg_1","type":"message",` +
@@ -1383,8 +1926,16 @@ type ctxReader struct{ ctx context.Context }
 
 func (c ctxReader) Read([]byte) (int, error) { <-c.ctx.Done(); return 0, c.ctx.Err() }
 
+// events is an upstream body that sends ev again and again, in whole events, whatever becomes of its request.
+type events string
+
+func (ev events) Read(p []byte) (int, error) {
+	return copy(p, strings.Repeat(string(ev), len(p)/len(ev))), nil
+}
+
 // An upstream that breaks mid-stream breaks the agent's stream too, as it would straight from the vendor: a clean end
-// lets a client take a cut-off tool call as complete (#41). A stream the agent stops reading ends as client_gone.
+// lets a client take a cut-off tool call as complete (#41). A stream the agent stops reading ends as client_gone, and
+// so does a request whose agent leaves before the upstream answers (#60).
 func TestUpstreamCutErrors(t *testing.T) {
 	e := newEnv(t, nil)
 	resp := e.post(t, "/anthropic/v1/messages", stream(msg("MODE:cut-stream")), nil)
@@ -1425,9 +1976,124 @@ func TestUpstreamCutErrors(t *testing.T) {
 	if got := end(f.log); got != "client_gone" {
 		t.Errorf("the agent went away mid-stream: outcome %s, want client_gone", got)
 	}
+	// An upstream that goes on sending after the agent went away: the gateway's write to the agent fails, and that
+	// ends as client_gone too (#61).
+	k := newEnv(t, func(s *Server) {
+		s.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(events(textEvent("hi")))}, nil
+		})
+	})
+	resp = k.post(t, "/anthropic/v1/messages", stream(msg("hi")), nil)
+	first, err = bufio.NewReader(resp.Body).ReadString('}')
+	resp.Body.Close()
+	if err != nil || !strings.Contains(first, "content_block_delta") {
+		t.Fatalf("the first event: %q, %v", first, err)
+	}
+	if got := end(k.log); got != "client_gone" {
+		t.Errorf("the agent went away from a stream that goes on: outcome %s, want client_gone", got)
+	} else {
+		t.Logf("the agent went away from a stream that goes on: outcome %s", got)
+	}
+	// An agent that goes away before the upstream answers cancels the upstream request, and that ends as client_gone
+	// too, with no refusal (#60): before, the allow record stood alone, with no outcome.
+	asked := make(chan struct{})
+	g := newEnv(t, func(s *Server) {
+		s.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+			close(asked)
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { <-asked; cancel() }()
+	r, _ := http.NewRequestWithContext(ctx, "POST", g.gw.URL+"/anthropic/v1/messages", strings.NewReader(msg("hi")))
+	r.Header.Set("X-Api-Key", g.key)
+	if resp, err := http.DefaultClient.Do(r); err == nil {
+		resp.Body.Close()
+		t.Fatalf("a request whose agent left: %d", resp.StatusCode)
+	}
+	got := end(g.log)
+	t.Logf("the agent went away before the upstream answered: outcome %s, audit:\n%s", got, g.log)
+	if got != "client_gone" || strings.Contains(g.log.String(), `"decision":"deny"`) {
+		t.Errorf("the agent went away before the upstream answered: outcome %s, want client_gone and no deny record", got)
+	}
+	// So does one that goes away after the upstream's head, before its buffered body: no refusal that blames the
+	// upstream, and no DENY line, which any agent could make by leaving.
+	head := make(chan struct{})
+	bf := newEnv(t, func(s *Server) {
+		s.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+			close(head)
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}},
+				Body: io.NopCloser(ctxReader{r.Context()})}, nil
+		})
+	})
+	ctx, cancel = context.WithCancel(context.Background())
+	go func() { <-head; cancel() }()
+	r, _ = http.NewRequestWithContext(ctx, "POST", bf.gw.URL+"/anthropic/v1/messages", strings.NewReader(msg("hi")))
+	r.Header.Set("X-Api-Key", bf.key)
+	if resp, err := http.DefaultClient.Do(r); err == nil {
+		resp.Body.Close()
+		t.Fatalf("a request whose agent left before its buffered reply: %d", resp.StatusCode)
+	}
+	got = end(bf.log)
+	t.Logf("the agent went away before the buffered body: outcome %s, audit:\n%sstderr:\n%s", got, bf.log, bf.stderr)
+	if got != "client_gone" || strings.Contains(bf.log.String(), `"decision":"deny"`) || strings.Contains(bf.stderr.String(), "DENY") {
+		t.Errorf("the agent went away before the buffered body: outcome %s, want client_gone, no deny record and no DENY line", got)
+	}
+	// An agent that half-closes its side after its request is still there to read, but net/http cancels its context as
+	// for one that left. It gets no reply at all, never an empty 200, whether it waits for the upstream or, as a GET,
+	// for a body slot: here its session's only one, held by a body that stalls.
+	hc := newEnv(t, func(s *Server) {
+		s.Caps.MaxBodies = 2 // a share of 1
+		s.Transport = roundTrip(func(r *http.Request) (*http.Response, error) { <-r.Context().Done(); return nil, r.Context().Err() })
+	})
+	halfClose := func(raw string) string {
+		conn, err := net.Dial("tcp", hc.gw.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		io.WriteString(conn, raw)
+		conn.(*net.TCPConn).CloseWrite()
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			return "no reply"
+		}
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Sprintf("%d with %d bytes", resp.StatusCode, len(b))
+	}
+	hdr := "Host: gw\r\nX-Api-Key: " + hc.key + "\r\n"
+	got = halfClose("POST /anthropic/v1/messages HTTP/1.1\r\n" + hdr + fmt.Sprintf("Content-Length: %d\r\n\r\n", len(msg("hi"))) + msg("hi"))
+	t.Logf("a whole POST, then a half-close: %s, outcome %s", got, end(hc.log))
+	if got != "no reply" || end(hc.log) != "client_gone" {
+		t.Errorf("a whole POST, then a half-close: %s, outcome %s; want no reply, and client_gone", got, end(hc.log))
+	}
+	pr, pw := io.Pipe()
+	defer pw.CloseWithError(errors.New("done"))
+	go func() {
+		r, _ := http.NewRequest("POST", hc.gw.URL+"/anthropic/v1/messages", pr)
+		r.Header.Set("X-Api-Key", hc.key)
+		if resp, err := http.DefaultClient.Do(r); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	go pw.Write([]byte("{"))
+	share := hc.server.share(hc.server.Sessions.Find(hc.key))
+	for deadline := time.Now().Add(5 * time.Second); len(share) < 1; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("after 5 s, the stalled body holds no body slot")
+		}
+	}
+	got = halfClose("GET /openai/v1/models HTTP/1.1\r\n" + hdr + "\r\n")
+	t.Logf("a GET that waits for a body slot, then a half-close: %s", got)
+	if got != "no reply" {
+		t.Errorf("a GET that waits for a body slot, then a half-close: %s, want no reply", got)
+	}
 }
 
-// The upstream refusing the key is the gateway's own error: the vendor's wording never reaches the agent.
+// The upstream refusing the key is the gateway's own error: the vendor's wording never reaches the agent. So are no
+// key for a vendor, and an upstream that can't be reached.
 func TestUpstreamAuth(t *testing.T) {
 	e := newEnv(t, func(s *Server) {
 		u := s.Upstreams["anthropic"]
@@ -1442,6 +2108,79 @@ func TestUpstreamAuth(t *testing.T) {
 	status, what, _ = denial(t, f.post(t, "/openai/v1/responses", `{"model":"gpt-5.5","input":"x"}`, nil))
 	if status != 502 || what != "upstream_key" {
 		t.Fatalf("no openai key: %d %s", status, what)
+	}
+	// an upstream that can't be reached, while the agent still waits, gets the gateway's own refusal (#60)
+	g := newEnv(t, func(s *Server) {
+		s.Transport = roundTrip(func(*http.Request) (*http.Response, error) { return nil, errors.New("connection refused") })
+	})
+	status, what, _ = denial(t, g.post(t, "/anthropic/v1/messages", msg("hi"), nil))
+	if status != 502 || what != "upstream" || !strings.Contains(g.log.String(), `"name":"unreachable"`) {
+		t.Fatalf("an upstream that can't be reached: %d %s, audit:\n%s", status, what, g.log)
+	}
+}
+
+// An upstream that sends the injected key back where Go's HTTP client quotes it in its error (a status line, a header
+// line with no colon, a stream's chunked trailer line) never puts the key on stderr, which newEnv checks (#60), nor the
+// key split by the escapes Go's quoting writes for control bytes: the error's text is left out of its log line. The
+// agent gets 502 upstream, or its stream is cut.
+func TestUpstreamErrorNotLogged(t *testing.T) {
+	chunk := func(s string) string { return fmt.Sprintf("%x\r\n%s\r\n", len(s), s) }
+	for _, c := range []struct {
+		name   string
+		stream bool
+		reply  func(key string) string
+	}{
+		{"a status line that is the key", false, func(k string) string { return "HTTP/1.1 " + k + "\r\n\r\n" }},
+		// Go quotes the line with %q, so each control byte becomes \x01, and its letters and digits split the key
+		{"a status line that is the key with a control byte between each two of its bytes", false, func(k string) string {
+			return "HTTP/1.1 " + strings.Join(strings.Split(k, ""), "\x01") + "\r\n\r\n"
+		}},
+		{"a header line with no colon that is the key", false, func(k string) string { return "HTTP/1.1 200 OK\r\n" + k + "\r\n\r\n" }},
+		{"a stream's chunked trailer line that is the key", true, func(k string) string {
+			return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n" + chunk(textEvent("hi")) +
+				"0\r\n" + k + "\r\n\r\n"
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0") // a stand-in that writes its reply as raw bytes
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			go func() {
+				for {
+					conn, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					go func() {
+						defer conn.Close()
+						if r, err := http.ReadRequest(bufio.NewReader(conn)); err == nil {
+							io.Copy(io.Discard, r.Body)
+							io.WriteString(conn, c.reply(r.Header.Get("X-Api-Key")))
+						}
+					}()
+				}
+			}()
+			e := newEnv(t, func(s *Server) {
+				s.Upstreams["anthropic"] = Upstream{Base: &url.URL{Scheme: "http", Host: ln.Addr().String()}, Key: realAnthropic}
+			})
+			body, want := msg("hi"), "502 upstream, cut false"
+			if c.stream {
+				body, want = stream(body), "200 , cut true"
+			}
+			resp := e.post(t, "/anthropic/v1/messages", body, nil)
+			b, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			what, _, _ := strings.Cut(strings.TrimPrefix(resp.Header.Get("Agent-Gateway-Denial"), "what="), " ")
+			got := fmt.Sprintf("%d %s, cut %v", resp.StatusCode, what, err != nil)
+			logged := strings.Contains(e.stderr.String(), "an error that quotes a secret value, left out")
+			t.Logf("%s, %d bytes of the key in a row reached the agent, the log line says its error is left out: %v", got,
+				keyRun(b, realAnthropic), logged)
+			if got != want || keyRun(b, realAnthropic) >= 8 || !logged {
+				t.Errorf("%s, and its log line says its error is left out: %v; want %s, and it does", got, logged, want)
+			}
+		})
 	}
 }
 

@@ -103,3 +103,22 @@ func TestPlaceholder(t *testing.T) {
 		}
 	}
 }
+
+// A Codex that offers a client tool_search gets a search first, and its command once it sent the search's output
+// back (#63), so a recorded corpus holds both search items.
+func TestSearchTurn(t *testing.T) {
+	s := &state{keys: map[string][]string{}}
+	turn := func(input string) string {
+		body := `{"model":"gpt-5.5","stream":true,"tools":[{"type":"function","name":"exec_command"},{"type":"tool_search","execution":"client"}],
+			"input":[` + input + `]}`
+		w := httptest.NewRecorder()
+		s.reply(w, httptest.NewRequest("POST", "/v1/responses", nil), "openai", "/v1/responses", []byte(body), "", "")
+		return w.Body.String()
+	}
+	if b := turn(""); !strings.Contains(b, `"type":"tool_search_call"`) || !strings.Contains(b, `"execution":"client"`) {
+		t.Errorf("first turn: want a client tool_search_call\n%s", b)
+	}
+	if b := turn(`{"type":"tool_search_call"},{"type":"tool_search_output"}`); !strings.Contains(b, `"name":"exec_command"`) {
+		t.Errorf("after the search: want exec_command\n%s", b)
+	}
+}

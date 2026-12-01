@@ -1,0 +1,35 @@
+# bash results/config/dup-listeners/admin-socket.sh BINARY DIR   (DIR a new directory under /tmp)
+# The admin socket (#15) binds after the other listeners, so admin_listen at a listener's path is a repeat (#65): on
+# main, check passed it and serve stopped at the admin socket's bind. Since this branch merged main, its listener check
+# reads admin_listen too, and check refuses the config.
+# Apple M5 Pro, macOS 26.7.3, go1.26.11 darwin/arm64
+
+## before: cmd/agent-gateway built at main b0d2bb0
+$ agent-gateway check -config gw.json   # listen ["unix:DIR/gw.sock"], admin_listen "unix:DIR//gw.sock"
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries, an admin socket
+exit 0
+$ agent-gateway serve -config gw.json
+agent-gateway: DIR//gw.sock is in use: another listener serves it
+exit 1
+
+## after: cmd/agent-gateway built at the merge of main b0d2bb0 into issue-64-egress-config-low
+$ agent-gateway check -config gw.json   # listen ["unix:DIR/gw.sock"], admin_listen "unix:DIR//gw.sock"
+agent-gateway: config: listen: "unix:DIR/gw.sock": DIR/gw.sock is already a listener
+exit 1
+$ agent-gateway serve -config gw.json
+agent-gateway: config: listen: "unix:DIR/gw.sock": DIR/gw.sock is already a listener
+exit 1
+
+## the unit check, and its mutant: admin_listen parsed against a set of its own, as on main
+# go test -count=1 -run '^TestDuplicateListeners$' -v ./internal/config/ | grep -e admin -e '^---' -e '^ok' -e FAIL
+### mutant
+    config_test.go:207: admin_listen unix:/tmp//gw.sock: <nil>
+    config_test.go:209: a listener at the admin socket's path: <nil>
+--- FAIL: TestDuplicateListeners (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/config	1.680s
+FAIL
+### the merge
+    config_test.go:207: admin_listen unix:/tmp//gw.sock: config: listen: "unix:/tmp/gw.sock": /tmp/gw.sock is already a listener
+--- PASS: TestDuplicateListeners (0.00s)
+ok  	github.com/dbabi/agent-gateway/internal/config	0.525s

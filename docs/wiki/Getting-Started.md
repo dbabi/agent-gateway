@@ -6,7 +6,7 @@ The last sections show what a refusal looks like, and what to do when a step fai
 
 > **Early alpha (v0). Do not use it to protect anything that matters yet.**
 > It has run only with fake keys and stand-in upstreams. The steps below with real keys have not run yet. That run is planned ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
-> Problems found by the first code audit are still open, some of them high priority ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)).
+> Every problem found by the first code audit is fixed ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)).
 
 [Home](README.md#words-used-in-this-wiki) explains the words this page uses: session key, real key, canary, closed schema, policy, stand-in upstream and refusal.
 
@@ -63,7 +63,7 @@ bin/agent-gateway mint > .run/session.key && chmod 600 .run/session.key
 ```
 
 - `mint` prints a new session key: 108 characters that start with `sk-ant-api03-`. It looks like an Anthropic key on purpose, so an agent takes it for one and secret scanners flag it. No vendor accepts it.
-- The session key is also the session's first canary. The gateway refuses a request whose body or forwarded headers carry it. It forwards only a few headers, such as `Content-Type` and `User-Agent`, and drops the rest without a scan ([How It Works](How-It-Works.md#11-key-injection)). Keep the key out of prompts, and out of files the agent sends to the model.
+- The session key is also the session's first canary. The gateway refuses a request whose body or forwarded headers carry it. It forwards only a few headers, such as `Accept` and `User-Agent`, and drops the rest without a scan ([How It Works](How-It-Works.md#11-key-injection)). Keep the key out of prompts, and out of files the agent sends to the model.
 - git ignores `.run/`. This page keeps its files there.
 
 ### Step 3: write a config
@@ -98,7 +98,7 @@ The shell fills in `$PWD` and the session key. The file then holds the session k
 
 - The other fields keep their defaults: `socket_mode`, `policy`, `caps`, `proxy.require_session`, `unsafe_test_hosts` (none) and `upstreams.<vendor>.base_url` (`https://api.anthropic.com` and `https://api.openai.com`). The default policy refuses server tools (tools the vendor runs, such as web search), URL images, URL PDFs and MCP servers. It allows only the models on the built-in model allowlist.
 - An unknown field is refused. [Configuration](Configuration.md) has every field.
-- The gateway reads the config only when it starts. To add a session, edit the file and restart `serve`. Reload on `SIGHUP` ([#17](https://github.com/dbabi/agent-gateway/issues/17)) and short-lived session keys over an admin socket ([#15](https://github.com/dbabi/agent-gateway/issues/15)) are planned.
+- The gateway reads the config only when it starts. To add a session to it, edit the file and restart `serve`. On Linux, the [admin socket](Configuration.md#the-admin-socket) adds and revokes sessions while the gateway runs, with no restart ([#15](https://github.com/dbabi/agent-gateway/issues/15)). Reload on `SIGHUP` is planned ([#17](https://github.com/dbabi/agent-gateway/issues/17)).
 
 Any process on this machine can connect to a loopback port, including another user's. Without the session key it gets only refusals, but it can still hold the gateway's connections, 30 seconds at a time, with request headers it never finishes. On a shared machine, use [Part 2](#part-2-the-docker-quickstart).
 
@@ -122,7 +122,7 @@ config ok: 1 listeners, 1 proxy listeners, 3 proxy entries
 
 - For a vendor with no key, a line like `2026/11/30 06:05:14 WARNING upstreams.openai: no key set; its requests are refused` comes first. Requests to that vendor then get 502 `upstream_key`.
 - On an error, `check` prints one line and exits 1. [If a step fails](#if-a-step-fails) lists the common ones.
-- `check` does not open the audit log or bind the listeners. It does not catch every config that cannot serve yet ([#66](https://github.com/dbabi/agent-gateway/issues/66)).
+- `check` does not open the audit log or bind the listeners, so a missing directory or a port in use shows up only at `serve`.
 
 ### Step 5: start the gateway
 
@@ -282,7 +282,7 @@ After step 7, the last two records are Codex's last request, which passed, and i
 - The records of one request share its `id`.
 - A record holds names, sizes and hashes. The log refuses to write a line that holds a real key, a session key or a canary, and writes an `audit_redacted` line instead. It finds a session key or canary split by other bytes, or in base64 or hex, too ([How It Works](How-It-Works.md#the-audit-log)).
 - A refused request's `ptr`, the path of the refused field, is built from its own JSON key names. A `ptr` that holds a key or canary, even split across its parts, is left out of the record and the `DENY` line.
-- The log grows without limit. Reopening it on `SIGHUP`, for rotation, is planned ([#19](https://github.com/dbabi/agent-gateway/issues/19)).
+- With no `audit_max_bytes` and `audit_keep`, the log grows without limit. With them, it rotates at that size ([Configuration](Configuration.md#audit_max_bytes-and-audit_keep)). Reopening it on `SIGHUP`, so that logrotate can rotate it, is planned ([#19](https://github.com/dbabi/agent-gateway/issues/19)).
 
 ## Part 2: the Docker quickstart
 
@@ -462,7 +462,7 @@ pip install <package>
 - An install script that downloads from another host gets 403 for that host until you add it to `proxy.allow`.
 - The proxy accepts only `CONNECT`. A plain-HTTP request through it gets 405 `plain_http`, so `http://` registries do not work through it. Plain HTTP inside a tunnel gets 403 `sni_mismatch`.
 - The proxy never opens the TLS. It cannot see or check what a package holds.
-- The proxy resolves each name itself, and refuses the name if any answer is not a public address. It refuses IP literals and the vendors' API hosts.
+- The proxy resolves each name itself, and refuses the name if any answer is not a public address, is one of the box's own or in one of its networks, or is in [`deny_prefixes`](Configuration.md#deny_prefixes). It refuses IP literals and the vendors' API hosts.
 - An IPv6 answer is public only in `2000::/3` and outside the special-purpose ranges, or under NAT64 with a public IPv4 address in it. On an IPv6-only host whose NAT64 uses a prefix of its own, name that prefix in [`proxy.nat64_prefixes`](Configuration.md#nat64_prefixes).
 - The proxy checks the TLS server name (SNI) that the tool sends first in the tunnel. A tool that sends none, or another name, gets 403 `sni_mismatch` inside the tunnel.
 - A tunnel closes when no byte has moved either way for `caps.proxy_idle_s`, 300 seconds by default ([Configuration](Configuration.md#caps)). A long download is not idle, even when the tool sends nothing while it runs.
@@ -570,7 +570,7 @@ Connection: close
 | `proxy_auth` | 407 | No session key in `Proxy-Authorization`, or a wrong one. |
 | `not_allowlisted` | 403 | The `host:port` is not in `proxy.allow`, or it is an IP literal. |
 | `llm_vendor` | 403 | A vendor's API host. Model requests go through the gateway. |
-| `non_public` | 403 | The name has an answer that is not a public address. |
+| `non_public` | 403 | The name has an answer that is not a public address, is one of the box's own or in one of its networks, or is in `deny_prefixes`. |
 | `plain_http` | 405 | A request that is not `CONNECT`. |
 | `session_conns` | 429 | The session already has 32 tunnels open, the default `caps.session_conns`. |
 | `sni_mismatch` | 403 | The tunnel's first record is not a TLS ClientHello whose server name is the CONNECT host, or the second ClientHello after a HelloRetryRequest is not. |

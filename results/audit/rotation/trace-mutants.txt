@@ -1,0 +1,93 @@
+# Mutants of the log line that rotate() writes for each shift (#85 review). Each is applied with sed to a copy
+# of internal/audit/audit.go, which go test -overlay swaps in, so the tree is untouched; then the rotation tests
+# run. Each is caught: FAIL. Temp paths are shown as $TMPDIR.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 68.70 63.56 56.55
+
+## no line
+# sed -e s/log.Printf\(\"audit:\ rotated/log.New\(io.Discard\,\ \"\"\,\ 0\).Printf\(\"audit:\ rotated/ internal/audit/audit.go
+# 139c139
+# < 			log.Printf("audit: rotated %s; dropped the oldest file, %s, %d bytes", l.path, l.name(l.keep), old.Size())
+# ---
+# > 			log.New(io.Discard, "", 0).Printf("audit: rotated %s; dropped the oldest file, %s, %d bytes", l.path, l.name(l.keep), old.Size())
+# 141c141
+# < 			log.Printf("audit: rotated %s", l.path)
+# ---
+# > 			log.New(io.Discard, "", 0).Printf("audit: rotated %s", l.path)
+# go test -count=1 -run 'TestRotate' ./internal/audit/
+--- FAIL: TestRotate (0.08s)
+    audit_test.go:196: 300 records written, the last 61 kept in 4 files of at most 1000 bytes: 3233 bytes, the cap 4000
+    audit_test.go:210: stderr: ""
+--- FAIL: TestRotateFailClosed (0.03s)
+    audit_test.go:293: stderr: ""
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.329s
+FAIL
+
+## a drop named for every shift, as if the oldest file were always there
+# sed -e s/old\,\ _\ :=\ os.Lstat\(l.name\(l.keep\)\)/old\,\ _\ :=\ os.Lstat\(l.path\)/ internal/audit/audit.go
+# 128c128
+# < 		old, _ := os.Lstat(l.name(l.keep)) // the oldest file, which the first rename replaces; nil if there is none
+# ---
+# > 		old, _ := os.Lstat(l.path) // the oldest file, which the first rename replaces; nil if there is none
+# go test -count=1 -run 'TestRotate' ./internal/audit/
+--- FAIL: TestRotate (0.06s)
+    audit_test.go:196: 300 records written, the last 61 kept in 4 files of at most 1000 bytes: 3233 bytes, the cap 4000
+    audit_test.go:216: stderr: 16 rotations, 14 drops of 13453 bytes in all; 3233 bytes kept, 15790 written
+    audit_test.go:219: stderr: 16 rotations, 14 drops of 13453 bytes in all; with the 3233 bytes kept, the 15790 written
+--- FAIL: TestRotateFailClosed (0.01s)
+    audit_test.go:293: stderr: "2026/11/30 20:45:03 audit: rotated $TMPDIR/TestRotateFailClosed3946489383/001/audit.jsonl\n2026/11/30 20:45:03 audit: rotated $TMPDIR/TestRotateFailClosed3946489383/001/audit.jsonl; dropped the oldest file, $TMPDIR/TestRotateFailClosed3946489383/001/audit.jsonl.2, 90 bytes\n2026/11/30 20:45:03 audit: rotated $TMPDIR/TestRotateFailClosed3946489383/001/audit.jsonl\n"
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.290s
+FAIL
+
+## a drop named past a gap, where nothing moved onto the oldest file
+# sed -e s/if\ err\ \!=\ nil\ \\\&\\\&\ i\ ==\ l.keep-1\ \{/if\ false\ \{/ internal/audit/audit.go
+# 134c134
+# < 			if err != nil && i == l.keep-1 {
+# ---
+# > 			if false {
+# go test -count=1 -run 'TestRotate' ./internal/audit/
+--- FAIL: TestRotateFailClosed (0.05s)
+    audit_test.go:293: stderr: "2026/11/30 20:45:04 audit: rotated $TMPDIR/TestRotateFailClosed1086746111/001/audit.jsonl\n2026/11/30 20:45:04 audit: rotated $TMPDIR/TestRotateFailClosed1086746111/001/audit.jsonl\n2026/11/30 20:45:04 audit: rotated $TMPDIR/TestRotateFailClosed1086746111/001/audit.jsonl; dropped the oldest file, $TMPDIR/TestRotateFailClosed1086746111/001/audit.jsonl.2, 90 bytes\n"
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.337s
+FAIL
+
+## the size of the full file, not of the dropped one
+# sed -e s/l.name\(l.keep\)\,\ old.Size\(\)\)/l.name\(l.keep\)\,\ l.size\)/ internal/audit/audit.go
+# 139c139
+# < 			log.Printf("audit: rotated %s; dropped the oldest file, %s, %d bytes", l.path, l.name(l.keep), old.Size())
+# ---
+# > 			log.Printf("audit: rotated %s; dropped the oldest file, %s, %d bytes", l.path, l.name(l.keep), l.size)
+# go test -count=1 -run 'TestRotate' ./internal/audit/
+--- FAIL: TestRotate (0.09s)
+    audit_test.go:196: 300 records written, the last 61 kept in 4 files of at most 1000 bytes: 3233 bytes, the cap 4000
+    audit_test.go:216: stderr: 16 rotations, 13 drops of 12465 bytes in all; 3233 bytes kept, 15790 written
+    audit_test.go:219: stderr: 16 rotations, 13 drops of 12465 bytes in all; with the 3233 bytes kept, the 15790 written
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.297s
+FAIL
+
+## a line for a shift that failed
+# sed -e $'s/^\t\t\tif err != nil \\&\\& !errors.Is(err, fs.ErrNotExist) {$/&\\\n\t\t\t\tlog.Printf("audit: rotated %s", l.path)/' internal/audit/audit.go
+# 131a132
+# > 				log.Printf("audit: rotated %s", l.path)
+# go test -count=1 -run 'TestRotate' ./internal/audit/
+--- FAIL: TestRotateFailClosed (0.01s)
+    audit_test.go:293: stderr: "2026/11/30 20:45:05 audit: rotated $TMPDIR/TestRotateFailClosed3770349969/001/audit.jsonl\n2026/11/30 20:45:05 audit: rotated $TMPDIR/TestRotateFailClosed3770349969/001/audit.jsonl\n2026/11/30 20:45:05 audit: rotated $TMPDIR/TestRotateFailClosed3770349969/001/audit.jsonl\n2026/11/30 20:45:05 audit: rotated $TMPDIR/TestRotateFailClosed3770349969/001/audit.jsonl\n"
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.252s
+FAIL
+
+## a line for a rotation that moved no file, with path gone
+# sed -e s/\}\ else\ if\ \!errors.Is\(err\,\ fs.ErrNotExist\)\ \{/\}\ else\ if\ log.Printf\(\"audit:\ rotated\ %s\"\,\ l.path\)\;\ \!errors.Is\(err\,\ fs.ErrNotExist\)\ \{/ internal/audit/audit.go
+# 143c143
+# < 	} else if !errors.Is(err, fs.ErrNotExist) {
+# ---
+# > 	} else if log.Printf("audit: rotated %s", l.path); !errors.Is(err, fs.ErrNotExist) {
+# go test -count=1 -run 'TestRotate' ./internal/audit/
+--- FAIL: TestRotateFailClosed (0.01s)
+    audit_test.go:293: stderr: "2026/11/30 20:45:06 audit: rotated $TMPDIR/TestRotateFailClosed1554427140/001/audit.jsonl\n2026/11/30 20:45:06 audit: rotated $TMPDIR/TestRotateFailClosed1554427140/001/audit.jsonl\n2026/11/30 20:45:06 audit: rotated $TMPDIR/TestRotateFailClosed1554427140/001/audit.jsonl\n2026/11/30 20:45:06 audit: rotated $TMPDIR/TestRotateFailClosed1554427140/001/audit.jsonl\n"
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.527s
+FAIL

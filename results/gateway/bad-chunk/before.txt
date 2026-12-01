@@ -1,0 +1,26 @@
+# #60 before the fix: a POST with a valid session key and a bad chunk size line, and one whose client ends the body
+# short (Content-Length 100, 10 bytes, then its half of the connection closed), each get an empty 200 and leave no
+# audit record. A request whose agent leaves before the upstream answers leaves its allow record with no llm_end.
+# code: branch issue-58-gateway-low at e727bae (origin/main c945bf7 plus #58 and #59), internal/gateway/gateway.go,
+# with the #60 tests of this commit
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 49.17 48.66 36.96, written 2026-11-30T23:17Z from the run below
+# fake keys only
+
+# go test -race -count=1 -v -run 'TestBadChunkDenied|TestUpstreamCutErrors' ./internal/gateway/
+=== RUN   TestBadChunkDenied
+    gateway_test.go:581: a bad chunk size line: 200  ""
+    gateway_test.go:583: a bad chunk size line: 200  "", want 400 field, the body could not be read
+    gateway_test.go:581: a body the client ended: 200  ""
+    gateway_test.go:583: a body the client ended: 200  "", want 400 field, the body could not be read
+    gateway_test.go:597: audit:
+    gateway_test.go:599: 0 deny records with status 400, what field, ptr / and session s1, want 2; the upstream got 0 requests
+--- FAIL: TestBadChunkDenied (0.51s)
+=== RUN   TestUpstreamCutErrors
+    gateway_test.go:1451: an upstream that breaks after a partial tool call: 200, 334 bytes, the agent's read error: unexpected EOF
+    gateway_test.go:1505: the agent went away before the upstream answered: outcome no llm_end record, audit:
+        {"body":{"len":88,"sha256":"72cd47635ee4f53e03c78a47f6795569c905a88a88f9728e7c31dcb5cf0a3679"},"decision":"allow","endpoint":"/v1/messages","id":"gw_77c096c823135fdb","model":"claude-opus-5-5","server_tools":null,"session":"s1","stream":false,"ts":"2026-11-30T23:17:15.504Z","type":"llm","vendor":"anthropic"}
+    gateway_test.go:1507: the agent went away before the upstream answered: outcome no llm_end record, want client_gone and no deny record
+--- FAIL: TestUpstreamCutErrors (5.09s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	7.226s
+FAIL

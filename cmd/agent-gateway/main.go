@@ -1,7 +1,7 @@
 // Command agent-gateway is a secretless gateway between AI agents and the APIs they call: one binary, one config
 // file, one audit log.
 //
-//	agent-gateway serve -config gw.json     run the model-API gateway and the CONNECT proxy
+//	agent-gateway serve -config gw.json     run the model-API gateway, the CONNECT proxy and the admin socket
 //	agent-gateway check -config gw.json     check the config and exit
 //	agent-gateway mint                      print a fresh session key (also a canary)
 //	agent-gateway forward -listen 127.0.0.1:18120 -to unix:/run/agent-gateway/gw.sock
@@ -15,6 +15,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -73,7 +74,12 @@ func run(args []string, out io.Writer) error {
 			log.Printf("WARNING %s", w)
 		}
 		if args[0] == "check" {
-			fmt.Fprintf(out, "config ok: %d listeners, %d proxy listeners, %d proxy entries\n", len(c.Listen), len(c.ProxyListen), len(c.ProxyAllow))
+			admin := ""
+			if c.AdminListen != "" {
+				admin = ", an admin socket"
+			}
+			fmt.Fprintf(out, "config ok: %d listeners, %d proxy listeners, %d proxy entries%s\n", len(c.Listen), len(c.ProxyListen),
+				len(c.ProxyAllow), admin)
 			return nil
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -108,9 +114,10 @@ func run(args []string, out io.Writer) error {
 // listening reports each listener once it is bound: the serve test's hook.
 type listening func(network string, ln net.Listener)
 
-// serve runs the gateway and the proxy on c's listeners until ctx ends or they have all stopped.
+// serve runs the gateway, the proxy, the admin socket and the session sockets on c's listeners until ctx ends or they
+// have all stopped.
 func serve(ctx context.Context, c *config.Config, ready listening) error {
-	al, err := audit.Open(c.AuditLog)
+	al, err := audit.Open(c.AuditLog, c.AuditMaxBytes, c.AuditKeep)
 	if err != nil {
 		return fmt.Errorf("audit log: %w", err)
 	}
@@ -121,7 +128,7 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 	for _, s := range c.Sessions.All() {
 		al.Forbid(s.Secrets()...)
 	}
-	d := &egress.Dialer{Fixed: c.TestHosts, NAT64: c.NAT64}
+	d := &egress.Dialer{Fixed: c.TestHosts, NAT64: c.NAT64, Deny: c.Deny}
 	gw := &gateway.Server{Policy: c.Policy, Sessions: c.Sessions, Upstreams: c.Upstreams, Transport: d.Transport(), Audit: al, Caps: c.Caps}
 	h := gw.Handler()
 	var lns []net.Listener
@@ -142,14 +149,45 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 			ready(l.Network, ln)
 		}
 	}
+	var adm *admin
+	if c.AdminListen != "" { // after the others, so lns[len(c.Listen)+i] is still the proxy's
+		// 0600 always, never socket_mode: a group that may use the gateway may not add sessions
+		ln, err := bind(config.Listener{Network: "unix", Addr: c.AdminListen}, 0o600)
+		if err != nil {
+			closeAll()
+			return err
+		}
+		lns = append(lns, ln)
+		if ready != nil {
+			ready("unix", ln)
+		}
+		adm = newAdmin(c, al)
+	}
+	var socks *sockets
+	if c.SessionDir != "" { // the config has an admin socket then: only a session added there gets sockets
+		if err := os.Mkdir(c.SessionDir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			closeAll()
+			return err
+		}
+		if err := checkDir(c.SessionDir); err != nil {
+			closeAll()
+			return err
+		}
+		// a proxy of their own, so one session's tunnels never take the shared proxy's max_conns slots
+		sp := &egress.Proxy{Allow: c.ProxyAllow, Dialer: d, Sessions: c.Sessions, RequireSession: true, Audit: al,
+			MaxConns: c.SocketsConns, Idle: c.ProxyIdle, Vendors: config.VendorHosts}
+		// no bind changes the umask while another does: every bind above ends before the admin socket serves, and each
+		// later one runs under socks.mu
+		socks = &sockets{dir: c.SessionDir, uids: c.RelayUIDs, n: c.MaxConns, all: make(chan struct{}, c.SocketsConns),
+			peer: peer, gw: gw, proxy: sp, c: c, open: map[string]*sessionSockets{}}
+		adm.socks = socks
+		log.Printf("session sockets under %s, for peer uids %v", c.SessionDir, c.RelayUIDs)
+	}
 	errs := make(chan error, len(lns))
 	var srvs []*http.Server
 	for i, l := range c.Listen {
 		ln := lns[i]
-		// ReadTimeout bounds a body no handler reads; readBody sets its own deadline and lifts it for the reply. No
-		// WriteTimeout: it would cut a long stream, and a refusal is a few hundred bytes the kernel buffers.
-		srv := &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second, ReadTimeout: c.Caps.BodyTimeout,
-			IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10, ErrorLog: log.New(os.Stderr, "http: ", log.LstdFlags|log.LUTC)}
+		srv := httpServer(h, c)
 		srvs = append(srvs, srv)
 		go func() { errs <- srv.Serve(limit(ln, c.MaxConns)) }()
 		log.Printf("gateway on %s:%s", l.Network, ln.Addr())
@@ -163,7 +201,27 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 			log.Printf("proxy on %s:%s, %d entries", l.Network, ln.Addr(), len(c.ProxyAllow))
 		}
 	}
-	al.Write(map[string]any{"type": "start", "version": version, "listeners": len(c.Listen), "proxy_listeners": len(c.ProxyListen)})
+	if adm != nil {
+		ln := lns[len(lns)-1]
+		go func() { errs <- adm.serve(ln) }()
+		tctx, stopSweeps := context.WithCancel(ctx)
+		defer stopSweeps()
+		go func() {
+			t := time.NewTicker(time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case <-tctx.Done():
+					return
+				case <-t.C:
+					adm.sweep()
+				}
+			}
+		}()
+		log.Printf("admin on unix:%s", c.AdminListen)
+	}
+	al.Write(map[string]any{"type": "start", "version": version, "listeners": len(c.Listen), "proxy_listeners": len(c.ProxyListen),
+		"admin": adm != nil})
 	// A listener that stops on its own takes no other with it. serve goes on until ctx ends or the last one stops, and
 	// then returns the error, so the process does not exit 0. An accept error such as EMFILE stops none: it is retried.
 	var failed error
@@ -181,18 +239,34 @@ wait:
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// every listener, the proxy's too, stops taking connections before any server drains, and the servers drain at
-	// once, so none keeps serving while another waits on a request in flight.
+	// once, so none keeps serving while another waits on a request in flight. A session's gw.sock is closed by its
+	// server's Shutdown, at the start of that drain.
 	// shortcut: a proxy connection accepted before this can still send its CONNECT during the drain; the exit cuts its
-	// tunnel. Closing the proxy's open connections would need it to track them.
+	// tunnel. Closing the proxy's open connections would need it to track them. The admin socket's connections are not
+	// tracked either: they take no call after stop, and end with the process.
 	closeAll()
+	if socks != nil {
+		srvs = append(srvs, socks.stop()...)
+	}
 	var wg sync.WaitGroup
 	for _, s := range srvs {
 		wg.Go(func() { s.Shutdown(sctx) })
 	}
 	wg.Wait()
+	if adm != nil {
+		adm.stop() // no admin record after the stop record
+	}
 	gw.Flush() // the last second's count of suppressed refusals, before the stop record
 	al.Write(map[string]any{"type": "stop"})
 	return failed
+}
+
+// httpServer serves h on one listener. ReadTimeout bounds a body no handler reads; readBody sets its own deadline and
+// lifts it for the reply. No WriteTimeout: it would cut a long stream, and a refusal is a few hundred bytes the kernel
+// buffers.
+func httpServer(h http.Handler, c *config.Config) *http.Server {
+	return &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second, ReadTimeout: c.Caps.BodyTimeout,
+		IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10, ErrorLog: log.New(os.Stderr, "http: ", log.LstdFlags|log.LUTC)}
 }
 
 // bind listens on l. A file already at a Unix socket's path is removed only if it is a stale socket: one that refuses a

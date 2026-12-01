@@ -13,20 +13,27 @@ gateway over a Unix socket or loopback. The gateway:
   vendor-side server tools (web search, web fetch, code execution, ...) are refused unless the policy allows them.
   Unknown fields and betas get the vendor's own 400 wording, so Claude Code retries without them.
 - **caps sizes and connections.** It caps body bytes (as sent and gunzipped), JSON depth and value count, reply bytes,
-  body read time, bodies checked at once, connections per listener, and in-flight requests and tunnels per session.
+  body read time, bodies checked at once, connections per listener and across all session sockets, and in-flight
+  requests and tunnels per session.
 - **blocks per-session canaries in both directions.** A session's placeholder key is its first canary. You can add
   decoys (a fake `GITHUB_TOKEN`, a `.netrc` password). A request that carries one never reaches the vendor: raw, split
   by bytes outside `A-Za-z0-9_-`, split across lines numbered as `cat -n` numbers them, in the text column of an `xxd`
   or `hexdump -C` dump, in base64 or hex, or behind JSON escapes. A reply that carries one is refused or cut.
 - **runs a CONNECT proxy for package registries.** It has a host:port allowlist and resolves DNS in-process. Every
-  answer must be a public address, or the whole name is refused. It dials only the checked addresses (no rebinding),
-  never forwards to LLM vendors, and never terminates TLS. A tunnel must open with a TLS ClientHello whose server
-  name (SNI) is the CONNECT host, and so must the second one a server may ask for, so a CDN that routes by SNI serves
-  that host only.
+  answer must be a public address, and none may be the box's own, in one of its networks or in `deny_prefixes`, or
+  the whole name is refused. It dials only the checked addresses (no rebinding), never forwards to LLM vendors, and
+  never terminates TLS. A tunnel must open with a TLS ClientHello whose server name (SNI) is the CONNECT host, and so
+  must the second one a server may ask for, so a CDN that routes by SNI serves that host only.
+- **adds and revokes sessions at run time** over an admin Unix socket (Linux), for callers whose uid it lists. A
+  revoked key, or one past its TTL, is refused at once.
+- **gives each session added over the admin socket its own sockets**, a `gw.sock` and a `proxy.sock`, which take only
+  its key, one request per connection, from the uids it lists. Another session's key gets 403 `wrong_session` and an
+  alert, so a key copied into a saved template works nowhere else. A revoke closes both sockets and every connection
+  on them before it is acked.
 
-It ships as one static binary with one JSON config file and one JSON-lines audit log. The binary is 6.8 MB on disk
-for linux/arm64 ([results/docker/image-contents/](results/docker/image-contents/)). A record never holds a secret:
-the log refuses to write any line that holds a configured key or canary.
+It ships as one static binary with one JSON config file and one JSON-lines audit log, which rotates at a size you
+set. The binary is 6.8 MB on disk for linux/arm64 ([results/docker/image-contents/](results/docker/image-contents/)).
+A record never holds a secret: the log refuses to write any line that holds a configured or added key or canary.
 
 Status: v0. All of the above is tested and measured on loopback with fake keys and stand-in upstreams. It has not
 been run against the real vendors. See [STATUS.md](STATUS.md) and [DECISIONS.md](DECISIONS.md).
@@ -98,6 +105,7 @@ One JSON file. Unknown fields are refused, and real keys never go in it: each up
   "proxy_listen": ["unix:/run/agent-gateway/proxy.sock"],
   "socket_mode": "0660",
   "audit_log": "/var/lib/agent-gateway/audit.jsonl",
+  "audit_max_bytes": 67108864, "audit_keep": 8,
   "upstreams": {
     "anthropic": {"key_env": "ANTHROPIC_API_KEY"},
     "openai": {"key_file": "/run/secrets/openai"}
@@ -112,6 +120,13 @@ One JSON file. Unknown fields are refused, and real keys never go in it: each up
 A listener must be a Unix socket or a loopback IP literal. The config refuses `0.0.0.0`, LAN addresses and even
 `localhost` (what a name resolves to is not the config's to decide). `unsafe_test_hosts` maps names to loopback for
 stand-in upstreams in tests. Never use it in production.
+
+`"admin_listen": "unix:/path"` with `"admin_uids": [0]` adds the admin socket (mode 0600 always), where a caller whose
+uid is listed adds, revokes and lists sessions, one JSON line each way; with it, `listen` and `sessions` may be empty
+([Configuration](docs/wiki/Configuration.md#the-admin-socket)). `"session_dir": "/run/agent-gateway/s"` with
+`"relay_uids": [0]` gives each session added there `<session_dir>/<name>/gw.sock` and `proxy.sock`, which take only
+that session's key, from those uids
+([Configuration](docs/wiki/Configuration.md#session-sockets-session_dir-and-relay_uids)).
 
 Endpoints: `POST /anthropic/v1/messages[?beta=true]`, `POST /anthropic/v1/messages/count_tokens`,
 `HEAD /anthropic/api/hello`, `POST /openai/v1/responses`, `POST /openai/v1/chat/completions`, `GET /openai/v1/models`.
@@ -149,7 +164,7 @@ Each project below was checked against its README on 2026-11-29.
 ## Layout
 
 ```
-cmd/agent-gateway   the binary: serve, check, mint, forward, version
+cmd/agent-gateway   the binary: serve, check, mint, forward, version; the admin socket and the session sockets
 cmd/fake-upstream   the vendors' stand-in for tests (never shipped in production)
 internal/schema     closed request schemas, policy, betas, model allowlist, replay corpus
 internal/gateway    the model-API handler: auth, caps, canaries, key injection, reply checks

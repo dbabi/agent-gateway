@@ -1,0 +1,114 @@
+# #61: each review fix reverted alone (or, for a test-only finding, the bug it names planted), against
+# its regression test. code: b6d9202 plus the review fixes for #59, #60 and #61 (the tree of the #61 commit),
+# mutated in a scratch copy, one mutant at a time. Mutants and runs: /tmp scratch mut.py, as listed here.
+# Apple M5 Pro, go1.26.11 darwin/arm64, 19:49  up 2 days,  8:11, 1 user, load averages: 322.62 234.08 137.54
+# fake keys only
+#
+# The review's findings here:
+#   1. The reply table checked a secret only in the body, so a relay that sent the upstream's headers with its 502
+#      passed. It now checks every header name and value the agent got.
+#   7. The reply header check read each value alone and no name: the real key in hex in a header's name, or split
+#      across two headers, reached the agent. It now reads name: value lines, the names and the values.
+#   8. (also on main) A UTF-16LE JSON reply with a secret's first byte behind a \u escape passed every check, and
+#      Python's json.loads(bytes), which httpx's Response.json calls, decodes it whole. A buffered body with a NUL or
+#      invalid UTF-8 is now refused, and so is a type with a charset other than utf-8.
+
+## finding 1: a relay that sends the upstream's headers with its 502 (mutant), new test
+#   - texts := [][]byte{lines, names, values}
+#   + maps.Copy(w.Header(), resp.Header)\n	texts := [][]byte{lines, names, values}
+#   - s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "encoding")
+#   + clear(w.Header())\n		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "encoding")
+#   - s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "content_type")
+#   + clear(w.Header())\n		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "content_type")
+#   - s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "charset")\n			return 0, "charset"\n		}\n	}
+#   + clear(w.Header())\n			s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "charset")\n			return 0, "charset"\n		}\n	}
+# go test -count=1 -run 'TestReplyChecks' ./internal/gateway/, the review's tests
+--- FAIL: TestReplyChecks (1.64s)
+    gateway_test.go:1368: the OpenAI key in a reply header: 502 upstream, cut false, outcome reflect, and 61 bytes of the secret in a row reached the agent; want 502 upstream, cut false, outcome reflect, and fewer than 8
+    gateway_test.go:1368: a canary in a reply header: 502 canary_reply, cut false, outcome canary_reply, and 40 bytes of the secret in a row reached the agent; want 502 canary_reply, cut false, outcome canary_reply, and fewer than 8
+    gateway_test.go:1368: a canary in a stream's reply header: 502 canary_reply, cut false, outcome canary_reply, and 40 bytes of the secret in a row reached the agent; want 502 canary_reply, cut false, outcome canary_reply, and fewer than 8
+    gateway_test.go:1368: the OpenAI key split across two reply headers: 502 upstream, cut false, outcome reflect, and 31 bytes of the secret in a row reached the agent; want 502 upstream, cut false, outcome reflect, and fewer than 8
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	2.402s
+FAIL
+
+## finding 1: the same mutant, HEAD's test
+#   - texts := [][]byte{lines, names, values}
+#   + maps.Copy(w.Header(), resp.Header)\n	texts := [][]byte{lines, names, values}
+#   - s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "encoding")
+#   + clear(w.Header())\n		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "encoding")
+#   - s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "content_type")
+#   + clear(w.Header())\n		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "content_type")
+#   - s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "charset")\n			return 0, "charset"\n		}\n	}
+#   + clear(w.Header())\n			s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "charset")\n			return 0, "charset"\n		}\n	}
+# go test -count=1 -run 'TestReplyChecks' ./internal/gateway/, the tests of b6d9202, before the review
+ok  	github.com/dbabi/agent-gateway/internal/gateway	1.835s
+
+## finding 7: each header value alone, no names (HEAD's code)
+#   - texts := [][]byte{lines, names, values}
+#   + texts := [][]byte{}\n	for _, v := range bytes.Split(values, []byte("\n")) {\n		texts = append(texts, v)\n	}
+# go test -count=1 -run 'TestReplyChecks' ./internal/gateway/, the review's tests
+--- FAIL: TestReplyChecks (2.23s)
+    gateway_test.go:1368: the OpenAI key in hex in a reply header's name: 200, cut false, outcome ok, and 0 bytes of the secret in a row reached the agent; want 502 upstream, cut false, outcome reflect, and fewer than 8
+    gateway_test.go:1368: a canary in hex in a reply header's name: 200, cut false, outcome ok, and 0 bytes of the secret in a row reached the agent; want 502 canary_reply, cut false, outcome canary_reply, and fewer than 8
+    gateway_test.go:1368: the OpenAI key split across two reply headers: 200, cut false, outcome ok, and 31 bytes of the secret in a row reached the agent; want 502 upstream, cut false, outcome reflect, and fewer than 8
+    gateway_test.go:1368: the OpenAI key in hex split between a reply header's name and its value: 200, cut false, outcome ok, and 0 bytes of the secret in a row reached the agent; want 502 upstream, cut false, outcome reflect, and fewer than 8
+    gateway_test.go:1368: a canary in hex split between a reply header's name and its value: 200, cut false, outcome ok, and 0 bytes of the secret in a row reached the agent; want 502 canary_reply, cut false, outcome canary_reply, and fewer than 8
+    gateway_test.go:1377: 8 alerts for the table, want 13:
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	3.192s
+FAIL
+
+## finding 7: names and values apart, no joined lines (the earlier run's fix)
+#   - texts := [][]byte{lines, names, values}
+#   + texts := [][]byte{names, values}
+# go test -count=1 -run 'TestReplyChecks' ./internal/gateway/, the review's tests
+--- FAIL: TestReplyChecks (2.22s)
+    gateway_test.go:1368: the OpenAI key in hex split between a reply header's name and its value: 200, cut false, outcome ok, and 0 bytes of the secret in a row reached the agent; want 502 upstream, cut false, outcome reflect, and fewer than 8
+    gateway_test.go:1368: a canary in hex split between a reply header's name and its value: 200, cut false, outcome ok, and 0 bytes of the secret in a row reached the agent; want 502 canary_reply, cut false, outcome canary_reply, and fewer than 8
+    gateway_test.go:1377: 11 alerts for the table, want 13:
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	3.020s
+FAIL
+
+## finding 8: no NUL or UTF-8 check on a buffered body (HEAD's code)
+#   - if bytes.IndexByte(b, 0) >= 0 || !utf8.Valid(b) {
+#   + if _ = utf8.Valid; false {
+# go test -count=1 -run 'TestReplyChecks' ./internal/gateway/, the review's tests
+--- FAIL: TestReplyChecks (2.08s)
+    gateway_test.go:1368: a UTF-16LE buffered body with the OpenAI key behind a \u escape: 200, cut false, outcome ok, and 0 bytes of the secret in a row reached the agent; want 502 upstream, cut false, outcome charset, and fewer than 8
+    gateway_test.go:1368: a UTF-16LE buffered body with a canary behind a \u escape: 200, cut false, outcome ok, and 0 bytes of the secret in a row reached the agent; want 502 upstream, cut false, outcome charset, and fewer than 8
+    gateway_test.go:1368: a buffered body that is not UTF-8: 200, cut false, outcome ok, and 0 bytes of the secret in a row reached the agent; want 502 upstream, cut false, outcome charset, and fewer than 8
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	2.771s
+FAIL
+
+## finding 8: no charset check on the reply's type
+#   - if strings.Contains(strings.ToLower(ct), "charset") {
+#   + if _ = mime.ParseMediaType; false {
+# go test -count=1 -run 'TestReplyChecks' ./internal/gateway/, the review's tests
+--- FAIL: TestReplyChecks (2.02s)
+    gateway_test.go:1368: a type with charset utf-7, and the OpenAI key in UTF-7: 200, cut false, outcome ok, and 0 bytes of the secret in a row reached the agent; want 502 upstream, cut false, outcome charset, and fewer than 8
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	2.944s
+FAIL
+
+## finding 8: what a Python client reads from the two refused bodies (stdlib only)
+# python3 -I decode.py (the script is below)
+UTF-16LE body: holds the key as bytes: False | NUL bytes: 99
+json.loads(bytes) reads it whole: True
+UTF-7 body: holds the key as bytes: False
+decoded as its charset=utf-7 names, it holds the key: True
+3.14.7
+
+# # What a Python client reads from the replies TestReplyChecks refuses for #61 (fake key, the tests' realOpenAI).
+# import json, sys
+# key = "sk-" + "proj-REALfakeOPENAIkey0123456789abcdefghijklmnopqrstuvwxyz"
+# esc = "\\u%04x" % ord(key[0]) + key[1:]
+# body = ('{"error":{"message":"you sent ' + esc + '"}}').encode("utf-16-le")
+# print("UTF-16LE body: holds the key as bytes:", key.encode() in body, "| NUL bytes:", body.count(0))
+# print("json.loads(bytes) reads it whole:", json.loads(body)["error"]["message"] == "you sent " + key)
+# utf7 = ('{"error":{"message":"you sent +AHM-' + key[1:] + '"}}').encode()
+# print("UTF-7 body: holds the key as bytes:", key.encode() in utf7)
+# print("decoded as its charset=utf-7 names, it holds the key:", key in utf7.decode("utf-7"))
+# print(sys.version.split()[0])

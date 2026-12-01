@@ -9,18 +9,34 @@ run), each with a regression test that failed before its fix, and so are #40 and
 fixed: the value-count cap, a wait for a full body slot and the proxy's refusal when its audit log is down each have a
 test now (`results/gateway/cap-coverage/`). So is #69: the gateway image holds the gateway alone, and the stand-in has
 a build target of its own. So is #71: `scripts/e2e-cli.sh` fails if the stand-in saw the session key in any request
-(`results/harness/placeholder-check/`). The other 11 findings are open in
-[milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Work is tracked in issues and on the project board;
-the wiki is synced from `docs/wiki`.
+(`results/harness/placeholder-check/`). So are #62 (`FuzzValidate` fuzzes the default policy) and #63 (a tool search
+item must say who ran it, and a recorded Codex search turn pins both search items). So are #64 (a DNS lookup is
+rooted, so no search domain answers for it), #65 (a listener named twice is refused) and #66 (`check` refuses a config
+that cannot serve), each with a regression test that failed before its fix, and #70 (each `TestParseRefuses` case is
+refused for its own reason). So are #58 (the body slots bound the canary scans), #59 (each vendor gets only its own
+beta header) and #60 (a body that can't be read gets 400 and a record, and an upstream error that quotes a secret
+stays off stderr), each with a regression test that failed before its fix, and the test gaps #61 (the reply tests
+cover both vendors, and every line of the reply relay) and #67 (`TestCaps` needs its 408, and a stream outlives the
+body timeout). No other finding is open in
+[milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Of what warmpool's egress needs, #85, #83, #15 and #82
+are done: the audit log rotates under `audit_max_bytes` and `audit_keep`, so its size is bounded
+(`results/audit/rotation/`); a DNS answer that is one of the box's own addresses, in the network of one of its global
+addresses, or in the new `deny_prefixes` is refused (`results/egress/own-addrs/`); on Linux, an admin socket adds,
+revokes and lists sessions while the gateway runs (`results/session/admin-socket/`, `results/audit/forbid-count/bench.txt`);
+and with `session_dir`, each session added there gets its own two sockets, which take only its key
+(`results/session/session-sockets/`). Its `hello` lists `admin`, `body_shares` and `own_addrs`, and `session_sockets`
+with `session_dir`; `deny_bounds` (#97) is left.
+Work is tracked in issues and on the project board; the wiki is synced from `docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)
 
 - **Claude Code 2.1.332 and Codex 0.172.0 through the gateway**, against `cmd/fake-upstream`, which checks the
-  injected key. Both CLIs ran a tool turn and exited 0, and all 4 upstream requests carried the real key. No run
-  has had the script's check that no request carried the session key yet (#71).
+  injected key. Both CLIs ran a tool turn and exited 0, and all 4 upstream requests carried the real key. The first
+  run with the script's check that no request carried the session key (#71), on the branch for #85, passed:
+  `results/e2e-cli/20261201T032018Z/`.
   Evidence: `scripts/e2e-cli.sh` and `results/e2e-cli/20261130T014605Z/`; again on main 99a4968, after the
   high-priority fixes: `results/e2e-cli/20261130T194608Z/`.
-- **The replay corpus** (`internal/schema/testdata/replay/`, 4 scrubbed requests) passes the default policy on every
+- **The replay corpus** (`internal/schema/testdata/replay/`, 5 scrubbed requests) passes the default policy on every
   `go test`. `TestReplayPins` ties it to the CLI versions pinned in `scripts/e2e-cli.sh`.
 - **Tests cover every schema refusal, cap and canary case**: URL image and PDF (both vendors), `mcp_servers`,
   `container`, `previous_response_id`, `background`, file ids, server tools (both vendors, inside Codex namespaces,
@@ -32,14 +48,29 @@ the wiki is synced from `docs/wiki`.
   `xxd` (`-e` too) and `hexdump -C` dumps (also after a piped command), base64, hex, JSON-escaped, in a forwarded
   header, in a tool input, in a reply body, and in a stream, and the one-pass scanner is fuzzed against the one it
   replaced (`results/canary/one-pass/`). The real key is tested reflected in a body, base64, hex, the other forms the
-  canary scan reads, a header, and split across SSE events. The audit log is checked for secret values, and an audit
-  failure fails closed, in the gateway and in the proxy. Run `scripts/check.sh` (`results/check-20261130.txt`).
+  canary scan reads, a header (its name too, and split across two), and split across SSE events. A buffered reply that
+  is not UTF-8, which an SDK could read as UTF-16, is refused, and so is a type with another charset. The audit log is
+  checked for secret values, and an audit failure fails closed, in the gateway and in the proxy. The log rotates at its
+  size cap, and a rotation that fails fails closed too (`results/audit/rotation/`). Run `scripts/check.sh`
+  (`results/check-20261130.txt`).
 - **The Docker quickstart from README.md, measured in a Lima VM**: Claude Code in a `--network none` container reached
   the stand-in only through the gateway's sockets, and the proxy and gateway probes all answered as expected. Re-run
   on main 99a4968 with the SNI check (#36): TLS that names the allowlisted host passes, plain HTTP in a tunnel is
   refused (`not_tls`). Evidence: `scripts/docker-quickstart.sh` and `results/docker-quickstart/20261130T194701Z/`. The VM was deleted afterwards. To run it again:
   `limactl start --name agent-gateway scripts/vm/lima.yaml`, then the command at the top of the script. It is due a
   run: since #69 the stand-in runs from its own image (`docker build --target fake-upstream`), which no run has built.
+- **Sessions at run time, over the admin socket** (Linux, #15): a session is added with the caller's key, listed,
+  served on the model API and the proxy, and refused at once after its revoke or its TTL. No added key reaches the
+  audit log, and a peer outside `admin_uids` gets no reply. Evidence: `results/session/admin-socket/` (#15's tests, six
+  mutants each caught, a session added after start got 503 `body_slots` before the fix), and an e2e run on the branch,
+  `results/e2e-cli/20261201T033306Z/`. The real `SO_PEERCRED` path runs in CI only (`TestPeerUID`, Linux).
+- **Each added session's own sockets** (Linux, #82): with `session_dir`, a session's add makes its `gw.sock` and
+  `proxy.sock` before it is acked. They take only that session's key, one request per connection, from a peer in
+  `relay_uids`. Another session's key or canary, also a revoked one, gets 403 `wrong_session` and an alert record; any
+  other key gets 401 or 407. A revoke unlinks both and cuts their tunnel and request in flight before its ack, in about
+  1 ms. Evidence: `results/session/session-sockets/` (the new tests failed on the base, where any live key worked on any
+  listener; 12 mutants each caught) and the e2e run `results/e2e-cli/20261201T044512Z/`, which covers the shared
+  listeners only: the session sockets are tested by the unit tests, through the whole binary.
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks of a
   16 MiB body that still holds an escape after one JSON decode, so gets a third scan
   ([#32](https://github.com/dbabi/agent-gateway/issues/32)), run at 29 to 58 MB/s on a host at load average 47 to 69,
@@ -49,18 +80,16 @@ the wiki is synced from `docs/wiki`.
 ## Next (in priority order)
 
 1. **Make the request checks reach 200 MB/s** ([#10](https://github.com/dbabi/agent-gateway/issues/10)). One pass over
-   the bytes for every canary and view is done (DECISIONS 43), but a 16 MiB body is checked at 49 to 58 MB/s on a host
+   the bytes for every canary and view is done (DECISIONS 57), but a 16 MiB body is checked at 49 to 58 MB/s on a host
    at load average 47 to 69, 3.5 to 4 times short. 200 MB/s leaves 87 ms for that body, and each half takes more alone:
    `schema.Validate` walks the JSON with encoding/json's tokens for its caps and then decodes it again (177 to 258 ms),
    and the canary scans build each of the body's three forms whole and scan it on its own (141 to 226 ms). Next: one
    pass for the caps and the decode, and the unescaped forms scanned as they are decoded. About a day.
-2. **Short-lived per-session keys**: a `session.mint` op on an admin socket, with a TTL, so sessions don't have to
-   live in the config file (brief: later).
-3. **A policy file per session**, instead of one global policy (brief: later).
-4. **Prometheus metrics**: requests, denials by `what`, upstream latency, open tunnels (brief: later).
-5. **Unescape across event boundaries**: a JSON escape split across two `partial_json` deltas is not decoded in the
+2. **A policy file per session**, instead of one global policy (brief: later).
+3. **Prometheus metrics**: requests, denials by `what`, upstream latency, open tunnels (brief: later).
+4. **Unescape across event boundaries**: a JSON escape split across two `partial_json` deltas is not decoded in the
    joined-stream view (DECISIONS 6).
-6. **Run against the real vendors**, once the owner provides keys. Everything so far used fake keys and stand-ins.
+5. **Run against the real vendors**, once the owner provides keys. Everything so far used fake keys and stand-ins.
 
 ## Blocked / for the owner
 

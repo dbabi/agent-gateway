@@ -1,0 +1,26 @@
+# #67 before: TestCaps checks the 408 read_timeout only when the client gets a reply, so it passes under a mutant that
+# also sets a write deadline in readBody, where the slow body's client gets EOF instead of the 408. No test sends a
+# reply that lasts longer than the body timeout. Since #29, TestBodyTimeoutFromArrival, which wants its 408 strictly,
+# fails under the mutant, so the package no longer passes it, as it did at ab01d90; TestCaps still does.
+# the mutant, at gateway.go:313 in readBody:
+#   rc.SetReadDeadline(start.Add(s.Caps.BodyTimeout))
+#   -> rc.SetReadDeadline(start.Add(s.Caps.BodyTimeout)); rc.SetWriteDeadline(start.Add(s.Caps.BodyTimeout))
+# code: branch issue-58-gateway-low at 81f6897 (origin/main c945bf7 plus #58 to #61), mutated in place and restored
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 65.37 145.14 102.29, written 2026-11-30T23:35Z from the run below
+# fake keys only
+
+# clean code, the TestCaps of 81f6897: go test -race -count=1 -v -run TestCaps ./internal/gateway/
+=== RUN   TestCaps
+--- PASS: TestCaps (0.92s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	3.281s
+# under the write-deadline mutant, the TestCaps of 81f6897: go test -race -count=1 -v -run TestCaps ./internal/gateway/
+=== RUN   TestCaps
+--- PASS: TestCaps (1.35s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	2.972s
+# under the write-deadline mutant, the whole package of 81f6897: go test -race -count=1 ./internal/gateway/
+--- FAIL: TestBodyTimeoutFromArrival (3.71s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	21.218s
+FAIL

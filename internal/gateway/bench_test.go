@@ -68,7 +68,7 @@ func benchRequest(b *testing.B, validate, scan bool) {
 						b.Fatal(rj)
 					}
 				}
-				if scan && e.server.requestCanary(r, ss, body) != "" {
+				if scan && e.server.requestCanary(r, ss, "anthropic", body) != "" {
 					b.Fatal("hit")
 				}
 			}

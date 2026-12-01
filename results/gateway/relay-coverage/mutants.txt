@@ -1,0 +1,69 @@
+# #61: four mutants of relay, each the one change shown, against the tests before and after the new cases. Before,
+# three of them pass the whole package; after, each fails TestReplyChecks or TestUpstreamCutErrors.
+# code: internal/gateway/gateway.go as at d0ffcef, mutated in place and restored after each run
+# Apple M5 Pro, go1.26.11 darwin/arm64, written 2026-11-30T23:29Z from the runs below, at load averages 20 to 470
+# fake keys only
+#
+# m1, the canary check of the reply headers (gateway.go:594) never refuses:
+#   if slot := sc.Hit(); slot != "" {          ->  if slot := sc.Hit(); false && slot != "" {
+# m2, a buffered reply whose read fails is taken as whole (gateway.go:629):
+#   case err != nil:                           ->  case false && err != nil:
+# m3, a failed write to the agent is ignored (gateway.go:738):
+#   if werr != nil {                           ->  if false && werr != nil {
+# m4, a stream whose upstream read fails ends as if whole (gateway.go:745):
+#   if !end {                                  ->  if false && !end {
+#
+# A buffered reply's body scan still finds a canary that only a header held, since one scanner reads the headers and
+# then the body, so m1 fails only the case where the reply is a stream: the stream goes out and is cut, where it
+# should get 502 before its head.
+
+# for m in m1 m2 m3 m4: go test -count=1 -run 'TestReplyChecks|TestUpstreamCutErrors' ./internal/gateway/, before
+== mutant m1, the tests of d0ffcef (before #61)
+ok  	github.com/dbabi/agent-gateway/internal/gateway	2.083s
+== mutant m2, the tests of d0ffcef (before #61)
+ok  	github.com/dbabi/agent-gateway/internal/gateway	4.173s
+== mutant m3, the tests of d0ffcef (before #61)
+ok  	github.com/dbabi/agent-gateway/internal/gateway	1.917s
+== mutant m4, the tests of d0ffcef (before #61)
+--- FAIL: TestUpstreamCutErrors (0.05s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	1.855s
+FAIL
+
+# for m in m1 m2 m3: go test -count=1 ./internal/gateway/, before
+== mutant m1, the whole package at d0ffcef (before #61)
+ok  	github.com/dbabi/agent-gateway/internal/gateway	12.078s
+== mutant m2, the whole package at d0ffcef (before #61)
+ok  	github.com/dbabi/agent-gateway/internal/gateway	11.904s
+== mutant m3, the whole package at d0ffcef (before #61)
+ok  	github.com/dbabi/agent-gateway/internal/gateway	13.637s
+
+# for m in m1 m2 m3 m4: go test -count=1 -run 'TestReplyChecks|TestUpstreamCutErrors' ./internal/gateway/, after
+== mutant m1, with the #61 tests
+--- FAIL: TestReplyChecks (2.03s)
+    gateway_test.go:1193: a canary in a stream's reply header: 200, cut true, outcome canary_reply, and 0 bytes of the secret in a row reached the agent; want 502 canary_reply, cut false, outcome canary_reply, and fewer than 8
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	4.471s
+FAIL
+== mutant m2, with the #61 tests
+--- FAIL: TestReplyChecks (1.11s)
+    gateway_test.go:1193: a buffered reply whose read breaks: 200, cut false, outcome ok, and 0 bytes of the secret in a row reached the agent; want 502 upstream, cut false, outcome upstream_read, and fewer than 8
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	2.853s
+FAIL
+== mutant m3, with the #61 tests
+--- FAIL: TestUpstreamCutErrors (5.27s)
+    gateway_test.go:1643: the agent went away from a stream that goes on: outcome no llm_end record, want client_gone
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	7.771s
+FAIL
+== mutant m4, with the #61 tests
+--- FAIL: TestReplyChecks (2.36s)
+    gateway_test.go:1193: a Responses stream that breaks after its first event: 200, cut false, outcome ok, and 0 bytes of the secret in a row reached the agent; want 200, cut true, outcome upstream_cut, and fewer than 8
+    gateway_test.go:1193: a Chat stream that breaks mid-event: 200, cut false, outcome ok, and 0 bytes of the secret in a row reached the agent; want 200, cut true, outcome upstream_cut, and fewer than 8
+--- FAIL: TestUpstreamCutErrors (0.09s)
+    gateway_test.go:1612: the upstream broke: outcome ok, want upstream_cut
+    gateway_test.go:1627: the agent went away mid-stream: outcome ok, want client_gone
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	3.466s
+FAIL

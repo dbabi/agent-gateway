@@ -87,10 +87,7 @@ func checkCorpus(t *testing.T, dir string) {
 		if err := json.Unmarshal(b, &r); err != nil {
 			t.Fatalf("%s: %v", f, err)
 		}
-		ep, ok := Endpoints[map[string]string{"/v1/messages": "/anthropic", "/v1/messages/count_tokens": "/anthropic"}[r.Path]+r.Path]
-		if !ok {
-			ep, ok = Endpoints["/openai"+r.Path]
-		}
+		ep, ok := replayEndpoint(r.Path)
 		if !ok || !(r.Query == "" || ep.BetaQuery && r.Query == "beta=true") {
 			t.Errorf("%s: %s %s?%s is no gateway endpoint", f, r.CLI, r.Path, r.Query)
 			continue
@@ -109,7 +106,8 @@ func checkCorpus(t *testing.T, dir string) {
 		// the stand-in answers each CLI's first turn with a tool call, so the corpus holds the turn after
 		var flat bytes.Buffer
 		json.Compact(&flat, body)
-		for _, typ := range []string{"tool_use", "tool_result", "thinking", "custom_tool_call", "custom_tool_call_output", "function_call", "function_call_output"} {
+		for _, typ := range []string{"tool_use", "tool_result", "thinking", "custom_tool_call", "custom_tool_call_output", "function_call", "function_call_output",
+			"tool_search_call", "tool_search_output"} {
 			if strings.Contains(flat.String(), `"type":"`+typ+`"`) {
 				clis[typ]++
 			}
@@ -118,12 +116,22 @@ func checkCorpus(t *testing.T, dir string) {
 	if clis["claude-cli"] == 0 || clis["codex_cli_rs"]+clis["codex_exec"] == 0 {
 		t.Errorf("the corpus needs both CLIs: %v", clis)
 	}
-	// codex 0.172 runs its commands with the exec_command function, not 0.171's custom exec tool
-	for _, typ := range []string{"tool_use", "tool_result", "thinking", "function_call", "function_call_output"} {
+	// codex 0.172 runs its commands with the exec_command function, not 0.171's custom exec tool, and runs the client
+	// tool search the stand-in asks for first, over its deferred tools (#63)
+	for _, typ := range []string{"tool_use", "tool_result", "thinking", "function_call", "function_call_output", "tool_search_call", "tool_search_output"} {
 		if clis[typ] == 0 {
 			t.Errorf("the corpus has no request with a %s block or item: record it again from an e2e run whose CLIs took a tool turn", typ)
 		}
 	}
+}
+
+// replayEndpoint is the gateway endpoint of a corpus request's path upstream.
+func replayEndpoint(p string) (Endpoint, bool) {
+	ep, ok := Endpoints[map[string]string{"/v1/messages": "/anthropic", "/v1/messages/count_tokens": "/anthropic"}[p]+p]
+	if !ok {
+		ep, ok = Endpoints["/openai"+p]
+	}
+	return ep, ok
 }
 
 // writeReplay keeps the CLIs' requests from the stand-in's record, scrubbed, one file each. It writes them beside dir,

@@ -10,9 +10,11 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/dbabi/agent-gateway/internal/egress"
@@ -32,9 +34,23 @@ type File struct {
 	Policy      Policy              `json:"policy"`
 	Caps        Caps                `json:"caps"`
 	Proxy       Proxy               `json:"proxy"`
+	// DenyPrefixes are more networks no answer may be in, such as Azure's public 168.63.129.16/32. Every pinned dial
+	// checks them, the vendors' too, as it checks the box's own addresses and networks.
+	DenyPrefixes []string `json:"deny_prefixes"`
 	// UnsafeTestHosts answers these names with these loopback addresses, with no DNS and no public-address check: for
 	// stand-in upstreams in tests. Never in production.
 	UnsafeTestHosts map[string][]string `json:"unsafe_test_hosts"`
+	// AdminListen is the admin socket, "unix:/path", which adds, revokes and lists sessions at run time, for callers
+	// whose uid is in AdminUIDs. With it, listen and sessions may be empty.
+	AdminListen string   `json:"admin_listen"`
+	AdminUIDs   []uint32 `json:"admin_uids"`
+	// SessionDir holds two sockets for each session the admin socket adds, <session_dir>/<name>/gw.sock and proxy.sock,
+	// which take only that session's key, from peers whose uid is in RelayUIDs (#82).
+	SessionDir string   `json:"session_dir"`
+	RelayUIDs  []uint32 `json:"relay_uids"`
+	// AuditMaxBytes caps one audit file, and AuditKeep counts the old files kept (#85). Both 0: no rotation.
+	AuditMaxBytes int64 `json:"audit_max_bytes"`
+	AuditKeep     int   `json:"audit_keep"`
 }
 
 // Upstream is one vendor.
@@ -67,10 +83,12 @@ type Caps struct {
 	MaxReplyBytes   int64 `json:"max_reply_bytes"`
 	MaxBodies       int   `json:"max_bodies"`
 	BodyTimeoutSec  int   `json:"body_timeout_s"`
-	MaxConns        int   `json:"max_conns"`        // per listener, model API and proxy each
+	MaxConns        int   `json:"max_conns"`        // per listener, model API and proxy each, and each session socket
 	SessionRequests int   `json:"session_requests"` // in-flight model requests per session
 	SessionConns    int   `json:"session_conns"`    // proxy tunnels per session
 	ProxyIdleSec    int   `json:"proxy_idle_s"`
+	// SessionSocketsConns caps the connections across every session socket together.
+	SessionSocketsConns int `json:"session_sockets_conns"`
 }
 
 // Proxy is the CONNECT proxy's allowlist.
@@ -93,6 +111,8 @@ type Config struct {
 	Listen, ProxyListen []Listener
 	SocketMode          os.FileMode
 	AuditLog            string
+	AuditMaxBytes       int64 // 0: the log never rotates; hello (#15) lists deny_bounds only when it does
+	AuditKeep           int
 	Upstreams           map[string]gateway.Upstream
 	Sessions            *session.Store
 	Policy              *schema.Policy
@@ -101,10 +121,20 @@ type Config struct {
 	ProxyAllow          []egress.Entry
 	RequireSession      bool
 	NAT64               []netip.Prefix
+	Deny                []netip.Prefix
 	ProxyIdle           time.Duration
 	TestHosts           map[string][]netip.Addr
+	AdminListen         string // the admin socket's path, or "" for none
+	AdminUIDs           []uint32
+	SessionDir          string // the session sockets' directory, or "" for none
+	RelayUIDs           []uint32
+	SocketsConns        int // the cap across every session socket
 	Warnings            []string
 }
+
+// maxSessionDir keeps <session_dir>/<name>/proxy.sock, with a name of 48 bytes, within a Unix socket's path on macOS:
+// 103 bytes (104 with its NUL). Linux allows 107.
+const maxSessionDir = 103 - len("/") - 48 - len("/proxy.sock")
 
 // DefaultBase are the vendors' API base URLs.
 var DefaultBase = map[string]string{"anthropic": "https://api.anthropic.com", "openai": "https://api.openai.com"}
@@ -134,14 +164,46 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 	}
 	c := &Config{Upstreams: map[string]gateway.Upstream{}, TestHosts: map[string][]netip.Addr{}}
 	var err error
-	if len(f.Listen) == 0 {
+	seen := map[Listener]bool{} // the admin socket's too: it binds after the others, and none binds twice (#65)
+	if f.AdminListen != "" {
+		l, err := listeners("admin_listen", []string{f.AdminListen}, seen)
+		if err != nil {
+			return nil, err
+		}
+		if l[0].Network != "unix" {
+			return nil, fmt.Errorf("config: admin_listen: %q: want unix:/path: the admin socket checks its peer's uid, which only a Unix socket has", f.AdminListen)
+		}
+		if len(f.AdminUIDs) == 0 { // no default uid: a missing list fails closed
+			return nil, errors.New("config: admin_uids: at least one uid is required with admin_listen")
+		}
+		c.AdminListen, c.AdminUIDs = l[0].Addr, f.AdminUIDs
+	}
+	switch p := f.SessionDir; {
+	case p == "" && len(f.RelayUIDs) > 0:
+		return nil, errors.New("config: relay_uids: only with session_dir")
+	case p == "":
+	case c.AdminListen == "":
+		return nil, errors.New("config: session_dir: needs admin_listen: only a session added there gets sockets")
+	case !filepath.IsAbs(p) || filepath.Clean(p) != p:
+		return nil, fmt.Errorf("config: session_dir: %q: want a clean absolute path", p)
+	case len(p) > maxSessionDir:
+		return nil, fmt.Errorf("config: session_dir: %q: at most %d bytes, so <session_dir>/<name>/proxy.sock fits a Unix socket path", p, maxSessionDir)
+	case len(f.RelayUIDs) == 0: // no default uid: a missing list fails closed
+		return nil, errors.New("config: relay_uids: at least one uid is required with session_dir")
+	default:
+		c.SessionDir, c.RelayUIDs = p, f.RelayUIDs
+	}
+	if len(f.Listen) == 0 && c.AdminListen == "" {
 		return nil, errors.New("config: listen: at least one listener is required")
 	}
-	if c.Listen, err = listeners("listen", f.Listen); err != nil {
+	if c.Listen, err = listeners("listen", f.Listen, seen); err != nil {
 		return nil, err
 	}
-	if c.ProxyListen, err = listeners("proxy_listen", f.ProxyListen); err != nil {
+	if c.ProxyListen, err = listeners("proxy_listen", f.ProxyListen, seen); err != nil {
 		return nil, err
+	}
+	if c.SessionDir != "" && len(c.Listen)+len(c.ProxyListen) > 0 {
+		c.Warnings = append(c.Warnings, "session_dir with listen or proxy_listen: a session added over the admin socket is also taken on those listeners, by its key alone")
 	}
 	c.SocketMode = 0o600
 	if f.SocketMode != "" {
@@ -149,12 +211,24 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 		if err != nil || m&^0o777 != 0 || m&0o007 != 0 {
 			return nil, fmt.Errorf("config: socket_mode %q: want octal like 0600 or 0660, never open to others", f.SocketMode)
 		}
+		if m&0o200 == 0 || m&0o070 != 0 && m&0o020 == 0 { // a connect needs write permission on the socket
+			return nil, fmt.Errorf("config: socket_mode %q: a client needs write permission to connect: the owner's, and the group's with any group bit", f.SocketMode)
+		}
 		c.SocketMode = os.FileMode(m)
 	}
 	if f.AuditLog == "" {
 		return nil, errors.New("config: audit_log is required")
 	}
 	c.AuditLog = f.AuditLog
+	// Below 1 MiB, a rotation every few records renames every old file under the audit log's lock, which every request
+	// waits on; 1 GiB is the byte caps' most.
+	if m := f.AuditMaxBytes; m != 0 && (m < 1<<20 || m > 1<<30) {
+		return nil, fmt.Errorf("config: audit_max_bytes: %d: want 0 (no rotation) or %d to %d", m, 1<<20, 1<<30)
+	}
+	if k := f.AuditKeep; k < 0 || k > 1000 || (k == 0) != (f.AuditMaxBytes == 0) {
+		return nil, fmt.Errorf("config: audit_keep: %d: want 1 to 1000 with audit_max_bytes, and 0 without", k)
+	}
+	c.AuditMaxBytes, c.AuditKeep = f.AuditMaxBytes, f.AuditKeep
 	for h, as := range f.UnsafeTestHosts {
 		if _, err := egress.ParseEntry(h + ":1"); err != nil {
 			return nil, fmt.Errorf("config: unsafe_test_hosts: %q is no host name", h)
@@ -178,8 +252,16 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 			base = u.BaseURL
 		}
 		bu, err := url.Parse(base)
-		if err != nil || bu.Host == "" || bu.User != nil || bu.RawQuery != "" || bu.Fragment != "" {
+		if err != nil || bu.Hostname() == "" || bu.User != nil || bu.RawQuery != "" || bu.Fragment != "" {
 			return nil, fmt.Errorf("config: upstreams.%s.base_url %q: want scheme://host[:port][/path]", v, base)
+		}
+		if _, err := netip.ParseAddr(bu.Hostname()); err == nil {
+			return nil, fmt.Errorf("config: upstreams.%s.base_url %q: the host is an IP address; the gateway dials only names, whose every answer it checks", v, base)
+		}
+		// proxy.allow's host rule, so the name dialed is the one checked: net/http maps a non-ASCII host to ASCII first,
+		// fullwidth digits to an IP literal, and "." asks DNS for the root. A final dot roots a name; the dialer keeps it.
+		if _, err := egress.ParseEntry(strings.TrimSuffix(bu.Hostname(), ".") + ":1"); err != nil {
+			return nil, fmt.Errorf("config: upstreams.%s.base_url %q: want a host name of two labels or more, in ASCII letters, digits and hyphens (an IDN in its xn-- form)", v, base)
 		}
 		_, test := c.TestHosts[bu.Hostname()]
 		if bu.Scheme != "https" && !(bu.Scheme == "http" && test) {
@@ -195,7 +277,7 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 		secrets = append(secrets, key)
 		c.Upstreams[v] = gateway.Upstream{Base: bu, Key: key}
 	}
-	if len(f.Sessions) == 0 {
+	if len(f.Sessions) == 0 && c.AdminListen == "" {
 		return nil, errors.New("config: sessions: at least one session is required")
 	}
 	cp := f.Caps
@@ -210,6 +292,7 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 		{"max_bodies", int64(cp.MaxBodies), 1 << 20}, {"body_timeout_s", int64(cp.BodyTimeoutSec), 86400},
 		{"max_conns", int64(cp.MaxConns), 1 << 20}, {"session_requests", int64(cp.SessionRequests), 1 << 20},
 		{"session_conns", int64(cp.SessionConns), 1 << 20}, {"proxy_idle_s", int64(cp.ProxyIdleSec), 86400},
+		{"session_sockets_conns", int64(cp.SessionSocketsConns), 1 << 20},
 	} {
 		if k.v < 0 || k.v > k.most {
 			return nil, fmt.Errorf("config: caps.%s: %d: want 0 (the default) to %d", k.name, k.v, k.most)
@@ -223,8 +306,9 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 		caps.BodyTimeout = time.Duration(cp.BodyTimeoutSec) * time.Second
 	}
 	c.Caps = caps
-	c.MaxConns, c.ProxyIdle = 64, 5*time.Minute
+	c.MaxConns, c.ProxyIdle, c.SocketsConns = 64, 5*time.Minute, 512 // 512: warmpool's relay's total
 	setInt(&c.MaxConns, cp.MaxConns)
+	setInt(&c.SocketsConns, cp.SessionSocketsConns)
 	if cp.ProxyIdleSec > 0 {
 		c.ProxyIdle = time.Duration(cp.ProxyIdleSec) * time.Second
 	}
@@ -238,7 +322,7 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 	if c.Sessions, err = session.NewStore(ss, reqs, conns); err != nil {
 		return nil, fmt.Errorf("config: sessions: %w", err)
 	}
-	for _, s := range ss {
+	for _, s := range ss { // an added session's values get the same check in Store.Add
 		for _, k := range secrets {
 			if k != "" && slices.Contains(s.Secrets(), k) {
 				return nil, fmt.Errorf("config: session %s: a real upstream key used as a session value", s.Name)
@@ -250,6 +334,7 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 			return nil, fmt.Errorf("config: policy.server_tools: %q: want one of %s", t, strings.Join(schema.Families, ", "))
 		}
 	}
+	named := 0
 	for v, ms := range f.Policy.Models {
 		if _, ok := DefaultBase[v]; !ok {
 			return nil, fmt.Errorf("config: policy.models: %q: only anthropic and openai", v)
@@ -259,6 +344,12 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 				return nil, fmt.Errorf("config: policy.models.%s.%s: max output tokens must be at least 1", v, m)
 			}
 		}
+		if _, ok := c.Upstreams[v]; ok { // a vendor with no upstream gets 502 upstream_key whatever its models
+			named += len(ms)
+		}
+	}
+	if f.Policy.Models != nil && named == 0 { // {} replaces the built-in list with nothing: every request is refused
+		return nil, errors.New("config: policy.models: it names no model of a vendor in upstreams, so every request would be refused; leave it out for the built-in list")
 	}
 	c.Policy = &schema.Policy{ServerTools: f.Policy.ServerTools, URLImages: f.Policy.URLImages, URLDocuments: f.Policy.URLDocuments,
 		MCPServers: f.Policy.MCPServers, Models: f.Policy.Models, ExtraBetas: f.Policy.ExtraBetas}
@@ -278,6 +369,13 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 			return nil, fmt.Errorf("config: proxy.nat64_prefixes: %v", err)
 		}
 		c.NAT64 = append(c.NAT64, p)
+	}
+	for _, s := range f.DenyPrefixes {
+		p, err := egress.ParseDeny(s)
+		if err != nil {
+			return nil, fmt.Errorf("config: deny_prefixes: %v", err)
+		}
+		c.Deny = append(c.Deny, p)
 	}
 	c.RequireSession = f.Proxy.RequireSession == nil || *f.Proxy.RequireSession
 	if len(c.ProxyListen) > 0 && !c.RequireSession {
@@ -325,22 +423,43 @@ func loadKey(v string, u Upstream, getenv func(string) string) (string, error) {
 }
 
 // listeners parses listen addresses: "unix:<path>" or a loopback IP literal with a port. A host name (even
-// localhost) is refused: what it resolves to is not this file's to say.
-func listeners(field string, as []string) ([]Listener, error) {
+// localhost) is refused: what it resolves to is not this file's to say. Each comes out in the form serve binds: a path
+// as written, since the kernel follows a symlink before it applies "..", and an address unmapped with no zone. One
+// already in seen, from either list or admin_listen, is refused: it could not bind twice (#65). A path is compared
+// with only "//" and "/./" read as "/", which name the same file whatever the links.
+func listeners(field string, as []string, seen map[Listener]bool) ([]Listener, error) {
 	var out []Listener
 	for _, a := range as {
+		var l, key Listener
+		ephemeral := false // port 0: each such listener gets a port of its own, so it is never a repeat
 		if p, ok := strings.CutPrefix(a, "unix:"); ok {
 			if p == "" || !strings.HasPrefix(p, "/") {
 				return nil, fmt.Errorf("config: %s: %q: a Unix socket needs an absolute path", field, a)
 			}
-			out = append(out, Listener{"unix", p})
-			continue
+			if strings.IndexByte(p, 0) >= 0 { // a bind reads the path only up to a NUL, so it would bind another file
+				return nil, fmt.Errorf("config: %s: %q: a Unix socket path holds no NUL byte", field, a)
+			}
+			// a bind puts the path and a NUL in sun_path: 104 bytes on macOS, 108 on Linux
+			if most := len(syscall.RawSockaddrUnix{}.Path) - 1; len(p) > most {
+				return nil, fmt.Errorf("config: %s: %q: a Unix socket path is at most %d bytes here, and this one is %d", field, a, most, len(p))
+			}
+			l, key = Listener{"unix", p}, Listener{"unix", p}
+			for strings.Contains(key.Addr, "//") || strings.Contains(key.Addr, "/./") {
+				key.Addr = strings.ReplaceAll(strings.ReplaceAll(key.Addr, "//", "/"), "/./", "/")
+			}
+		} else {
+			ap, err := netip.ParseAddrPort(a)
+			if err != nil || !ap.Addr().IsLoopback() {
+				return nil, fmt.Errorf("config: %s: %q: want unix:/path or a loopback address:port such as 127.0.0.1:18120", field, a)
+			}
+			l, ephemeral = Listener{"tcp", netip.AddrPortFrom(ap.Addr().Unmap().WithZone(""), ap.Port()).String()}, ap.Port() == 0
+			key = l
 		}
-		ap, err := netip.ParseAddrPort(a)
-		if err != nil || !ap.Addr().IsLoopback() {
-			return nil, fmt.Errorf("config: %s: %q: want unix:/path or a loopback address:port such as 127.0.0.1:18120", field, a)
+		if seen[key] && !ephemeral {
+			return nil, fmt.Errorf("config: %s: %q: %s is already a listener", field, a, key.Addr)
 		}
-		out = append(out, Listener{"tcp", ap.String()})
+		seen[key] = true
+		out = append(out, l)
 	}
 	return out, nil
 }
