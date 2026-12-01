@@ -10,8 +10,9 @@ gateway over a Unix socket or loopback. The gateway:
   cut before the agent sees it.
 - **enforces closed request schemas.** Every object in a Messages, Responses or Chat Completions request has a fixed
   set of allowed keys. URL images, URL PDFs, `mcp_servers`, `container`, `previous_response_id`, file ids and
-  vendor-side server tools (web search, web fetch, code execution, ...) are refused unless the policy allows them.
-  Unknown fields and betas get the vendor's own 400 wording, so Claude Code retries without them.
+  vendor-side server tools (web search, web fetch, code execution, ...) are refused unless the policy allows them. A
+  session may name a policy of its own, so one agent can search the web while another cannot. Unknown fields and betas
+  get the vendor's own 400 wording, so Claude Code retries without them.
 - **caps sizes and connections.** It caps body bytes (as sent and gunzipped), JSON depth and value count, reply bytes,
   body read time, bodies checked at once, connections per listener and across all session sockets, and in-flight
   requests and tunnels per session.
@@ -111,8 +112,10 @@ One JSON file. Unknown fields are refused, and real keys never go in it: each up
     "anthropic": {"key_env": "ANTHROPIC_API_KEY"},
     "openai": {"key_file": "/run/secrets/openai"}
   },
-  "sessions": [{"name": "agent-1", "key": "<agent-gateway mint>", "canaries": ["<a decoy GITHUB_TOKEN>"]}],
+  "sessions": [{"name": "agent-1", "key": "<agent-gateway mint>", "canaries": ["<a decoy GITHUB_TOKEN>"]},
+               {"name": "agent-2", "key": "<agent-gateway mint>", "policy": "search"}],
   "policy": {"server_tools": [], "url_images": false, "url_documents": false, "mcp_servers": false},
+  "policies": {"search": {"server_tools": ["web_search"]}},
   "caps": {"max_body_bytes": 33554432, "max_reply_bytes": 67108864, "session_requests": 8, "session_conns": 32},
   "proxy": {"allow": ["registry.npmjs.org:443", "pypi.org:443", "files.pythonhosted.org:443"]}
 }
@@ -122,11 +125,15 @@ A listener must be a Unix socket or a loopback IP literal. The config refuses `0
 `localhost` (what a name resolves to is not the config's to decide). `unsafe_test_hosts` maps names to loopback for
 stand-in upstreams in tests. Never use it in production.
 
+`policy` is the default policy. `policies` names more, each a whole policy of its own, and a session that names one
+in `policy` gets it instead: above, `agent-2` may use web search and `agent-1` may not
+([Configuration](docs/wiki/Configuration.md#policies)).
+
 `"admin_listen": "unix:/path"` with `"admin_uids": [0]` adds the admin socket (mode 0600 always), where a caller whose
-uid is listed adds, revokes and lists sessions, one JSON line each way; with it, `listen` and `sessions` may be empty
-([Configuration](docs/wiki/Configuration.md#the-admin-socket)). `"session_dir": "/run/agent-gateway/s"` with
-`"relay_uids": [0]` gives each session added there `<session_dir>/<name>/gw.sock` and `proxy.sock`, which take only
-that session's key, from those uids
+uid is listed adds, revokes and lists sessions, one JSON line each way, and an add may name one of `policies`; with it,
+`listen` and `sessions` may be empty ([Configuration](docs/wiki/Configuration.md#the-admin-socket)).
+`"session_dir": "/run/agent-gateway/s"` with `"relay_uids": [0]` gives each session added there
+`<session_dir>/<name>/gw.sock` and `proxy.sock`, which take only that session's key, from those uids
 ([Configuration](docs/wiki/Configuration.md#session-sockets-session_dir-and-relay_uids)).
 
 Endpoints: `POST /anthropic/v1/messages[?beta=true]`, `POST /anthropic/v1/messages/count_tokens`,

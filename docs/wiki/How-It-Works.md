@@ -187,7 +187,7 @@ No value may appear twice, in any session.
 
 The [admin socket](Configuration.md#the-admin-socket) adds and revokes sessions while the gateway runs ([#15](https://github.com/dbabi/agent-gateway/issues/15)):
 
-- `Store.Add` makes the same checks, plus a name of `^[a-z0-9-]{1,48}$` and no value that equals a real key. The same name with the same key and canaries again is a no-op.
+- `Store.Add` makes the same checks, plus a name of `^[a-z0-9-]{1,48}$` and no value that equals a real key. The same name with the same key, canaries and policy again is a no-op.
 - `Store.Revoke` ends an added session at once. A config session can't be revoked.
 - A session added with a TTL is refused from the moment it runs out. Once a second, `Store.Sweep` ends it, and `serve` writes a `session_expire` record.
 - An ended session leaves a tomb for `session.TombTTL`, an hour, and at most `session.MaxTombs`, 128, are kept. While a tomb lasts, its values stay taken: an add that uses one gets `is used twice`. When `Sweep` drops a tomb, it returns the tomb's values, and `serve` stops forbidding them in the audit log.
@@ -268,7 +268,9 @@ OpenAI's server-run search shares those types: with `tool_search` allowed, a `to
 Either item must say `execution`: one that says none may be taken for the vendor's own search, so it is refused with 400 `field`, whatever the policy.
 A block or item of a family that the policy does not allow is refused like any unknown type.
 
-One policy applies to every session. A policy per session is planned ([#16](https://github.com/dbabi/agent-gateway/issues/16)).
+The policy is the session's own, `Session.Policy`, when it has one, and otherwise `Server.Policy`, the config's `policy` ([#16](https://github.com/dbabi/agent-gateway/issues/16)).
+`config.Parse` gives a config session the entry of `policies` that its `policy` names, and the admin socket's `session.add` does the same for its `policy`.
+`schema.Validate` and `schema.CheckBetas` both get that one policy, so a session's own policy picks its betas too.
 
 [internal/schema/testdata/replay/](../../internal/schema/testdata/replay/) holds requests recorded from Claude Code and Codex, with their text scrubbed.
 Every `go test` checks them against the default policy, so a schema change that would refuse those CLIs fails the tests.
@@ -693,7 +695,7 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 | `alert` | A reply is refused or cut for the real key or a canary, or a stream for its size or an event's, or for an event that reads as two texts. Also a request on a session's own socket with another session's key or canary. | `id`, `session`, `reason` (`reflect`, `canary_reply`, `reply_bytes`, `event_bytes` or `event_lines`), `where` (`header`, `body` or `stream`). For a request on a session's own socket: `reason` `wrong_session`, `where` (`gw.sock`, with `id`, or `proxy.sock`), `socket` (its session), `owner` (the session that holds the value) and `live`, and no `session`. |
 | `connect` | The proxy allows or refuses a CONNECT. A tunnel refused at a ClientHello gets a second one, a refusal with `code` `sni_mismatch`, after its allow record. | `decision`, `session` (empty with no session key). Allow: `entry`, `addr`. Refusal: `code`, and when known `entry`, `what`. On a session's own socket: `socket`, and `session` empty for a refusal of the key. Refusals with no session past their quota: only `decision` and `suppressed`, their count. |
 | `connect_end` | A tunnel closes. A tunnel refused at a ClientHello has none. | `session`, `entry`, `up` and `down` (bytes), `ms` |
-| `session_add` | The admin socket adds a new session. A repeated add writes none. | `session`, `ttl_s`, `uid` (the caller's) |
+| `session_add` | The admin socket adds a new session. A repeated add writes none. | `session`, `ttl_s`, `uid` (the caller's), and `policy` when the add names one |
 | `session_revoke` | The admin socket revokes a live session. | `session`, `uid` |
 | `session_expire` | The sweep ends a session whose TTL ran out. | `session` |
 | `suppressed` | Each second in which a session's sockets had refusals, or alerts (`wrong_session` alerts and canary refusals), past their quota ([#97](https://github.com/dbabi/agent-gateway/issues/97)), and at a revoke, a TTL's end or the stop | `socket`, `n` (how many records were not written), and `of` `alerts` for the alerts' quota |

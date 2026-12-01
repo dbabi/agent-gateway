@@ -1,0 +1,18 @@
+# scripts/check.sh > out 2>&1; echo $?   (exit 0; no pipe, so the exit status is the script's)
+# on this branch, Apple M5 Pro, go1.26.11 darwin/arm64, load averages 40.88 20.02 17.68 at the start
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	7.834s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.831s
+ok  	github.com/dbabi/agent-gateway/internal/audit	2.256s
+ok  	github.com/dbabi/agent-gateway/internal/canary	7.538s
+ok  	github.com/dbabi/agent-gateway/internal/config	2.225s
+ok  	github.com/dbabi/agent-gateway/internal/egress	12.248s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	32.834s
+ok  	github.com/dbabi/agent-gateway/internal/schema	12.286s
+ok  	github.com/dbabi/agent-gateway/internal/session	2.448s
+shellcheck: ok
+
+# staticcheck, as CI's lint job runs it, from the module cache, which holds v0.8.2:
+# GOPROXY=file://$(go env GOMODCACHE)/cache/download go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+# (staticcheck 2026.2.2 (0.8.2)): exit 0, no output

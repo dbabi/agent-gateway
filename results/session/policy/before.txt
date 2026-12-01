@@ -1,0 +1,32 @@
+# go test -overlay $B/overlay.json -count=1 -run '^(TestSessionPolicy|TestParsePolicies|TestAdminPolicy|TestStoreAdd)$' -v ./cmd/agent-gateway/ ./internal/config/ ./internal/gateway/ ./internal/session/
+# before the fix (#16): internal/session/session.go, internal/config/config.go, internal/gateway/gateway.go and
+# cmd/agent-gateway/admin.go as at a263dd2 (origin/main, this branch's base, from git show), with this branch's tests.
+# The base has no policy per session, so the overlay adds to it only the two fields the tests read,
+# session.Session.Policy and config.Config.Policies, which nothing there sets or reads: one policy covers every
+# session. So wp-1's own policy changes nothing, a config with policies is refused as an unknown field, and an add
+# with another policy is a no-op. Lines the gateway logs are left out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 9.88 12.29 15.12
+=== RUN   TestAdminPolicy
+    admin_test.go:386: config: json: unknown field "policies"
+--- FAIL: TestAdminPolicy (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.945s
+=== RUN   TestParsePolicies
+    config_test.go:310: config: json: unknown field "policy"
+--- FAIL: TestParsePolicies (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/config	0.924s
+=== RUN   TestSessionPolicy
+    gateway_test.go:588: web_search opened for wp-1: wp-1's request: 403 server_tool, reached the upstream false; want 200
+    gateway_test.go:588: web_fetch's beta opened for wp-1: wp-1's request: 400 beta_header, reached the upstream false; want 200
+    gateway_test.go:588: web_search closed for wp-1: wp-1's request: 200, reached the upstream true; want 403 server_tool
+--- FAIL: TestSessionPolicy (0.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.287s
+=== RUN   TestStoreAdd
+    session_test.go:130: another policy: false <nil>, want "session wp-1: the name is taken"
+    session_test.go:130: no policy: false <nil>, want "session wp-1: the name is taken"
+--- FAIL: TestStoreAdd (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/session	0.404s
+FAIL

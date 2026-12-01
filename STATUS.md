@@ -29,6 +29,9 @@ on Linux, an admin socket adds, revokes and lists sessions while the gateway run
 take only its key (`results/session/session-sockets/`); and those sockets bound the records their refusals and alerts
 write (`results/session/deny-bounds/`). Its `hello` lists `admin`, `body_shares` and `own_addrs`, then `session_sockets`
 with `session_dir`, and `deny_bounds` with `audit_max_bytes` too: every feature warmpool's egress design asks of it.
+Of milestone 4, #15, #82 and #97 are done (above), and so is #16: a session in the config file, or one added over the
+admin socket, may name one of the config's `policies`, and every other session gets `policy`
+(`results/session/policy/`).
 Work is tracked in issues and on the project board; the wiki is synced from `docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)
@@ -81,6 +84,12 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   wrote 88,008 records and 103,634 alerts, and the session's own key was served within 43 ms throughout. Evidence:
   `results/session/deny-bounds/` (12 mutants each caught) and the e2e run `results/e2e-cli/20261201T053639Z/`, which
   covers the shared listeners only.
+- **A policy per session** (#16): `policies` names more policies, each whole, with the checks `policy` gets. A config
+  session names one by `policy`, and so does a `session.add`; every other session gets `policy`. With the default
+  closed, web_search and web_fetch's beta pass for a session whose policy opens them and are refused for the others,
+  and a session's zero policy refuses what an open default allows. Evidence: `results/session/policy/` (the new tests
+  failed on the base, where one policy covered every session; 8 mutants each caught). No e2e run covers it: the CLIs'
+  runs use the default policy only.
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks of a
   16 MiB body that still holds an escape after one JSON decode, so gets a third scan
   ([#32](https://github.com/dbabi/agent-gateway/issues/32)), run at 29 to 58 MB/s on a host at load average 47 to 69,
@@ -95,11 +104,10 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
    `schema.Validate` walks the JSON with encoding/json's tokens for its caps and then decodes it again (177 to 258 ms),
    and the canary scans build each of the body's three forms whole and scan it on its own (141 to 226 ms). Next: one
    pass for the caps and the decode, and the unescaped forms scanned as they are decoded. About a day.
-2. **A policy file per session**, instead of one global policy (brief: later).
-3. **Prometheus metrics**: requests, denials by `what`, upstream latency, open tunnels (brief: later).
-4. **Unescape across event boundaries**: a JSON escape split across two `partial_json` deltas is not decoded in the
+2. **Prometheus metrics**: requests, denials by `what`, upstream latency, open tunnels (brief: later).
+3. **Unescape across event boundaries**: a JSON escape split across two `partial_json` deltas is not decoded in the
    joined-stream view (DECISIONS 6).
-5. **Run against the real vendors**, once the owner provides keys. Everything so far used fake keys and stand-ins.
+4. **Run against the real vendors**, once the owner provides keys. Everything so far used fake keys and stand-ins.
 
 ## Blocked / for the owner
 

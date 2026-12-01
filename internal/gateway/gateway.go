@@ -61,7 +61,7 @@ var DefaultCaps = Caps{MaxBody: 32 << 20, MaxReply: 64 << 20, MaxBodies: 6, Body
 
 // Server is the model-API handler.
 type Server struct {
-	Policy    *schema.Policy
+	Policy    *schema.Policy // the default: a session's own policy (#16), if it has one, replaces it
 	Sessions  *session.Store
 	Upstreams map[string]Upstream // "anthropic", "openai"
 	Transport http.RoundTripper   // pinned dialing (egress.Dialer.Transport); tests use their own
@@ -207,6 +207,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, o *own) {
 		s.deny(w, q, http.StatusServiceUnavailable, "body_slots", "", "", "")
 		return
 	}
+	pol := s.Policy
+	if q.session.Policy != nil {
+		pol = q.session.Policy
+	}
 	var c schema.Checked
 	var rj *schema.Rejection
 	var slot string
@@ -214,7 +218,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, o *own) {
 		defer func() { <-s.bodies; <-share }() // on a panic too: a slot not given back is lost for good
 		body, err := s.readBody(w, r, q.start)
 		if err == nil {
-			c, rj = schema.Validate(ep, body, s.Policy)
+			c, rj = schema.Validate(ep, body, pol)
 			slot = s.requestCanary(r, q.session, ep.Vendor, c.Body) // the costliest check, so within the slot too
 		}
 		return err
@@ -237,7 +241,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, o *own) {
 		s.deny(w, q, http.StatusForbidden, "canary", "", "", slot)
 		return
 	}
-	if b := schema.CheckBetas(ep.Vendor, r.Header.Values(betaHeader(ep.Vendor)), s.Policy); b != nil {
+	if b := schema.CheckBetas(ep.Vendor, r.Header.Values(betaHeader(ep.Vendor)), pol); b != nil {
 		s.reject(w, q, b)
 		return
 	}

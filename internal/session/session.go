@@ -4,8 +4,8 @@
 // hold more canaries, decoys planted where an agent looks for credentials (a fake GITHUB_TOKEN, ~/.netrc).
 //
 // Sessions come from the config file, for the life of the process, or from the admin socket, which adds and revokes
-// them at run time, each with an optional TTL. A session that ends (a revoke, or its TTL) leaves a tomb that holds its
-// values for TombTTL: while it lasts, no new session may use them.
+// them at run time, each with an optional TTL. Either may give a session a policy of its own (#16). A session that ends
+// (a revoke, or its TTL) leaves a tomb that holds its values for TombTTL: while it lasts, no new session may use them.
 package session
 
 import (
@@ -21,13 +21,15 @@ import (
 	"time"
 
 	"github.com/dbabi/agent-gateway/internal/canary"
+	"github.com/dbabi/agent-gateway/internal/schema"
 )
 
 // Session is one agent session.
 type Session struct {
 	Name     string
-	Key      string   // the placeholder key the agent sends as its API key
-	Canaries []string // more decoys; the key is always a canary too
+	Key      string         // the placeholder key the agent sends as its API key
+	Canaries []string       // more decoys; the key is always a canary too
+	Policy   *schema.Policy // the session's own (#16), which replaces the gateway's default; nil: the default
 	llm      chan struct{}
 	conns    chan struct{}
 	fixed    bool      // from the config file: never revoked, never expires
@@ -201,8 +203,8 @@ func (st *Store) All() []*Session {
 }
 
 // Add adds s with a TTL (0: none), with the checks NewStore makes, and refuses a value that a tomb holds or that real
-// (the upstreams' real keys) holds. The name must match ^[a-z0-9-]{1,48}$. The same name with the same key and
-// canaries as a live added session is a no-op: added is false, err nil, and the first expiry stays. A name that is
+// (the upstreams' real keys) holds. The name must match ^[a-z0-9-]{1,48}$. The same name with the same key, canaries
+// and policy as a live added session is a no-op: added is false, err nil, and the first expiry stays. A name that is
 // taken otherwise, even by a session whose TTL ran out and that no Sweep has ended yet, is an error.
 func (st *Store) Add(s Session, ttl time.Duration, real ...string) (added bool, err error) {
 	if !nameRe.MatchString(s.Name) {
@@ -212,7 +214,7 @@ func (st *Store) Add(s Session, ttl time.Duration, real ...string) (added bool, 
 	defer st.mu.Unlock()
 	if old := st.by[s.Name]; old != nil {
 		if !old.fixed && st.live(old) && subtle.ConstantTimeCompare([]byte(old.Key), []byte(s.Key)) == 1 &&
-			slices.Equal(old.Canaries, s.Canaries) {
+			slices.Equal(old.Canaries, s.Canaries) && old.Policy == s.Policy {
 			return false, nil
 		}
 		return false, fmt.Errorf("session %s: the name is taken", s.Name)

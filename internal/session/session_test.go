@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dbabi/agent-gateway/internal/canary"
+	"github.com/dbabi/agent-gateway/internal/schema"
 )
 
 func TestStore(t *testing.T) {
@@ -74,9 +75,11 @@ func TestStoreRefuses(t *testing.T) {
 	}
 }
 
-// An added session (#15) is findable at once, with the store's caps. The same add again is a no-op that changes
-// nothing, its TTL included. A taken name, a value another session holds, a real key, a bad name and a short key are
-// refused, and no refusal quotes a value.
+// An added session (#15) is findable at once, with the store's caps and its policy. The same add again is a no-op that
+// changes nothing, its TTL included. A taken name, a value another session holds, a real key, a bad name and a short key
+// are refused, and no refusal quotes a value. The name is taken for another key, other canaries, another policy or none
+// (#16): an add that changed the policy, acked as a no-op, would leave the session's old one in force. A policy is told
+// by which one it is, as the config names it, not by its fields.
 func TestStoreAdd(t *testing.T) {
 	cfg, decoy, real := canary.Mint(), "ghp_"+strings.Repeat("D3", 18), canary.Mint()
 	st, err := NewStore([]Session{{Name: "cfg", Key: cfg, Canaries: []string{decoy}}}, 2, 3)
@@ -84,15 +87,16 @@ func TestStoreAdd(t *testing.T) {
 		t.Fatal(err)
 	}
 	k, c := canary.Mint(), canary.Mint()
-	if added, err := st.Add(Session{Name: "wp-1", Key: k, Canaries: []string{c}}, time.Hour, real); !added || err != nil {
+	pol := &schema.Policy{ServerTools: []string{"web_search"}}
+	if added, err := st.Add(Session{Name: "wp-1", Key: k, Canaries: []string{c}, Policy: pol}, time.Hour, real); !added || err != nil {
 		t.Fatalf("Add: %v %v", added, err)
 	}
 	s := st.Find(k)
-	if s == nil || s.Name != "wp-1" || cap(s.llm) != 2 || cap(s.conns) != 3 || st.Find(c) != nil {
-		t.Fatal("Find(wp-1's key): no session, or another, or its caps are not the store's") // never %v: it holds the key
+	if s == nil || s.Name != "wp-1" || s.Policy != pol || cap(s.llm) != 2 || cap(s.conns) != 3 || st.Find(c) != nil {
+		t.Fatal("Find(wp-1's key): no session, or another, or its policy or caps are not its add's") // never %v: it holds the key
 	}
 	exp := s.expires
-	if added, err := st.Add(Session{Name: "wp-1", Key: k, Canaries: []string{c}}, 2*time.Hour, real); added || err != nil {
+	if added, err := st.Add(Session{Name: "wp-1", Key: k, Canaries: []string{c}, Policy: pol}, 2*time.Hour, real); added || err != nil {
 		t.Fatalf("the same add again: %v %v, want a no-op", added, err)
 	}
 	if st.Find(k) != s || !s.expires.Equal(exp) || len(st.List()) != 1 {
@@ -103,8 +107,10 @@ func TestStoreAdd(t *testing.T) {
 		s    Session
 		want string
 	}{
-		"another key":          {Session{Name: "wp-1", Key: canary.Mint(), Canaries: []string{c}}, "session wp-1: the name is taken"},
-		"other canaries":       {Session{Name: "wp-1", Key: k}, "session wp-1: the name is taken"},
+		"another key":          {Session{Name: "wp-1", Key: canary.Mint(), Canaries: []string{c}, Policy: pol}, "session wp-1: the name is taken"},
+		"other canaries":       {Session{Name: "wp-1", Key: k, Policy: pol}, "session wp-1: the name is taken"},
+		"another policy":       {Session{Name: "wp-1", Key: k, Canaries: []string{c}, Policy: &schema.Policy{ServerTools: []string{"web_search"}}}, "session wp-1: the name is taken"},
+		"no policy":            {Session{Name: "wp-1", Key: k, Canaries: []string{c}}, "session wp-1: the name is taken"},
 		"a config name":        {Session{Name: "cfg", Key: cfg, Canaries: []string{decoy}}, "session cfg: the name is taken"},
 		"a live key":           {Session{Name: "wp-2", Key: k}, "session wp-2: value 0 is used twice"},
 		"a live canary":        {Session{Name: "wp-2", Key: canary.Mint(), Canaries: []string{c}}, "session wp-2: value 1 is used twice"},
