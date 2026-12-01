@@ -1,20 +1,21 @@
 # #18 mutants: each changes one or two lines of the fix through go test -overlay, and the named test must fail
 # bash results/metrics/mutants.sh, from the repo root (scratch files in /tmp/agent-gateway-fix-18/mutants)
-# code: branch issue-18-metrics, the commit that adds this file
-# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 53.21 37.42 30.56, run 2026-12-01T06:37Z
+# code: branch issue-18-metrics, the commit of the review's fixes: 14 to 23 are theirs, and 6 mutates the name check's
+# new line
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 14.69 35.71 52.68, run 2026-12-01T07:20Z
 # fake keys only: a failure line names a value's length, never the value
 
 ## 1. a refusal is not counted (internal/gateway/gateway.go), want TestMetrics to fail
     -	s.Metrics.Denial(q.vendor, what) // every one, under a quota or not
     --- FAIL: TestMetrics (0.19s)
-        metrics_test.go:137: the metrics have no agent_gateway_denials_total{vendor="anthropic",what="model"} 1
-        metrics_test.go:137: the metrics have no agent_gateway_denials_total{vendor="anthropic",what="session"} 1
+        metrics_test.go:143: the metrics have no agent_gateway_denials_total{vendor="anthropic",what="model"} 1
+        metrics_test.go:143: the metrics have no agent_gateway_denials_total{vendor="anthropic",what="session"} 1
     caught
 ## 2. a refusal is counted by its name (the model, a beta, a slot) where it has one (internal/gateway/gateway.go), want TestMetrics to fail
     -	s.Metrics.Denial(q.vendor, what) // every one, under a quota or not
     +	s.Metrics.Denial(q.vendor, cmp.Or(name, what)) // every one, under a quota or not
-    --- FAIL: TestMetrics (0.17s)
-        metrics_test.go:111: the metrics hold a key, a canary or a value the request chose (23 bytes)
+    --- FAIL: TestMetrics (0.18s)
+        metrics_test.go:114: the metrics hold a key, a canary or a value the request chose (23 bytes)
     caught
 ## 3. every take of a body slot counts as a wait (internal/gateway/gateway.go), want TestMetrics to fail
     -	select {
@@ -22,31 +23,32 @@
     -		return true
     -	default:
     -	}
-    --- FAIL: TestMetrics (0.19s)
-        metrics_test.go:137: the metrics have no agent_gateway_slot_wait_seconds_count{slot="share"} 1
+    --- FAIL: TestMetrics (0.20s)
+        metrics_test.go:143: the metrics have no agent_gateway_slot_wait_seconds_count{slot="share"} 1
     caught
 ## 4. a cut stream's bytes are not counted (internal/gateway/gateway.go), want TestMetrics to fail
     -		s.Metrics.ReplyBytes(q.vendor, n)
-    --- FAIL: TestMetrics (0.19s)
-        metrics_test.go:137: the metrics have no agent_gateway_reply_bytes_total{vendor="anthropic"} 923
+    --- FAIL: TestMetrics (0.18s)
+        metrics_test.go:143: the metrics have no agent_gateway_reply_bytes_total{vendor="anthropic"} 1040
+        metrics_test.go:143: the metrics have no agent_gateway_reply_bytes_total{vendor="openai"} 167
     caught
 ## 5. a session's refusals are not counted (internal/gateway/gateway.go), want TestMetrics to fail
     -		q.session.Counts().Denials.Add(1)
     --- FAIL: TestMetrics (0.19s)
-        metrics_test.go:137: the metrics have no agent_gateway_session_denials_total{session="s1"} 3
+        metrics_test.go:143: the metrics have no agent_gateway_session_denials_total{session="s1"} 5
     caught
 ## 6. a session whose name holds a value is listed (internal/metrics/metrics.go), want TestText to fail
-    -		if s.audit.Holds(ss.Name) { // a name is the operator's or the admin caller's: one may still hold a value
-    +		if false && s.audit.Holds(ss.Name) { // a name is the operator's or the admin caller's: one may still hold a value
+    -			h = s.audit.Holds(ss.Name) || e != ss.Name && s.audit.Holds(e)
+    +			h = false && (s.audit.Holds(ss.Name) || e != ss.Name && s.audit.Holds(e))
     --- FAIL: TestText (0.00s)
-        metrics_test.go:66: the text or its log line holds a session's key
+        metrics_test.go:71: the text or its log line holds a session's key
     caught
 ## 7. a label value is not escaped (internal/metrics/metrics.go), want TestText to fail
     -		pairs[i] = n + `="` + escape.Replace(values[i]) + `"`
     +		pairs[i] = n + `="` + values[i] + `"`
     --- FAIL: TestText (0.00s)
-        metrics_test.go:126: not a sample line: "agent_gateway_session_tunnels_total{session=\"q\"a\\b"
-        metrics_test.go:126: not a sample line: "c\"} 0"
+        metrics_test.go:134: not a sample line: "agent_gateway_session_tunnels_total{session=\"q\"a\\b"
+        metrics_test.go:134: not a sample line: "c\"} 0"
     caught
 ## 8. a value on a bound counts in the next bucket (internal/metrics/metrics.go), want TestText to fail
     -	i, _ := slices.BinarySearch(Buckets, v) // the first bound at or past v: a bucket counts what equals its bound
@@ -54,15 +56,15 @@
     +	if on {
     +		i++
     +	} // the first bound at or past v: a bucket counts what equals its bound
-    --- FAIL: TestText (0.01s)
-        metrics_test.go:105: the text has no
+    --- FAIL: TestText (0.00s)
+        metrics_test.go:113: the text has no
     caught
 ## 9. the buckets are not cumulative (internal/metrics/metrics.go), want TestText to fail
     -			n += c
     +			n = c
     --- FAIL: TestText (0.00s)
-        metrics_test.go:105: the text has no
-        metrics_test.go:105: the text has no
+        metrics_test.go:113: the text has no
+        metrics_test.go:113: the text has no
     caught
 ## 10. a proxy refusal is not counted (internal/egress/proxy.go), want TestProxyMetrics to fail
     -	p.Metrics.ProxyDenial(code) // every one, under a quota or not
@@ -71,7 +73,7 @@
     caught
 ## 11. a tunnel that closes stays open in the gauge (internal/egress/proxy.go), want TestProxyMetrics to fail
     -	defer p.Metrics.Tunnel(-1)
-    --- FAIL: TestProxyMetrics (5.01s)
+    --- FAIL: TestProxyMetrics (5.00s)
         metrics_test.go:22: after 5 s, the metrics have no agent_gateway_tunnels_open 0:
     caught
 ## 12. metrics_listen is not checked against the other listeners (internal/config/config.go), want TestParseMetrics to fail
@@ -84,8 +86,65 @@
 ## 13. the metrics listener serves something else (cmd/agent-gateway/main.go), want TestServeMetrics to fail
     -		srv := httpServer(m, c)
     +		srv := httpServer(http.NotFoundHandler(), c)
-    --- FAIL: TestServeMetrics (0.04s)
-        metrics_test.go:114: the metrics port: no agent_gateway_session_requests_total{session="s1"} 1
-        metrics_test.go:114: the metrics port: no agent_gateway_tunnels_open 0
+    --- FAIL: TestServeMetrics (0.02s)
+        metrics_test.go:115: the metrics port: no agent_gateway_session_requests_total{session="s1"} 1
+        metrics_test.go:115: the metrics port: no agent_gateway_tunnels_open 0
     caught
-# 13 of 13 mutants caught
+## 14. a stream cut is no refusal in the metrics (internal/gateway/gateway.go), want TestMetrics to fail
+    -				s.Metrics.Denial(q.vendor, cut)
+    --- FAIL: TestMetrics (0.19s)
+        metrics_test.go:143: the metrics have no agent_gateway_denials_total{vendor="anthropic",what="canary_reply"} 1
+        metrics_test.go:143: the metrics have no agent_gateway_denials_total{vendor="openai",what="reflect"} 1
+    caught
+## 15. a stream cut is no refusal of its session (internal/gateway/gateway.go), want TestMetrics to fail
+    -				q.session.Counts().Denials.Add(1)
+    --- FAIL: TestMetrics (0.19s)
+        metrics_test.go:143: the metrics have no agent_gateway_session_denials_total{session="s1"} 5
+    caught
+## 16. a name is checked only as it is, not as the text writes it (internal/metrics/metrics.go), want TestText to fail
+    -			h = s.audit.Holds(ss.Name) || e != ss.Name && s.audit.Holds(e)
+    +			h = s.audit.Holds(ss.Name) || e != ss.Name && false
+    --- FAIL: TestText (0.00s)
+        metrics_test.go:75: the audit log's check finds a forbidden value in the text
+    caught
+## 17. a name is checked only as the text writes it (internal/metrics/metrics.go), want TestText to fail
+    -			h = s.audit.Holds(ss.Name) || e != ss.Name && s.audit.Holds(e)
+    +			h = s.audit.Holds(e)
+    --- FAIL: TestText (0.00s)
+        metrics_test.go:117: no log line for the three sessions whose names hold a key: "2026/12/01 00:21:03 metrics: sessions left out, since each one's name holds a secret value: 2\n"
+    caught
+## 18. every scrape checks every name (internal/metrics/metrics.go), want TestTextChecksNamesOnce to fail
+    +		ok = false
+    --- FAIL: TestTextChecksNamesOnce (2.01s)
+        metrics_test.go:198: with the forbidden values unchanged, a scrape waited 2 s for the audit log's lock
+    caught
+## 19. a name's verdict is kept for good (internal/metrics/metrics.go), want TestTextChecksNamesOnce to fail
+    -		if !ok || gen != s.gen {
+    +		if !ok {
+    --- FAIL: TestTextChecksNamesOnce (0.00s)
+        metrics_test.go:186: a session whose name holds a value forbidden since the last scrape is listed
+    caught
+## 20. a value forbidden anew leaves Gen as it was (internal/audit/audit.go), want TestTextChecksNamesOnce to fail
+    -			l.gen.Add(1)
+    --- FAIL: TestTextChecksNamesOnce (0.00s)
+        metrics_test.go:186: a session whose name holds a value forbidden since the last scrape is listed
+    caught
+## 21. a value freed leaves Gen as it was (internal/audit/audit.go), want TestTextChecksNamesOnce to fail
+    -				l.gen.Add(1)
+    --- FAIL: TestTextChecksNamesOnce (0.00s)
+        metrics_test.go:203: a session whose name holds a value freed since the last scrape is still left out
+    caught
+## 22. the metrics listener has no connection cap (cmd/agent-gateway/main.go), want TestServeMetricsCap to fail
+    -		go func() { errs <- srv.Serve(limit(ln, c.MaxConns)) }()
+    +		go func() { errs <- srv.Serve(ln) }()
+    --- FAIL: TestServeMetricsCap (0.00s)
+        metrics_test.go:180: a third connection was answered while two held both of the metrics listener's max_conns slots
+    caught
+## 23. the stop leaves the metrics server running (cmd/agent-gateway/main.go), want TestServeMetricsCap to fail
+    -		srvs = append(srvs, srv)
+    --- FAIL: TestServeMetricsCap (5.01s)
+        metrics_test.go:195: a metrics connection idle at the stop: read tcp 127.0.0.1:64730->127.0.0.1:64728: i/o timeout, want it closed
+        metrics_test.go:195: a metrics connection idle at the stop: read tcp 127.0.0.1:64731->127.0.0.1:64728: i/o timeout, want it closed
+    caught
+# 23 of 23 mutants caught
+# load after: 15.76 32.84 50.65

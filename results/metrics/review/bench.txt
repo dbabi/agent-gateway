@@ -1,0 +1,35 @@
+# BenchmarkText: one scrape with 64 live sessions and 128 tombs, each with a key and a canary, all forbidden in the
+# audit log (#18's review). Before, every scrape asked the log's Holds about every name, under the lock that every
+# request's records wait on, and each Holds scans every forbidden value: 384 here. Now a name is checked at its first
+# scrape and again only once the forbidden values change (audit.Log.Gen), so the loop's scrapes after the first check none.
+# Apple M5 Pro, go1.26.11 darwin/arm64, a shared host; before b94084d's metrics.go and audit.go through the overlay of
+# before.txt (/tmp/agent-gateway-fix-18-review/base.json), after this branch, the commit that adds this file
+
+## before: go test -run '^$' -bench BenchmarkText -benchmem -count 5 -overlay /tmp/agent-gateway-fix-18-review/base.json ./internal/metrics/
+## load averages 37.02 31.98 46.51
+goos: darwin
+goarch: arm64
+pkg: github.com/dbabi/agent-gateway/internal/metrics
+cpu: Apple M5 Pro
+BenchmarkText-18    	     168	   7147371 ns/op	 6067315 B/op	   74443 allocs/op
+BenchmarkText-18    	     160	   6704627 ns/op	 6068970 B/op	   74444 allocs/op
+BenchmarkText-18    	     226	   5255459 ns/op	 6058122 B/op	   74437 allocs/op
+BenchmarkText-18    	     232	   5803640 ns/op	 6057389 B/op	   74436 allocs/op
+BenchmarkText-18    	     184	   6791698 ns/op	 6064175 B/op	   74441 allocs/op
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/metrics	6.363s
+
+## after: go test -run '^$' -bench BenchmarkText -benchmem -count 5 ./internal/metrics/
+## load averages 38.30 32.32 46.55
+goos: darwin
+goarch: arm64
+pkg: github.com/dbabi/agent-gateway/internal/metrics
+cpu: Apple M5 Pro
+BenchmarkText-18    	    9560	    119899 ns/op	  138647 B/op	     704 allocs/op
+BenchmarkText-18    	   11436	    103674 ns/op	  138541 B/op	     703 allocs/op
+BenchmarkText-18    	   12279	    103296 ns/op	  138505 B/op	     703 allocs/op
+BenchmarkText-18    	   12142	     98037 ns/op	  138510 B/op	     703 allocs/op
+BenchmarkText-18    	   14827	     77684 ns/op	  138420 B/op	     702 allocs/op
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/metrics	6.405s
+## load averages 36.35 32.02 46.36

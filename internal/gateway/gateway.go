@@ -800,6 +800,9 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 			}
 			if cut != "" {
 				s.alert(q, cut, "stream")
+				// a refusal too, though its 200 went out: no header names it, so it counts by its alert's reason
+				s.Metrics.Denial(q.vendor, cut)
+				q.session.Counts().Denials.Add(1)
 				abort(cut) // the agent sees a cut stream, never the bytes that held the match
 			}
 			if e > 0 {

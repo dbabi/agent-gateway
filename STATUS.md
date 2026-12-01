@@ -83,13 +83,17 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   wrote 88,008 records and 103,634 alerts, and the session's own key was served within 43 ms throughout. Evidence:
   `results/session/deny-bounds/` (12 mutants each caught) and the e2e run `results/e2e-cli/20261201T053639Z/`, which
   covers the shared listeners only.
-- **Prometheus metrics** (#18): with `metrics_listen`, a Unix socket or loopback, `GET /metrics` gives Prometheus's
-  text format: requests, refusals by `what` (every one, also those a quota keeps out of the audit log), upstream answers
-  by status with a histogram of the time to their head, reply bytes, open tunnels, waits for a body slot, and each live
-  session's requests, refusals and tunnels by its name. A test puts the session key, a decoy and a marker in a request's
-  path, query, key, beta, model and body, and in a CONNECT's key, host and TLS server name, and no label may hold one
-  or leave its closed set. Evidence: `results/metrics/` (the tests on the base, where four packages don't build and the
-  binary refuses `metrics_listen`; after the fix; 13 mutants each caught). `scripts/e2e-cli.sh` did not run for it.
+- **Prometheus metrics** (#18): with `metrics_listen`, a Unix socket or loopback, `GET /metrics` gives Prometheus's text
+  format: requests, refusals by `what` (every one, also those a quota keeps out of the audit log, and each stream cut
+  after its 200, by its alert's reason), upstream answers by status with a histogram of the time to their head, reply
+  bytes, open tunnels, waits for a body slot, and each live session's requests, refusals and tunnels by its name. A test
+  puts the session key, a decoy and a marker in a request's path, query, key, beta, model and body, and in a CONNECT's
+  key, host and TLS server name, and no label may hold one or leave its closed set. A scrape checks a session's name
+  against the audit log only after the forbidden values change, so scrapes in a loop take no lock that requests wait on:
+  with 64 live sessions and 128 tombs, one scrape took 5.3 to 7.1 ms before and takes 78 to 120 µs now. Evidence:
+  `results/metrics/` (the tests on the base, where four packages don't build and the binary refuses `metrics_listen`;
+  after the fix; the review's fixes before and after in `review/`; 23 mutants each caught) and the e2e run
+  `results/e2e-cli/20261201T072322Z/`, whose scrape counts the session's requests and refusals as its audit records do.
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks of a
   16 MiB body that still holds an escape after one JSON decode, so gets a third scan
   ([#32](https://github.com/dbabi/agent-gateway/issues/32)), run at 29 to 58 MB/s on a host at load average 47 to 69,

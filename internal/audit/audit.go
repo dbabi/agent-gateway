@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dbabi/agent-gateway/internal/canary"
@@ -25,6 +26,7 @@ type Log struct {
 	w      io.Writer
 	c      io.Closer
 	secret map[string]*forbidden
+	gen    atomic.Uint64 // the changes to secret's keys, read with no lock: see Gen
 	now    func() time.Time
 	// rotation (Open), under mu: the file's path, its bytes so far, the most it may hold (0: it never rotates) and
 	// how many old files stay
@@ -82,6 +84,7 @@ func (l *Log) Forbid(values ...string) {
 		if f == nil {
 			f = &forbidden{sc: canary.New(v)}
 			l.secret[v] = f
+			l.gen.Add(1)
 		}
 		f.n++
 	}
@@ -96,10 +99,15 @@ func (l *Log) Unforbid(values ...string) {
 		if f := l.secret[v]; f != nil {
 			if f.n--; f.n == 0 {
 				delete(l.secret, v)
+				l.gen.Add(1)
 			}
 		}
 	}
 }
+
+// Gen counts the changes to the forbidden values, a Forbid of a new one or the last Unforbid of one, and takes no lock.
+// While it stays the same, so does what Holds reports for a text, so a caller may keep that answer until then.
+func (l *Log) Gen() uint64 { return l.gen.Load() }
 
 // ErrSecret is Write's error for a record that held a forbidden value; the log got a redacted line instead.
 var ErrSecret = errors.New("audit: a record held a secret value; it was redacted")

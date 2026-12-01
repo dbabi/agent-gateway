@@ -448,21 +448,22 @@ Any other path or method gets 404. Each listener has its own cap of `caps.max_co
 | Metric | Type | Labels | What it counts |
 |---|---|---|---|
 | `agent_gateway_requests_total` | counter | `vendor`, `endpoint` | Model API requests to one of its endpoints, such as `endpoint="/v1/messages"`. A request to any other path is a refusal, `what="endpoint"`, and no request. Claude Code's `HEAD` probe is neither. |
-| `agent_gateway_denials_total` | counter | `vendor`, `what` | Model API refusals, by the `what` of their `Agent-Gateway-Denial` header. Every refusal counts, also one whose audit record a quota left out. |
+| `agent_gateway_denials_total` | counter | `vendor`, `what` | Model API refusals, by the `what` of their `Agent-Gateway-Denial` header. Every refusal counts, also one whose audit record a quota left out. So does a stream cut after its 200, which no header names, by the `reason` of its alert record: `reflect` (the real key; a reply refused for it before the head counts as `upstream`, its header's `what`), `canary_reply`, `reply_bytes`, `event_lines` or `event_bytes`. |
 | `agent_gateway_upstream_seconds` | histogram | `vendor`, `status` | The seconds from a request's send to the head of the upstream's answer, by its status, in buckets from 5 ms to 5 minutes. An upstream that never answers is a refusal, `what="upstream"`. |
 | `agent_gateway_reply_bytes_total` | counter | `vendor` | Bytes of upstream replies passed on to agents, those of a cut stream too |
 | `agent_gateway_slot_wait_seconds` | histogram | `slot` | Each wait of a request that found a body slot taken, and its seconds: one of its session's share (`share`), or one of all (`body`). A wait that runs out, for 503 `body_slots`, counts too. |
 | `agent_gateway_proxy_denials_total` | counter | `code` | Proxy refusals, by the `code` of their `Agent-Gateway-Denial` header, every one, on the shared listeners and the session sockets |
 | `agent_gateway_tunnels_open` | gauge | none | Tunnels open now: CONNECTs answered 200 and not yet closed |
 | `agent_gateway_session_requests_total` | counter | `session` | Each live session's model API requests |
-| `agent_gateway_session_denials_total` | counter | `session` | The refusals of those requests |
+| `agent_gateway_session_denials_total` | counter | `session` | The refusals of those requests, their cut streams too |
 | `agent_gateway_session_tunnels_total` | counter | `session` | Each live session's CONNECTs answered 200 |
 
 `vendor` is `anthropic` or `openai`. For a refusal of an unknown path it is the one whose error envelope the refusal uses: `openai` under `/openai/`, `anthropic` otherwise.
 Every label holds a word of a closed vocabulary, a status code or a session's name: never a key, a canary or a value a request chose, such as its model, a beta, its path or its query. A refusal's `name`, such as the model it refused, stays in its audit record.
 
 The session metrics list only the sessions live at the scrape: a session's counts end with it, so a revoke or a TTL drops its series. Every count starts at 0 at each start.
-A session whose name holds a key or canary that the audit log forbids is left out, and each scrape then logs `metrics: sessions left out, since each one's name holds a secret value: 1`.
+A session whose name holds a key or canary that the audit log forbids, as it is or as the text writes it (a line feed escaped is a backslash and an `n`), is left out, and each scrape then logs `metrics: sessions left out, since each one's name holds a secret value: 1`.
+That check takes the audit log's lock, which every request's records wait on, so a name is checked at its first scrape and again only after the forbidden values change, as an added session's values come or a tomb's go. A loop of scrapes holds up no request.
 
 Over a Unix socket:
 

@@ -607,38 +607,50 @@ Each decision, and why. Newest last.
 
 ## 2026-12-01: metrics and operations
 
-60. **Prometheus metrics on a Unix socket or loopback, in the text format written by hand** (#18). The audit log was
-    the only signal: a rate of refusals, an upstream's latency or a full pool of body slots showed only to someone who
-    read the records, and the refusals past a quota (21, 58, 59) only as counts. Now `metrics_listen`, a list in
-    `listen`'s forms, compared with every other listener (49), serves `GET /metrics` in Prometheus's text exposition
-    format, version 0.0.4; with none, the default, there are no metrics. A Unix socket gets `socket_mode`, as the model
-    API's do, and each listener has its own `max_conns` cap, as theirs do, so a local process that opens connections to
-    it holds at most that many of the gateway's file descriptors. The module takes no dependency (1), so
-    `internal/metrics` writes the format itself: each family's HELP and TYPE lines, its series sorted by their labels,
-    a histogram's buckets cumulative in increasing `le` with `+Inf` equal to `_count`, and a label's backslash, double
-    quote and line feed escaped. The families: `agent_gateway_requests_total{vendor,endpoint}`, the requests to one of
-    the model API's endpoints; `agent_gateway_denials_total{vendor,what}`, every refusal by the what of its
-    `Agent-Gateway-Denial` header, one whose record a quota left out too, so a flood the audit log only counts shows
-    here whole; `agent_gateway_upstream_seconds{vendor,status}`, a histogram of the seconds from a request's send to
-    the head of the upstream's answer; `agent_gateway_reply_bytes_total{vendor}`, the upstream bytes passed on to
-    agents, a cut stream's too; `agent_gateway_slot_wait_seconds{slot}`, each wait for a body slot found taken, one of
-    the session's share (`share`) or one of all (`body`), with its time, got the slot or not;
-    `agent_gateway_proxy_denials_total{code}`; `agent_gateway_tunnels_open`, CONNECTs answered 200 and not yet
-    closed, counted before the 200 goes out; and for each live session, `agent_gateway_session_requests_total`,
-    `_denials_total` and `_tunnels_total` by `session`. The buckets run from 5 ms to 5 minutes, since a vendor may
-    take minutes to start a long answer. A label's value is a word of a closed vocabulary (a vendor, an endpoint's
-    path, a what, a code, a slot), a status code or a session's name: never a key, a canary, or a model, beta, type,
-    path or query a request chose. A refusal's `name`, such as the model it refused, stays in its audit record. A
-    session's counts sit in its `Session` (`Counts`), made when the Store takes it, so they end with it and a scrape
-    lists only the sessions live at it: a series kept by name would outlive its session, and grow with every session
-    warmpool adds, scraped or not. A session's name is the operator's or the admin caller's, not a request's, but one
-    could still hold a value: at each scrape, a session whose name the audit log's check finds a forbidden value in
-    (`Holds`) is left out, with a stderr line that counts them and names none. A nil `Set` counts nothing, so a Server or
-    a Proxy with no metrics needs no check. Evidence: `results/metrics/` (before: four packages of the new tests do not
-    build, and the base's binary refuses `metrics_listen` as an unknown field; after; 13 mutants, each caught by a named
-    test). `scripts/e2e-cli.sh` did not run for this change, so no CLI run has scraped it. Limits: there is no
-    authentication. On a loopback port, any local process reads every live session's name and its counts; on a Unix
-    socket, `socket_mode` decides, so a mode that lets the agents' group use the gateway lets it read them too, if the
-    socket is in its reach. The latency is the upstream's time to its head, not to its last byte, which for a stream
-    the agent's request decides. A session's increments since the last scrape end with it, and every count starts at 0
-    at each start. Claude Code's `HEAD` probe is answered before any count.
+60. **Prometheus metrics on a Unix socket or loopback, in the text format written by hand** (#18). The audit log was the
+    only signal: a rate of refusals, an upstream's latency or a full pool of body slots showed only to someone who read
+    the records, and the refusals past a quota (21, 58, 59) only as counts. Now `metrics_listen`, a list in `listen`'s
+    forms, compared with every other listener (49), serves `GET /metrics` in Prometheus's text exposition format,
+    version 0.0.4; with none, the default, there are no metrics. A Unix socket gets `socket_mode`, as the model API's
+    do, and each listener has its own `max_conns` cap, as theirs do, so a local process that opens connections to it
+    holds at most that many of the gateway's file descriptors, and the stop closes them (`TestServeMetricsCap`). The
+    module takes no dependency (1), so `internal/metrics` writes the format itself: each family's HELP and TYPE lines,
+    its series sorted by their labels, a histogram's buckets cumulative in increasing `le` with `+Inf` equal to
+    `_count`, and a label's backslash, double quote and line feed escaped. The families:
+    `agent_gateway_requests_total{vendor,endpoint}`, the requests to one of the model API's endpoints;
+    `agent_gateway_denials_total{vendor,what}`, every refusal by the what of its `Agent-Gateway-Denial` header, one
+    whose record a quota left out too, so a flood the audit log only counts shows here whole, and every stream cut after
+    its 200, by the reason of its alert record, since no header names it: a decoy or the real key caught in a stream,
+    the way Claude Code and Codex read every turn, is `canary_reply` or `reflect` here, as in its alert, while a reply
+    refused for the real key before its head is `upstream`, its header's what;
+    `agent_gateway_upstream_seconds{vendor,status}`, a histogram of the seconds from a request's send to the head of the
+    upstream's answer; `agent_gateway_reply_bytes_total{vendor}`, the upstream bytes passed on to agents, a cut stream's
+    too; `agent_gateway_slot_wait_seconds{slot}`, each wait for a body slot found taken, one of the session's share
+    (`share`) or one of all (`body`), with its time, got the slot or not; `agent_gateway_proxy_denials_total{code}`;
+    `agent_gateway_tunnels_open`, CONNECTs answered 200 and not yet closed, counted before the 200 goes out; and for
+    each live session, `agent_gateway_session_requests_total`, `_denials_total`, its cut streams too, and
+    `_tunnels_total` by `session`. The buckets run from 5 ms to 5 minutes, since a vendor may take minutes to start a
+    long answer. A label's value is a word of a closed vocabulary (a vendor, an endpoint's path, a what, a code, a
+    slot), a status code or a session's name: never a key, a canary, or a model, beta, type, path or query a request
+    chose. A refusal's `name`, such as the model it refused, stays in its audit record. A session's counts sit in its
+    `Session` (`Counts`), made when the Store takes it, so they end with it and a scrape lists only the sessions live at
+    it: a series kept by name would outlive its session, and grow with every session warmpool adds, scraped or not. A
+    session's name is the operator's or the admin caller's, not a request's, but one could still hold a value: a session
+    whose name the audit log's check finds a forbidden value in (`Holds`), as it is or as the text writes it, is left
+    out, with a stderr line at each scrape that counts them and names none. The text writes a line feed as a backslash
+    and an `n`, a letter a value may hold, so a name may hold one only once escaped. The check takes the log's lock,
+    which every request's records wait on, and scans every forbidden value for each name: with 64 live sessions and 128
+    tombs a scrape took 5.3 to 7.1 ms, and any local process, with no key, could scrape in a loop on `max_conns`
+    connections and slow every request's records. So a name is checked at its first scrape and again only once the
+    forbidden values change (`audit.Log.Gen`, which takes no lock), and the same scrape takes 78 to 120 µs
+    (`results/metrics/review/bench.txt`) and returns while a record's write holds the lock (`TestTextChecksNamesOnce`).
+    A nil `Set` counts nothing, so a Server or a Proxy with no metrics needs no check. Evidence: `results/metrics/`
+    (before: four packages of the new tests do not build, and the base's binary refuses `metrics_listen` as an unknown
+    field; after; 23 mutants, each caught by a named test, 10 of them for the review's fixes, whose tests are in
+    `review/` before and after) and the e2e run `results/e2e-cli/20261201T072322Z/`, which scrapes the metrics once both
+    CLIs are done: they count the session's 9 requests and 4 refusals, as its audit records do, and hold no key. Limits:
+    there is no authentication. On a loopback port, any local process reads every live session's name and its counts; on
+    a Unix socket, `socket_mode` decides, so a mode that lets the agents' group use the gateway lets it read them too,
+    if the socket is in its reach. The latency is the upstream's time to its head, not to its last byte, which for a
+    stream the agent's request decides. A session's increments since the last scrape end with it, and every count starts
+    at 0 at each start. Claude Code's `HEAD` probe is answered before any count.

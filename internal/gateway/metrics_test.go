@@ -13,11 +13,12 @@ import (
 	"github.com/dbabi/agent-gateway/internal/schema"
 )
 
-// TestMetrics: the metrics count each request to an endpoint, each refusal by its what, each upstream answer by its
-// status with the time to its head, the reply bytes the agent got, each wait for a body slot, and each session's
-// requests and refusals by its name (#18). No label holds a key, a canary or a value the request chose: the requests
-// put the session key, a decoy and a marker in the path, the query, the key header, a beta, the model and the body,
-// and every label's value must be one of that label's closed set.
+// TestMetrics: the metrics count each request to an endpoint, each refusal by its what, each stream cut after its 200
+// by its alert's reason, each upstream answer by its status with the time to its head, the reply bytes the agent got,
+// each wait for a body slot, and each session's requests and refusals, its cut streams too, by its name (#18). No
+// label holds a key, a canary or a value the request chose: the requests put the session key, a decoy and a marker in
+// the path, the query, the key header, a beta, the model and the body, and every label's value must be one of that
+// label's closed set.
 func TestMetrics(t *testing.T) {
 	var m *metrics.Set
 	e := newEnv(t, func(s *Server) {
@@ -41,6 +42,9 @@ func TestMetrics(t *testing.T) {
 		{"/anthropic/v1/messages", stream(msg("MODE:cut-stream")), 200}, // broken upstream: the bytes before the break count
 		{"/anthropic/v1/messages", msg("MODE:status-429"), 429},         // the upstream's own answer, passed on: no refusal
 		{"/openai/v1/responses", openai("/openai/v1/responses", "hi"), 200},
+		// cut after the 200, for a decoy and for the real key: refusals too, though no header names them
+		{"/anthropic/v1/messages", stream(msg("MODE:canary-decoy-stream")), 200},
+		{"/openai/v1/chat/completions", stream(openai("/openai/v1/chat/completions", "MODE:chat-content-key-stream")), 200},
 	} {
 		status, n := read(e.post(t, k.path, k.body, nil))
 		if status != k.status {
@@ -91,9 +95,9 @@ func TestMetrics(t *testing.T) {
 	pw.Write([]byte(b[:len(b)-1]))
 	until("the first body holds no body slot", func() bool { return len(e.server.bodies) == 1 })
 	go send(strings.NewReader(b))
-	// s1's tenth request: the 5 above, the 3 refusals of s1, and these two
+	// s1's twelfth request: the 7 above, the 3 refusals of s1, and these two
 	until("the second request has not come", func() bool {
-		return strings.Contains(string(m.Text()), `agent_gateway_session_requests_total{session="s1"} 10`+"\n")
+		return strings.Contains(string(m.Text()), `agent_gateway_session_requests_total{session="s1"} 12`+"\n")
 	})
 	time.Sleep(100 * time.Millisecond) // it waits for the share now
 	pw.Write([]byte(b[len(b)-1:]))
@@ -116,21 +120,24 @@ func TestMetrics(t *testing.T) {
 	}
 	t.Logf("the metrics:\n%s", text)
 	for _, want := range []string{
-		`agent_gateway_requests_total{vendor="anthropic",endpoint="/v1/messages"} 10`, // the 404s are refusals, not requests
+		`agent_gateway_requests_total{vendor="anthropic",endpoint="/v1/messages"} 11`, // the 404s are refusals, not requests
+		`agent_gateway_requests_total{vendor="openai",endpoint="/v1/chat/completions"} 1`,
 		`agent_gateway_requests_total{vendor="openai",endpoint="/v1/responses"} 1`,
 		`agent_gateway_denials_total{vendor="anthropic",what="beta_header"} 1`,
 		`agent_gateway_denials_total{vendor="anthropic",what="canary"} 1`,
+		`agent_gateway_denials_total{vendor="anthropic",what="canary_reply"} 1`,
 		`agent_gateway_denials_total{vendor="anthropic",what="endpoint"} 2`,
 		`agent_gateway_denials_total{vendor="anthropic",what="model"} 1`,
 		`agent_gateway_denials_total{vendor="anthropic",what="session"} 1`,
-		`agent_gateway_upstream_seconds_count{vendor="anthropic",status="200"} 5`,
+		`agent_gateway_denials_total{vendor="openai",what="reflect"} 1`,
+		`agent_gateway_upstream_seconds_count{vendor="anthropic",status="200"} 6`,
 		`agent_gateway_upstream_seconds_count{vendor="anthropic",status="429"} 1`,
-		`agent_gateway_upstream_seconds_count{vendor="openai",status="200"} 1`,
+		`agent_gateway_upstream_seconds_count{vendor="openai",status="200"} 2`,
 		fmt.Sprintf(`agent_gateway_reply_bytes_total{vendor="anthropic"} %d`, got["anthropic"]),
 		fmt.Sprintf(`agent_gateway_reply_bytes_total{vendor="openai"} %d`, got["openai"]),
 		`agent_gateway_slot_wait_seconds_count{slot="share"} 1`,
-		`agent_gateway_session_requests_total{session="s1"} 10`,
-		`agent_gateway_session_denials_total{session="s1"} 3`, // the 401 and the 404s are no session's
+		`agent_gateway_session_requests_total{session="s1"} 12`,
+		`agent_gateway_session_denials_total{session="s1"} 5`, // the 2 cuts; the 401 and the 404s are no session's
 		`agent_gateway_session_tunnels_total{session="s1"} 0`,
 	} {
 		if !strings.Contains(text, want+"\n") {

@@ -42,6 +42,13 @@ type Set struct {
 
 	mu   sync.Mutex
 	fams [families]family
+
+	// whether each live session's name holds a value the audit log forbids, as of the log's Gen gen. A name is checked
+	// again only once the forbidden values change, so a scrape takes the log's lock, which every request's records
+	// wait on, only then. Under hmu, not mu, which every count takes.
+	hmu  sync.Mutex
+	held map[string]bool
+	gen  uint64
 }
 
 // family is one metric: its name, its type, its help, its label names, and a series for each set of label values.
@@ -59,13 +66,13 @@ type series struct {
 }
 
 // New is a Set whose text lists each live session of sessions with its counts (session.Counts), unless its name holds
-// a value al forbids.
+// a value al forbids, as it is or escaped as the text writes it.
 func New(sessions *session.Store, al *audit.Log) *Set {
 	s := &Set{sessions: sessions, audit: al, fams: [families]family{
 		requests: {name: "agent_gateway_requests_total", typ: "counter", labels: []string{"vendor", "endpoint"},
 			help: "Model API requests to one of its endpoints."},
 		denials: {name: "agent_gateway_denials_total", typ: "counter", labels: []string{"vendor", "what"},
-			help: "Model API refusals, by the what of their Agent-Gateway-Denial header."},
+			help: "Model API refusals, by the what of their Agent-Gateway-Denial header, and streams cut, by the reason of their alert."},
 		upstream: {name: "agent_gateway_upstream_seconds", typ: "histogram", labels: []string{"vendor", "status"},
 			help: "Seconds from a model request's send to the head of the upstream's answer, by its status."},
 		replyBytes: {name: "agent_gateway_reply_bytes_total", typ: "counter", labels: []string{"vendor"},
@@ -154,7 +161,8 @@ func (f *family) at(values []string) *series {
 var escape = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 
 // Text is every metric in the text exposition format: each family's HELP and TYPE lines, then its series sorted by
-// their labels. The sessions' families list each session live now, by name: its counts live and end with it.
+// their labels. The sessions' families list each session live now, by name: its counts live and end with it. A name is
+// checked against the audit log's forbidden values at its first scrape and after each change to them, not at every one.
 func (s *Set) Text() []byte {
 	var b strings.Builder
 	s.mu.Lock()
@@ -171,8 +179,17 @@ func (s *Set) Text() []byte {
 			help: "The session's proxy tunnels: its CONNECTs answered 200."},
 	}
 	left := 0
+	s.hmu.Lock()
+	gen, held := s.audit.Gen(), map[string]bool{} // Gen first: a change during the checks shows at the next scrape
 	for _, ss := range s.sessions.All() {
-		if s.audit.Holds(ss.Name) { // a name is the operator's or the admin caller's: one may still hold a value
+		h, ok := s.held[ss.Name]
+		if !ok || gen != s.gen {
+			// a name is the operator's or the admin caller's: one may still hold a value, as it is or as the text has it
+			// (a line feed escaped is a backslash and an n, a letter a value may hold)
+			e := escape.Replace(ss.Name)
+			h = s.audit.Holds(ss.Name) || e != ss.Name && s.audit.Holds(e)
+		}
+		if held[ss.Name] = h; h {
 			left++
 			continue
 		}
@@ -181,6 +198,8 @@ func (s *Set) Text() []byte {
 			own[i].at([]string{ss.Name}).v = float64(n)
 		}
 	}
+	s.held, s.gen = held, gen
+	s.hmu.Unlock()
 	if left > 0 {
 		log.Printf("metrics: sessions left out, since each one's name holds a secret value: %d", left)
 	}
