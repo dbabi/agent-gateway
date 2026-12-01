@@ -4,8 +4,8 @@ What agent-gateway protects, who attacks it and what they want, where it trusts 
 proves each check, and what it does not stop. Every claim here was checked against the code on `main` at 66ba12b
 (2026-12-01). [Security Model](wiki/Security-Model.md) has each check in full, [How It Works](wiki/How-It-Works.md) the
 code behind it, and [DECISIONS.md](../DECISIONS.md) the reasons. Update this page and the Security Model together.
-`TestThreatModel` ([threatmodel_test.go](threatmodel_test.go)) fails if this page names a test that does not exist or
-links a file that is not there.
+`TestThreatModel` ([threatmodel_test.go](threatmodel_test.go)) fails if this page links a file that is not there, or
+names a test that no package declares, that two packages declare, or that [Testing](wiki/Testing.md) does not name.
 
 agent-gateway is v0. It has run only on loopback, with fake keys and stand-in upstreams, never against the real vendors
 ([#21]). Do not use it to protect anything that matters yet ([SECURITY.md](../SECURITY.md)).
@@ -20,8 +20,9 @@ To run a test this page names, from the repo root: `go test -race -count=1 -run 
    opens only to an allowlisted `host:port`, at a public address that is not the box's own, and carries only TLS that
    names that host.
 3. **The session keys and canaries.** A session key is the agent's only credential, and it works only on this
-   gateway. It is also a canary, and so is each decoy in a session's `canaries`: one that turns up in a request or a
-   reply is a sign of an attempt to move a credential.
+   gateway. It is also a canary, and so is each decoy in a session's `canaries`: one that turns up in that session's
+   requests or replies is a sign of an attempt to move a credential. Another session's values are not looked for there
+   ([By design](#by-design)).
 4. **The audit log.** One JSON line per decision, written before the request or tunnel it allows, with no secret
    value in it.
 5. **Service for every session.** No session, and no client without a key, may stall the others or fill the disk.
@@ -33,7 +34,7 @@ To run a test this page names, from the repo root: `go test -race -count=1 -run 
 | The agent, steered by a prompt injection. This is the most likely attacker. Every tool and package the agent runs counts as the agent. | The model API and the proxy, with its session key | G1 to G6, G9 |
 | A broken or hostile upstream: a vendor, or a `base_url` that is not one | Its replies | G1, G7 |
 | Another process or user on the box, with no session key | A loopback port, which any local process can reach, or a Unix socket its uid or group may open | G6, G9 |
-| A guest that holds another session's key or canary, such as one saved in a microVM template | Its own session's sockets | G8 |
+| A guest that holds another session's key or canary, such as one saved in a microVM template | Its own session's sockets | G8, and G2 with the other session's values, which no check looks for ([By design](#by-design)) |
 | Someone on the network | DNS answers, and the path to the vendors and the registries | G1, G4 |
 
 ## Attacker goals
@@ -66,7 +67,7 @@ To run a test this page names, from the repo root: `go test -race -count=1 -run 
 | Other local processes | Connections to a loopback port, or to a Unix socket their uid or group may open | No | The session key on every request and `CONNECT`. Socket modes that are never open to others. Caps per listener and per session. A bound on the records of refusals made before a session is known. |
 | The admin socket | `session.add`, `session.revoke` and `session.list`, one JSON line each way | A peer whose uid is in `admin_uids`, which may add any session. No other peer. | Linux only. Mode `0600`, whatever `socket_mode` says. The peer's `SO_PEERCRED` uid must be in `admin_uids`, which has no default, and any other peer gets no reply. An added key and its canaries get the config's checks, and a reply names a value only by its index. |
 | Relay to a session's own sockets | One session's requests and `CONNECT`s, on its `gw.sock` and `proxy.sock`, one request per connection | The relay's uid, in `relay_uids`, to bring that session's traffic only | Linux only. A `0700` dir and `0600` sockets. The peer's uid must be in `relay_uids`. Only that session's key, while it is live. Quotas on the records of its refusals and alerts. |
-| Gateway to its audit log and stderr | One record per decision, and log lines | The file system that holds them | A file of mode `0600`, opened for append. A line that holds a secret is redacted. No `allow` record, no request or tunnel. |
+| Gateway to its audit log and stderr | One record per decision, and log lines | The file system that holds them | A file created `0600` if it is missing, and opened for append: one already there keeps its mode. A line that holds a secret is redacted. No `allow` record, no request or tunnel. |
 
 ## Mitigations, and the test that proves each
 
@@ -81,7 +82,7 @@ key or canary.
 |---|---|
 | The agent never holds a real key. The gateway reads each one at start, from `key_env` or `key_file`. A session key or canary that is a real key is refused, in the config and on the admin socket, and a real key sent as a session key gets `401 session`. | `TestParseRefuses`, `TestStoreAdd`, `TestRefusals`, `TestSessionSocket` |
 | The key goes only in its own vendor's auth header: `x-api-key` for Anthropic, `Authorization: Bearer` for OpenAI. The agent's own auth headers and cookies never go upstream, nor does any header off a short list. An upstream is HTTPS, unless its host is in `unsafe_test_hosts`. | `TestForward`, `TestCrossVendorBetaDropped`, `TestServe`, `TestParseRefuses` |
-| A `401` or `403` from the upstream becomes the gateway's own `502 upstream`, with no upstream byte. | `TestUpstreamAuth` |
+| A `401` or `403` from the upstream becomes the gateway's own `502 upstream`, with no upstream byte. | `TestUpstreamAuth`, `TestReplyChecks` |
 | A reply that carries the real key is refused (`502 upstream`), or its stream is cut, with an alert. The key is found raw, in base64, percent-encoded, in hex, and in every form the canary scan reads. The checks read the headers, names and values, also split across two; a buffered body as sent and with its JSON escapes decoded once and twice; and a stream raw, as the text its deltas join into, and as each event's JSON decodes. While that text ends in the start of the key, events are held back. | `TestReplyChecks`, `TestMatcher`, `FuzzMatcher`, `TestStreamHeldThenReleased`, `TestSSEText`, `TestUnescapeJSON` |
 | A reply that the agent could read otherwise than the checks do is refused: compressed, with two encodings or two types, with a charset other than UTF-8, or a buffered body that holds a NUL byte or is not UTF-8. | `TestReplyChecks` |
 | No real key reaches the audit log or stderr. The log refuses a line that holds one, and a log line about an upstream error that quotes one leaves out its text. | `TestForbid`, `TestUpstreamErrorNotLogged` |
@@ -115,7 +116,7 @@ key or canary.
 | The proxy takes only `CONNECT`, with the session key as the `Proxy-Authorization` Basic password or Bearer token. | `TestProxyRefusals`, `TestProxyKey` |
 | The exact `host:port` must be in `proxy.allow`, with a host name of two labels or more: no IP literal, wildcard or trailing dot. The vendors' API hosts are refused, on the proxy and in `proxy.allow`. | `TestProxyRefusals`, `TestParseEntry`, `TestParseRefuses` |
 | The gateway resolves the name itself, with a final dot, so no search domain answers for it. Every answer must be public: IPv4 outside the special-purpose ranges, IPv6 in `2000::/3` and outside them, or under NAT64 with a public IPv4 address in it. No answer may be one of the box's own addresses, in the network of one of its global ones, or in `deny_prefixes`. One answer that fails refuses the whole name. | `TestCheckAddr`, `TestCheckAddrIPv6Reserved`, `TestAddrs`, `TestRootedLookup`, `TestAddrsOwn`, `TestAddrsDeny`, `TestOwnAddrs`, `TestProxyRefusals` |
-| The dial goes only to the checked addresses, as IP literals, so an answer that changes after the check (DNS rebinding) is never dialed. The vendors' requests use the same dialer, and a `base_url` host must be a name. | `TestDial`, `TestCheckRejectsUnservable` |
+| The dial goes only to the checked addresses, as IP literals, so an answer that changes after the check (DNS rebinding) is never dialed. The vendors' requests use the same dialer, and a `base_url` host must be a name. | `TestDial`, `TestServe`, `TestCheckRejectsUnservable` |
 | The tunnel's first record must be one TLS ClientHello whose one server name is the `CONNECT` host, and so must the second one that a HelloRetryRequest asks for. An Encrypted ClientHello, plain HTTP and any other protocol get `403 sni_mismatch`. | `TestSNIMismatchRefused`, `TestSNIHelloRetry`, `TestHelloSNI`, `FuzzHelloSNI`, `TestProxyTunnel` |
 | A `connect` record goes to the audit log before the tunnel opens. If it can't be written, the `CONNECT` gets `503 audit_unavailable`, and no byte goes up. | `TestProxyAuditDown`, `TestProxyTunnel` |
 
@@ -132,7 +133,7 @@ key or canary.
 | A session has at most `caps.session_requests` requests in flight (`429 session_requests`) and `caps.session_conns` tunnels (`429 session_conns`). | `TestSessionRequests`, `TestProxyCaps` |
 | At most `caps.max_bodies` bodies are read and checked at once, their canary scans included, and a session holds at most half of them. A wait for one ends in a retryable `503 body_slots`. A panic gives its slots back, and a session added later gets its share. | `TestCrossSessionBodySlots`, `TestBodySlotWait`, `TestBodyTimeoutFromArrival`, `TestCanaryScanUnderBodyCap`, `TestBodySlotReleasedOnPanic`, `TestAddedSession` |
 | A body is capped as sent and gunzipped, must arrive within `caps.body_timeout_s`, and holds at most 64 levels and 262,144 JSON values. A reply is capped too. A cap past its most is refused, so none can overflow into no cap. | `TestCaps`, `TestRefusals`, `TestCapOverflowRejected` |
-| A model-API listener serves at most `caps.max_conns` connections at once. A refusal before the body is read closes its connection, so a body held back holds no slot. | `TestLimit`, `TestWithheldBodyFreesSlot` |
+| A model-API listener serves at most `caps.max_conns` connections at once. A refusal before the body is read closes its connection, so a body held back holds no slot. | `TestLimit`, `TestWithheldBodyFreesSlot`, `TestDenyFloodBounded` |
 | On the shared listeners, the records of the model API's refusals made before a session is known, and apart those of the proxy's refusals with no session, come 10 at once and then 10 a second. Past that, a refusal is only counted, in one record a second, and a known session's refusal always gets its own. On a session's own sockets, the records of its refusals, and apart those of its alerts and canary refusals, come 10 at once and then 1 a second. | `TestDenyFloodBounded`, `TestSessionDenyNotSuppressed`, `TestProxyRefusalQuota`, `TestServe`, `TestSessionDenyBounds`, `TestSessionSocketCanary`, `TestProxySessionSocketQuotas`, `TestQuota` |
 | A proxy connection takes a slot only once its key checks out, and has 5 s to send its head. Past `caps.max_conns` connections that wait for theirs, a new one closes the oldest. With `proxy.require_session: false`, connections with no key take slots of their own. A tunnel in which no byte moves for `caps.proxy_idle_s` closes. | `TestUnauthDoesNotStarve`, `TestHeadWait`, `TestKeylessOwnPool`, `TestProxyCaps` |
 | An accept error such as EMFILE is tried again, and a listener that stops takes no other with it. | `TestServeRetriesEMFILE`, `TestListenerStops` |
@@ -152,7 +153,7 @@ key or canary.
 |---|---|
 | On a session's own `gw.sock` and `proxy.sock`, only that session's key works, while it is live. Another session's key or canary, live or in its tomb, gets `403 wrong_session` and an `alert` record that names both sessions, and the 403 names neither. | `TestSessionSockets`, `TestSessionSocket`, `TestProxySessionSocket`, `TestOwner` |
 | A revoke, or a TTL that runs out, refuses the key at once, before any sweep. On the session's own sockets, a revoke closes both sockets and every connection on them before it is acked. | `TestStoreRevoke`, `TestStoreTTL`, `TestAdmin`, `TestAddedSession`, `TestSessionSockets` |
-| A session's sockets are `0600`, in a `0700` dir, and hand on a connection only from a peer whose uid is in `relay_uids`. Any other peer gets no byte back. | `TestSessionSockets`, `TestParseSessionDir` |
+| A session's sockets are `0600`, in a `0700` dir, and hand on a connection only from a peer whose uid is in `relay_uids`. Any other peer, or one whose uid can't be read, gets no byte back. | `TestSessionSockets`, `TestParseSessionDir` |
 | An ended session's key and canaries stay taken for an hour, so no new session can be added with them. | `TestStoreRevoke`, `TestStoreTTL` |
 
 ### G9: take over the gateway
@@ -160,12 +161,12 @@ key or canary.
 | Mitigation | Tests |
 |---|---|
 | Every listener is a Unix socket or a loopback IP literal, checked in the config and again at bind. `0.0.0.0`, LAN addresses and even `localhost` are refused. `agent-gateway forward` listens on loopback only. | `TestParseRefuses`, `TestBind`, `TestRun` |
-| A Unix socket is made under umask `0177`, then set to `socket_mode`, which is never open to others and must let its owner connect, and its group too if it has a group bit. No listener may be named twice. | `TestServe`, `TestBind`, `TestParseRefuses`, `TestCheckRejectsUnservable`, `TestDuplicateListeners` |
+| A Unix socket is set to `socket_mode`, which is never open to others and must let its owner connect, and its group too if it has a group bit. No listener may be named twice. | `TestServe`, `TestBind`, `TestParseRefuses`, `TestCheckRejectsUnservable`, `TestDuplicateListeners` |
 | A request with no session key, a wrong one or a real one gets `401 session`, and a `CONNECT` gets `407 proxy_auth`. | `TestRefusals`, `TestProxyRefusals` |
 | The admin socket is `0600` whatever `socket_mode` says, and answers only a peer whose `SO_PEERCRED` uid is in `admin_uids`, which has no default. Any other peer, or one whose uid can't be read, gets no reply. | `TestAdmin`, `TestAdminPeer`, `TestPeerUID`, `TestParseAdmin`, `TestParseRefuses` |
 | An added key and its canaries get the config's checks: 24 to 512 URL-safe characters, used by no live session and no tomb, and no real key. No reply or error quotes a value. | `TestStoreAdd`, `TestStoreRefuses`, `TestAdmin` |
-| No record holds a key or canary. The log refuses a line that holds one, raw, JSON-escaped, split by other bytes, in base64 or in hex, and writes an `audit_redacted` line in its place. A refusal leaves out the part of the request that holds one, and a log line about an error that quotes one leaves out its text. | `TestForbid`, `TestSplitSecretNotLogged` (in `internal/audit` and `internal/gateway`), `TestUnforbid`, `TestPtrNoCanaryLeak`, `TestBadChunkDenied`, `TestUpstreamErrorNotLogged`, `TestAdmin` |
-| No record, no action: a request whose `allow` record can't be written gets `503 audit_unavailable` and goes nowhere, and so does a tunnel. The log is a file of mode `0600`, opened for append. | `TestAuditDown`, `TestProxyAuditDown`, `TestRotateFailClosed`, `TestOpen` |
+| No record holds a key or canary. The log refuses a line that holds one, raw, JSON-escaped, split by other bytes, in base64 or in hex, and writes an `audit_redacted` line in its place. A refusal leaves out the part of the request that holds one, and a log line about an error that quotes one leaves out its text. | `TestForbid`, `TestSplitSecretNotLogged`, `TestUnforbid`, `TestPtrNoCanaryLeak`, `TestPtrSplitKeyNotLogged`, `TestBadChunkDenied`, `TestUpstreamErrorNotLogged`, `TestAdmin` |
+| No record, no action: a request whose `allow` record can't be written gets `503 audit_unavailable` and goes nowhere, and so does a tunnel. The log is created `0600` if it is missing, and opened for append. | `TestAuditDown`, `TestProxyAuditDown`, `TestRotateFailClosed`, `TestOpen` |
 
 ### Mitigations that no test proves
 
@@ -177,6 +178,7 @@ key or canary.
 | A route's path with another method gets `404 endpoint`. The tests send other paths and queries, never another method. | `serve` in [internal/gateway/gateway.go](../internal/gateway/gateway.go) |
 | `conversation` and `prompt` are refused by the check that refuses `container`, with no case of their own. `FuzzValidate` checks that nothing it passes holds one, but a plain `go test` runs only its seeds. | `never` in [internal/schema/schema.go](../internal/schema/schema.go) |
 | A `session_dir`, or a session's dir in it, that is a symlink, another uid's, or open to its group or others is refused. | `checkDir` in [cmd/agent-gateway/sockets.go](../cmd/agent-gateway/sockets.go) |
+| A Unix socket is made under umask `0177`, so it is never open to others before its mode is set. | `bind` in [cmd/agent-gateway/main.go](../cmd/agent-gateway/main.go) |
 | Request headers past 64 KiB or 30 s end the connection, and so does an admin request line past 64 KiB. | `httpServer` in [cmd/agent-gateway/main.go](../cmd/agent-gateway/main.go), `maxLine` in [cmd/agent-gateway/admin.go](../cmd/agent-gateway/admin.go) |
 
 ## Known limits
@@ -203,6 +205,7 @@ key or canary.
 |---|---|
 | No process sandboxing. Root, or any process that runs as the gateway's uid, can read the real keys from its environment, its `key_file` or its memory. An agent with a network path of its own skips the proxy. | Run the agent as another uid, or in another container with `--network none`, as the Docker quickstart does. |
 | The canary scan is a detection aid. Only the configured values are canaries, and any other secret the agent can read goes to the vendor as text. A cipher, compression, a reversed string, or other letters or digits between a canary's pieces hide it. | Keep real secrets out of the agent's reach. Treat a hit as an attempt. A miss proves nothing. |
+| The canary scans of a request and its reply look for that request's own session's key and decoys only. Another session's, in a body or a forwarded header, goes through with no refusal and no alert, on a shared listener and on a session's own `gw.sock` alike: only as the request's own key does a session's socket refuse it (`403 wrong_session`). So a guest that holds another session's values, such as ones saved in a microVM template, can send them to the vendor unseen. | Mint a new key and new decoys for every session, and save none where another session's guest can read it. |
 | The proxy reads only each ClientHello and the server's answer to it, and never terminates TLS. No canary scan runs on a tunnel, and an HTTP `Host` header for another site behind the same CDN (domain fronting) is that CDN's call. Every tunnel must carry TLS with a server name, so SSH or plain HTTP can't use one. | Keep `proxy.allow` short, with TLS ports only. |
 | In a stream, the bytes before a canary, and the part of the real key before a form that only the canary scan reads, such as wrapped base64 or spaced hex, may reach the agent before the cut. The raw key, and its base64, percent-encoding and hex in one piece and one case, never pass in part. | Read the `alert` records. |
 | The joined stream view joins every delta in the order it comes, while an SDK keeps each block's and field's text apart. Text the SDK keeps apart, put between two parts of a key, hides the key from the view. It takes a broken or hostile upstream. | Keep `base_url` on the vendors' own endpoints. |

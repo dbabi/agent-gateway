@@ -23,3 +23,23 @@ shellcheck: ok
 # exit 0, no output
 # go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...   (from the module cache)
 # exit 0, no output
+
+# scripts/check.sh, again after the review's fixes: this branch at 730acf0, with that change's files (review.txt).
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 30.08 24.37 30.37 (after the run)
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	18.255s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.653s
+ok  	github.com/dbabi/agent-gateway/docs	1.947s
+ok  	github.com/dbabi/agent-gateway/internal/audit	4.426s
+ok  	github.com/dbabi/agent-gateway/internal/canary	8.072s
+ok  	github.com/dbabi/agent-gateway/internal/config	2.212s
+ok  	github.com/dbabi/agent-gateway/internal/egress	15.535s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	29.585s
+ok  	github.com/dbabi/agent-gateway/internal/schema	10.176s
+ok  	github.com/dbabi/agent-gateway/internal/session	3.263s
+shellcheck: ok
+
+# staticcheck, the same three ways as above: staticcheck ./..., GOOS=linux staticcheck ./..., and
+# GOPROXY=file://$HOME/go/pkg/mod/cache/download go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+# exit 0, no output, each

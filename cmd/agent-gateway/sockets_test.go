@@ -27,10 +27,11 @@ import (
 // other listener. hello lists session_sockets. Each session.add acks once the session's gw.sock and proxy.sock listen,
 // at mode 0600 in a 0700 dir. On wp-alpha's sockets, its key is served, one request per connection, and wp-bravo's key
 // or canary gets 403 wrong_session; a minted key and the real key get 401, and 407 on the proxy. A peer outside
-// relay_uids gets its connection closed with no byte, and the socket then serves the next peer. wp-alpha's revoke acks
-// only once both sockets and the dir are gone, and its open tunnel and its request in flight are cut. Its key on
-// wp-bravo's socket then gets 403 wrong_session, as a dead session's. A session with a TTL loses its sockets at the
-// sweep after it. At the stop, wp-bravo's sockets are unlinked, and the audit log holds the alerts and no key.
+// relay_uids, or one whose uid can't be read, gets its connection closed with no byte, and the socket then serves the
+// next peer. wp-alpha's revoke acks only once both sockets and the dir are gone, and its open tunnel and its request
+// in flight are cut. Its key on wp-bravo's socket then gets 403 wrong_session, as a dead session's. A session with a
+// TTL loses its sockets at the sweep after it. At the stop, wp-bravo's sockets are unlinked, and the audit log holds
+// the alerts and no key.
 func TestSessionSockets(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "agent-gateway-test-") // a Unix socket path must stay under 104 bytes
 	if err != nil {
@@ -45,10 +46,15 @@ func TestSessionSockets(t *testing.T) {
 	t.Cleanup(reg.Close)
 	regPort := reg.Listener.Addr().(*net.TCPAddr).Port
 	uid := uint32(os.Getuid())
-	var refuse atomic.Bool // a peer outside relay_uids; the admin connection is checked once, before any refusal
+	// a peer to refuse: 1, one outside relay_uids; 2, one whose uid can't be read, though it comes with an allowed
+	// one, as peerUID's error off Linux comes with uid 0. The admin connection is checked once, before any refusal.
+	var refuse atomic.Int32
 	fakePeer(t, func(net.Conn) (uint32, error) {
-		if refuse.Load() {
+		switch refuse.Load() {
+		case 1:
 			return uid + 1, nil
+		case 2:
+			return uid, errors.New("no SO_PEERCRED")
 		}
 		return uid, nil
 	})
@@ -199,23 +205,26 @@ func TestSessionSockets(t *testing.T) {
 			t.Errorf("%s on wp-alpha's proxy.sock: %d %q, want %d %q", tc.what, status, denial, tc.status, tc.denial)
 		}
 	}
-	// a peer outside relay_uids: closed with no byte back, and the socket serves the next peer
-	refuse.Store(true)
-	for _, which := range []string{"gw.sock", "proxy.sock"} {
-		pc, err := net.Dial("unix", sock("wp-alpha", which))
-		if err != nil {
-			t.Fatal(err)
+	// a peer outside relay_uids, and one whose uid can't be read: closed with no byte back, and the socket serves the
+	// next peer
+	for r, who := range map[int32]string{1: "a peer outside relay_uids", 2: "a peer whose uid can't be read"} {
+		refuse.Store(r)
+		for _, which := range []string{"gw.sock", "proxy.sock"} {
+			pc, err := net.Dial("unix", sock("wp-alpha", which))
+			if err != nil {
+				t.Fatal(err)
+			}
+			io.WriteString(pc, req) // it may fail: the gateway may have closed already
+			pc.SetReadDeadline(time.Now().Add(5 * time.Second))
+			b, err := io.ReadAll(pc)
+			var ne net.Error
+			if len(b) != 0 || errors.As(err, &ne) && ne.Timeout() {
+				t.Errorf("%s on %s: %d bytes back, %v; want the connection closed with none", who, which, len(b), err)
+			}
+			pc.Close()
 		}
-		io.WriteString(pc, req) // it may fail: the gateway may have closed already
-		pc.SetReadDeadline(time.Now().Add(5 * time.Second))
-		b, err := io.ReadAll(pc)
-		var ne net.Error
-		if len(b) != 0 || errors.As(err, &ne) && ne.Timeout() {
-			t.Errorf("a peer outside relay_uids on %s: %d bytes back, %v; want the connection closed with none", which, len(b), err)
-		}
-		pc.Close()
 	}
-	refuse.Store(false)
+	refuse.Store(0)
 	if resp, _ := post("wp-alpha", ka); resp.StatusCode != 200 {
 		t.Fatalf("wp-alpha's gw.sock after a refused peer: %d", resp.StatusCode)
 	}

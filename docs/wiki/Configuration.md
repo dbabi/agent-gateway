@@ -177,7 +177,7 @@ Set both fields, or neither.
 - Before a record that would take the file past `audit_max_bytes`, the gateway moves the files aside. `<audit_log>.<audit_keep>`, the oldest, is dropped. Each other old file moves up one number, and `<audit_log>` itself becomes `<audit_log>.1`. The record then goes into a new `<audit_log>`.
 - So the files hold at most (`audit_keep` + 1) × `audit_max_bytes` bytes. A record longer than `audit_max_bytes` goes alone into a file of its own, which can be that much longer. With `"audit_max_bytes": 67108864, "audit_keep": 8`, the log takes at most 576 MiB.
 - Each record goes whole into one file. To read the records in order, read `<audit_log>.<audit_keep>` down to `<audit_log>.1`, then `<audit_log>`.
-- Every file has mode 0600.
+- Every file the gateway creates has mode 0600. A log that was already there when `serve` opened it keeps its mode, and so does that file once a rotation moves it aside.
 - If a rename or the new file's open fails, the record goes into no file, and the request it was for gets 503 `audit_unavailable`, as on a full disk. The next record tries the rotation again.
 - Each rotation writes one line to stderr: `audit: rotated <audit_log>`. When it drops the oldest file, the line ends `; dropped the oldest file, <audit_log>.<audit_keep>, <n> bytes`. A rotation that fails writes none.
 - At start, the gateway counts the bytes already in `<audit_log>`, so a restart does not reset the cap.

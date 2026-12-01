@@ -1469,7 +1469,7 @@ func TestPtrNoCanaryLeak(t *testing.T) {
 // A session key split by '/' across nested JSON keys, with a sibling key between its parts so the request scan
 // misses it, reaches neither the audit log nor stderr (#38): the refusal's ptr would join the parts, and the audit
 // log's check finds a value split like that.
-func TestSplitSecretNotLogged(t *testing.T) {
+func TestPtrSplitKeyNotLogged(t *testing.T) {
 	e := newEnv(t, nil)
 	i := 44 // two pointer segments of at most 64, the second starting with a letter
 	for !(e.key[i] >= 'a' && e.key[i] <= 'z' || e.key[i] >= 'A' && e.key[i] <= 'Z') {
@@ -1507,9 +1507,12 @@ func TestReplyChecks(t *testing.T) {
 		i := strings.LastIndex(first, `"`) + 1
 		return []string{first[:i], first[i:] + rest}
 	}
-	var zipped bytes.Buffer
+	var zipped, zippedStream bytes.Buffer
 	zw := gzip.NewWriter(&zipped)
 	io.WriteString(zw, `{"output":[{"type":"message","content":[{"type":"output_text","text":"`+realOpenAI+`"}]}]}`)
+	zw.Close()
+	zw = gzip.NewWriter(&zippedStream)
+	io.WriteString(zw, responsesEvent("then "+realOpenAI))
 	zw.Close()
 	key, half := realOpenAI, len(realOpenAI)/2
 	keyHex, decoyHex := hex.EncodeToString([]byte(key)), hex.EncodeToString([]byte(tb.decoy))
@@ -1561,6 +1564,10 @@ func TestReplyChecks(t *testing.T) {
 			what: "canary_reply", outcome: "canary_reply"},
 		{name: "two Content-Encoding values, identity then a gzipped body with the OpenAI key", path: "/openai/v1/responses",
 			header: http.Header{"Content-Encoding": {"identity", "gzip"}}, reads: []string{zipped.String()}, status: 502, what: "upstream",
+			secret: key, outcome: "encoding"},
+		// one coding is refused too, and in a stream only that check stops it: a stream gets no UTF-8 check
+		{name: "a Responses stream under one Content-Encoding, gzip, with the OpenAI key", path: "/openai/v1/responses", stream: true,
+			header: http.Header{"Content-Encoding": {"gzip"}}, reads: []string{zippedStream.String()}, status: 502, what: "upstream",
 			secret: key, outcome: "encoding"},
 		// the checks read a reply as UTF-8, so one an SDK may read in another charset is refused: Python's json.loads
 		// reads UTF-16 once it sees the NULs and then decodes the \u escape, and an SDK decodes an error body by the
