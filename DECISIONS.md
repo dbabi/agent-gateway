@@ -294,6 +294,15 @@ Each decision, and why. Newest last.
     field optional in an input item, and an item that does not say who ran the search is the vendor's to read. Now an
     item with no `execution` is refused, 400 `field` ("Field required"), whatever the policy; with `tool_search`
     allowed, one may still say `server` (26). Codex 0.172.0 always sends it: its protocol's `ToolSearchCall` and
-    `ToolSearchOutput` hold `execution: String`, never skipped. Limit: no recorded Codex turn ran a search, so the
-    replay corpus pins neither item, and `TestReplay` does not require them. Recording one takes a stand-in that
-    answers Codex with a search, and an e2e run, and #63 stays open for it.
+    `ToolSearchOutput` hold `execution: String`, never skipped, and the replay corpus holds both as it sent them (44).
+44. **The stand-in answers Codex with a client tool search first, and a Responses tool may say `defer_loading`** (#63).
+    No recorded Codex turn ran a search, so the `tool_search_call` and `tool_search_output` schemas were never checked
+    against what Codex sends after one: the stand-in answered every Codex turn with a command. Now a streamed Responses
+    request that offers `{"type":"tool_search","execution":"client"}`, and holds no `tool_search_output` yet, gets a
+    `tool_search_call` of the stand-in's own, whole in one `response.output_item.done`, as Codex's own tests send it.
+    The next turn gets the command, as before. Codex 0.172.0 runs the search over its deferred tools and sends back
+    what it found: a namespace whose tools each say `"defer_loading": true`. The gateway refused that, 400 `field`, and
+    Codex exited 1 (`results/e2e-cli/20261201T002529Z-codex-defer_loading-refused/`). Now a Responses `function` or
+    `custom` tool may say `defer_loading`, a boolean, wherever a tools list sits. It only tells the vendor to load the
+    tool once a search finds it, and that search is Codex's own, or a server tool the policy must allow. The corpus,
+    recorded again from the run that then passed, holds Codex's search turn, and `TestReplay` requires both items.

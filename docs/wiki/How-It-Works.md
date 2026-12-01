@@ -237,6 +237,7 @@ Once the body is in, `readBody` lifts the read deadline, so a long reply is not 
 
 Codex runs its own `tool_search` over its own tools, and sends `{"type":"tool_search","execution":"client"}`.
 Only a `tool_search` entry with `"execution":"client"` passes as a client tool. Any other `tool_search` is a server tool.
+Codex sends back the tools a search found in a `tool_search_output` item, each with `"defer_loading": true`, and they are checked as a tools list.
 
 A later turn sends back the blocks and items that an allowed server tool made, as the vendor sent them: search results, code output, citations.
 Each has a closed schema of its own, by family: `anthropicReplays`, `anthropicCites`, `responsesReplays` and `responsesAnnotations` in [internal/schema/schema.go](../../internal/schema/schema.go).
