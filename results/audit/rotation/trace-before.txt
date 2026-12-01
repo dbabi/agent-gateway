@@ -1,0 +1,15 @@
+# go test -count=1 -race -run 'TestRotate' -v ./internal/audit/
+# before the review fix: internal/audit/audit.go as at 31ba4c1 (this branch before it), with this change's tests,
+# swapped in with go test -overlay (the file mapped to git show 31ba4c1:internal/audit/audit.go). rotate() logs
+# nothing, so both tests fail on stderr. Temp paths are shown as $TMPDIR.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 33.76 47.17 50.95
+=== RUN   TestRotate
+    audit_test.go:196: 300 records written, the last 61 kept in 4 files of at most 1000 bytes: 3233 bytes, the cap 4000
+    audit_test.go:210: stderr: ""
+--- FAIL: TestRotate (0.06s)
+=== RUN   TestRotateFailClosed
+    audit_test.go:293: stderr: ""
+--- FAIL: TestRotateFailClosed (0.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.657s
+FAIL

@@ -17,7 +17,7 @@ var (
 
 func base() string {
 	return `{"listen":["unix:/tmp/gw.sock","127.0.0.1:18120","[::1]:18120"],"proxy_listen":["127.0.0.1:18121"],
-	"audit_log":"/tmp/audit.jsonl",
+	"audit_log":"/tmp/audit.jsonl","audit_max_bytes":1073741824,"audit_keep":1000,
 	"upstreams":{"anthropic":{"key_env":"A_KEY"},"openai":{"base_url":"http://stand-in.test:18129/v1x","key_env":"O_KEY"}},
 	"unsafe_test_hosts":{"stand-in.test":["127.0.0.1"]},"deny_prefixes":["168.63.129.16/32","2a00:1:dead::/48"],
 	"sessions":[{"name":"one","key":"` + k1 + `","canaries":["ghp_` + strings.Repeat("Ab", 18) + `"]},{"name":"two","key":"` + k2 + `"}],
@@ -62,6 +62,13 @@ func TestParse(t *testing.T) {
 	if len(c.Deny) != 2 || c.Deny[0].String() != "168.63.129.16/32" || c.Deny[1].String() != "2a00:1:dead::/48" {
 		t.Errorf("deny_prefixes %v", c.Deny)
 	}
+	if c.AuditMaxBytes != 1<<30 || c.AuditKeep != 1000 { // each at its most
+		t.Errorf("audit rotation %d %d", c.AuditMaxBytes, c.AuditKeep)
+	}
+	least := strings.Replace(base(), `"audit_max_bytes":1073741824,"audit_keep":1000`, `"audit_max_bytes":1048576,"audit_keep":1`, 1)
+	if c, err := Parse([]byte(least), env); err != nil || c.AuditMaxBytes != 1<<20 || c.AuditKeep != 1 {
+		t.Errorf("audit rotation at its least: %v", err)
+	}
 	if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "unsafe_test_hosts") {
 		t.Errorf("warnings %v", c.Warnings)
 	}
@@ -77,6 +84,11 @@ func TestParseRefuses(t *testing.T) {
 		"no port":                  {`"127.0.0.1:18120"`, `"127.0.0.1"`},
 		"a socket open to others":  {`"audit_log"`, `"socket_mode":"0666","audit_log"`},
 		"no audit log":             {`"audit_log":"/tmp/audit.jsonl",`, ``},
+		"audit_max_bytes < 1 MiB":  {`"audit_max_bytes":1073741824`, `"audit_max_bytes":1048575`},
+		"audit_max_bytes > 1 GiB":  {`"audit_max_bytes":1073741824`, `"audit_max_bytes":1073741825`},
+		"audit_keep 0":             {`"audit_keep":1000`, `"audit_keep":0`},
+		"audit_keep 1001":          {`"audit_keep":1000`, `"audit_keep":1001`},
+		"audit_keep alone":         {`"audit_max_bytes":1073741824,`, ``},
 		"plain http upstream":      {`"key_env":"A_KEY"`, `"base_url":"http://api.anthropic.com","key_env":"A_KEY"`},
 		"an unknown vendor":        {`"openai":{`, `"gemini":{`},
 		"no key source":            {`{"key_env":"A_KEY"}`, `{}`},

@@ -24,9 +24,9 @@ gateway over a Unix socket or loopback. The gateway:
   never terminates TLS. A tunnel must open with a TLS ClientHello whose server name (SNI) is the CONNECT host, and so
   must the second one a server may ask for, so a CDN that routes by SNI serves that host only.
 
-It ships as one static binary with one JSON config file and one JSON-lines audit log. The binary is 6.8 MB on disk
-for linux/arm64 ([results/docker/image-contents/](results/docker/image-contents/)). A record never holds a secret:
-the log refuses to write any line that holds a configured key or canary.
+It ships as one static binary with one JSON config file and one JSON-lines audit log, which rotates at a size you
+set. The binary is 6.8 MB on disk for linux/arm64 ([results/docker/image-contents/](results/docker/image-contents/)).
+A record never holds a secret: the log refuses to write any line that holds a configured key or canary.
 
 Status: v0. All of the above is tested and measured on loopback with fake keys and stand-in upstreams. It has not
 been run against the real vendors. See [STATUS.md](STATUS.md) and [DECISIONS.md](DECISIONS.md).
@@ -98,6 +98,7 @@ One JSON file. Unknown fields are refused, and real keys never go in it: each up
   "proxy_listen": ["unix:/run/agent-gateway/proxy.sock"],
   "socket_mode": "0660",
   "audit_log": "/var/lib/agent-gateway/audit.jsonl",
+  "audit_max_bytes": 67108864, "audit_keep": 8,
   "upstreams": {
     "anthropic": {"key_env": "ANTHROPIC_API_KEY"},
     "openai": {"key_file": "/run/secrets/openai"}
