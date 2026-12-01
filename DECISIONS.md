@@ -650,7 +650,9 @@ Each decision, and why. Newest last.
     to 6.1 times as fast (263.0 to 348.4 MB/s), the schema check 19 to 28 times and the canary scans 1.9 to 2.5 times
     (`results/canary/speed/bench.txt`). Text made to cost the views the most, 4 MiB of `x`, `0x`, newlines, `:`, `|`,
     `+` or `12` and a newline, scanned 0.93 to 6.1 times as fast in turns, the one below 1 within the noise
-    (`results/canary/speed/worst.txt`). Limits: the JSON-unescaped forms are still built whole, up to two copies of a
+    (`results/canary/speed/worst.txt`). `scripts/e2e-cli.sh` passed after the rebase onto #97 and #98: Claude Code
+    2.1.333 and Codex 0.172.0 each exit 0, and every upstream request carried the injected key and none the session key
+    (`results/e2e-cli/20261201T084019Z/`). Limits: the JSON-unescaped forms are still built whole, up to two copies of a
     body, and a buffered reply's forms are scanned in every view, with no `ResetHex`. The 200 MB/s is the benchmark
     body's: prose whose text has only `\\` and `\n` escapes and no `+`, `/`, `:`, `|`, `0x` or line number, so each view
     skips all it can. 16 MiB of this repo's Go source, with its `//` comments, `:=`, `||`, `0x` constants and escapes in
