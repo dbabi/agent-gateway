@@ -4,7 +4,8 @@
 # is checked as before: "client" under the default policy, "client" or "server" with tool_search allowed. Codex 0.172.0
 # always sends it: its protocol's ToolSearchCall and ToolSearchOutput have `execution: String`, never skipped
 # (codex-rs/protocol/src/models.rs at rust-v0.172.0, read on github.com). TestReplay passes as before: the corpus still
-# holds no Codex search turn, since none was recorded (scripts/e2e-cli.sh was not run). Fake ids only.
+# holds no Codex search turn. scripts/e2e-cli.sh records none, since its stand-in answers no turn with a search; its run
+# on this branch passed (results/e2e-cli/20261201T001122Z/). Fake ids only.
 # Apple M5 Pro, go1.26.11 darwin/arm64, load averages 46.66 34.16 25.68
 
 === RUN   TestReplayTurn2
