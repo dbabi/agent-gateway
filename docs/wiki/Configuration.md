@@ -531,7 +531,7 @@ It knows a built-in list, `Betas` in [internal/schema/schema.go](../../internal/
 - A beta opens no request field. A field outside the closed schemas is still refused.
 - `extra_betas` applies to Anthropic only. On a request to `/openai`, the only `OpenAI-Beta` value the gateway forwards is `responses=experimental`.
 
-Open bug: the gateway checks only the beta header of the vendor a request goes to, but it forwards both headers. So a request to `/openai` passes any `anthropic-beta` value to OpenAI, and a request to `/anthropic` passes any `OpenAI-Beta` value to Anthropic. Fix planned: [#59](https://github.com/dbabi/agent-gateway/issues/59).
+The other vendor's beta header is dropped: a request to `/openai` sends OpenAI no `anthropic-beta`, and a request to `/anthropic` sends Anthropic no `OpenAI-Beta`.
 
 ## `caps`
 
@@ -557,7 +557,6 @@ A refusal sent before the request's body is read whole closes the connection, wi
 
 Open bugs:
 
-- `max_bodies`: the canary scans run after the slot is freed, so the cap does not bound them ([#58](https://github.com/dbabi/agent-gateway/issues/58)).
 - `max_conns` on the model API: a connection takes a slot before its request headers are read, and they have 30 seconds. So connections with no key can hold every slot, 30 seconds at a time, with headers they never finish.
 - `max_conns` on the proxy is shared by every session: two sessions at the default `session_conns` (32) can fill the default 64, and starve a third. Set `max_conns` to at least the number of sessions times `session_conns`.
 

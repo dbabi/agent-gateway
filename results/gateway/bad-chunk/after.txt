@@ -1,0 +1,23 @@
+# #60 after the fix: a body that can't be read gets 400 field, "the request body could not be read", and a deny
+# record of its session; a request whose agent leaves before the upstream answers ends with llm_end client_gone, and
+# no refusal
+# code: branch issue-58-gateway-low, the commit that adds this file
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 56.42 50.53 38.18, written 2026-11-30T23:17Z from the run below
+# fake keys only
+
+# go test -race -count=1 -v -run 'TestBadChunkDenied|TestUpstreamCutErrors' ./internal/gateway/
+=== RUN   TestBadChunkDenied
+    gateway_test.go:581: a bad chunk size line: 400 field "agent-gateway field: the request body could not be read"
+    gateway_test.go:581: a body the client ended: 400 field "agent-gateway field: the request body could not be read"
+    gateway_test.go:597: audit:
+        {"decision":"deny","endpoint":"/v1/messages","id":"gw_02c81678fdbfa911","ptr":"/","session":"s1","status":400,"ts":"2026-11-30T23:17:55.176Z","type":"llm","vendor":"anthropic","what":"field"}
+        {"decision":"deny","endpoint":"/v1/messages","id":"gw_5ac56d366be8a542","ptr":"/","session":"s1","status":400,"ts":"2026-11-30T23:17:55.184Z","type":"llm","vendor":"anthropic","what":"field"}
+--- PASS: TestBadChunkDenied (0.51s)
+=== RUN   TestUpstreamCutErrors
+    gateway_test.go:1451: an upstream that breaks after a partial tool call: 200, 334 bytes, the agent's read error: unexpected EOF
+    gateway_test.go:1505: the agent went away before the upstream answered: outcome client_gone, audit:
+        {"body":{"len":88,"sha256":"72cd47635ee4f53e03c78a47f6795569c905a88a88f9728e7c31dcb5cf0a3679"},"decision":"allow","endpoint":"/v1/messages","id":"gw_612ae1d3dbfcbfbd","model":"claude-opus-5-5","server_tools":null,"session":"s1","stream":false,"ts":"2026-11-30T23:17:55.736Z","type":"llm","vendor":"anthropic"}
+        {"bytes":0,"id":"gw_612ae1d3dbfcbfbd","ms":0,"outcome":"client_gone","session":"s1","ts":"2026-11-30T23:17:55.736Z","type":"llm_end"}
+--- PASS: TestUpstreamCutErrors (0.07s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	2.281s

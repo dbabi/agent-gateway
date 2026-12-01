@@ -6,7 +6,7 @@ The last sections show what a refusal looks like, and what to do when a step fai
 
 > **Early alpha (v0). Do not use it to protect anything that matters yet.**
 > It has run only with fake keys and stand-in upstreams. The steps below with real keys have not run yet. That run is planned ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
-> Problems found by the first code audit are still open, some of them high priority ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)).
+> Every problem found by the first code audit is fixed ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)).
 
 [Home](README.md#words-used-in-this-wiki) explains the words this page uses: session key, real key, canary, closed schema, policy, stand-in upstream and refusal.
 
@@ -63,7 +63,7 @@ bin/agent-gateway mint > .run/session.key && chmod 600 .run/session.key
 ```
 
 - `mint` prints a new session key: 108 characters that start with `sk-ant-api03-`. It looks like an Anthropic key on purpose, so an agent takes it for one and secret scanners flag it. No vendor accepts it.
-- The session key is also the session's first canary. The gateway refuses a request whose body or forwarded headers carry it. It forwards only a few headers, such as `Content-Type` and `User-Agent`, and drops the rest without a scan ([How It Works](How-It-Works.md#11-key-injection)). Keep the key out of prompts, and out of files the agent sends to the model.
+- The session key is also the session's first canary. The gateway refuses a request whose body or forwarded headers carry it. It forwards only a few headers, such as `Accept` and `User-Agent`, and drops the rest without a scan ([How It Works](How-It-Works.md#11-key-injection)). Keep the key out of prompts, and out of files the agent sends to the model.
 - git ignores `.run/`. This page keeps its files there.
 
 ### Step 3: write a config

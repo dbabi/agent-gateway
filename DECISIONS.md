@@ -461,7 +461,66 @@ Each decision, and why. Newest last.
     sockets and dir until that name is added again, and a clean stop leaves the empty dirs. `SO_PEERCRED` is Linux only,
     so off Linux every peer is refused. A 0700 dir lets only root and the gateway's uid reach a socket, so `relay_uids`
     can usefully name only those.
-52. **A session's sockets bound the records their refusals and alerts write** (#97). Nothing in the gateway bounded how
+
+## 2026-12-01: fixes from the first audit, continued
+
+52. **The body slots bound the canary scans too** (#58). A request gave its body slot back after `schema.Validate`,
+    before `requestCanary`, the costliest check: a pass over the body raw and one over each JSON-decoded copy of it.
+    So the scans at once were bounded by sessions times `session_requests`, not by `max_bodies`: with `max_bodies` 1,
+    4 requests of one session scanned at once (results/gateway/body-cap-scan/). The scan now runs while the request
+    holds its slot, given back by the same defer, so `max_bodies` bounds the bodies read and checked at once, as
+    README.md says. A slot is held longer, so a request may wait longer for one, up to the same 5 s.
+53. **Each vendor gets only its own beta header, and every POST goes as `application/json`** (#59). `send` passed both
+    `anthropic-beta` and `openai-beta` to either vendor, while `CheckBetas` checks only the header of the vendor the
+    request goes to. So `/openai` took any `anthropic-beta` value to OpenAI, and `/anthropic` any `openai-beta` value to
+    Anthropic, both unchecked. A vendor ignores the other's header today, but `base_url` may name any upstream, and one
+    that fronts both vendors would honor it. Now each request forwards only its own vendor's beta header, the one
+    checked; the other is dropped, not refused, since it means nothing to the vendor the request goes to. The client's
+    `Content-Type` stayed as sent too, though the body is checked only as UTF-8 JSON: a POST now goes with
+    `Content-Type: application/json`, and a GET with none (results/gateway/cross-vendor-beta/). The canary scan reads
+    the beta header that goes, so a canary sent as a beta gets 403 `canary`, not 400 `beta_header`.
+54. **A body that can't be read is refused and recorded, and an agent that leaves before the vendor answers ends as
+    `client_gone`** (#60). `serve` took any body read error that was not a cap or an encoding for the client gone,
+    and wrote nothing, so `net/http` answered `200 OK` with an empty body: a still-connected client that sent a bad
+    chunk got that, and the request, its session known, left no audit record. Now any such error gets 400 `field` at
+    `/`, `the request body could not be read`, and its deny record. A client that has left gets the refusal nowhere,
+    and the record stays. The error itself is not logged: a chunked body's trailer error can quote the client's bytes.
+    And a vendor request that failed because the agent left (its context canceled) wrote neither a refusal nor an
+    end, so the `allow` record stood alone. It now gets an `llm_end` record, `client_gone`, with no `status` and no
+    log line, as a stream the agent leaves does (36) (results/gateway/bad-chunk/). It also gets no reply at all: the
+    connection is aborted (`http.ErrAbortHandler`), as it is for an agent that leaves while it waits for a body slot.
+    net/http cancels a request's context when the client only half-closes too, as `agent-gateway forward` does once
+    its input ends, and writing nothing let net/http answer that client, still reading, with an empty `200 OK`. An
+    agent that leaves after the vendor's head and before a buffered body ends as `client_gone` too, aborted the same
+    way: before, its read error got 502 `upstream`, `unreachable`, and a `DENY` line, which any agent could make by
+    leaving (results/gateway/review-fixes/60-mutants.txt).
+55. **An upstream's error reaches stderr only if it holds no secret** (#60). `send`'s error and a stream's read error
+    were logged as they were, and Go's HTTP client quotes the upstream's bytes in them: a malformed status line, a
+    header line with no colon, a bad chunked trailer line. An upstream that sent the injected key back there put the
+    real key on stderr, on main too. Now such a line has the error's text only if `audit.Log.Holds` finds no secret
+    in it, as a refusal leaves out the client's text that holds one (23, 24); else it says the text was left out.
+    Holds finds the real keys, the session keys and the canaries raw, JSON-escaped and in the canary scanner's forms.
+    Go quotes the bytes with `%q`, whose escapes for control bytes (`\x01`) are letters and digits that would split
+    a key for the scanner, so the text is also read with them dropped. Logging only the class (`unreachable`,
+    `timeout`) would have closed this too, but it drops the dial, DNS and TLS errors an operator needs, which quote
+    no reply byte (results/gateway/review-fixes/60-mutants.txt).
+56. **A reply's headers are checked as the agent reads them, and a buffered reply only as UTF-8** (#61). The header
+    check read each value alone and never a name, so the real key in hex in a header's name, or split across two
+    values, reached the agent, which can join them back. Now it reads the headers sorted by name, as the agent gets
+    them, three ways: as `name: value` lines, the names alone and the values alone, each on a line of its own. The
+    canary scanner drops the separators, so a key split between a name and its value, or across two names or two
+    values, is whole for it. The checks read a buffered reply as UTF-8, but Python's `json.loads`, which httpx's
+    `Response.json` calls, reads bytes with NULs as UTF-16 or UTF-32: a UTF-16 reply with a secret's first byte
+    behind a `\u` escape passed every check, and the SDK decoded the secret whole, on main too. Now a buffered body
+    with a NUL byte or invalid UTF-8 is refused (502 `upstream`, `charset`), as JSON in UTF-8 holds neither, and so
+    is a reply whose type names a charset other than `utf-8`, since httpx decodes an error body's text by it (UTF-7
+    spells `s` as `+AHM-`). The SDKs read a stream as UTF-8 whatever its type. Limit: as in a body, a key split
+    across headers with other letters or digits between its parts, such as another header's value, is missed
+    (results/gateway/review-fixes/61-mutants.txt).
+
+## 2026-12-01: bounds on the records of refusals
+
+57. **A session's sockets bound the records their refusals and alerts write** (#97). Nothing in the gateway bounded how
     many records one session's sockets wrote: one request per connection and warmpool's relay rate bounded them from
     outside. gw.sock's refusals made before a session is known were under the quota every shared listener shares (21),
     so one session's flood took the other sessions' records, and proxy.sock's refusals and every `wrong_session` alert
@@ -476,12 +535,12 @@ Each decision, and why. Newest last.
     every other refusal, while the session's own key is served within 61 ms (`after.txt`). `hello` lists `deny_bounds`
     only when the session sockets and the log are both bounded: with `session_dir` and `audit_max_bytes`. A refusal on
     proxy.sock names the socket now, as gw.sock's do. Evidence: `results/session/deny-bounds/` (before and after, and 11
-    mutants, each caught by a named test) and the e2e run `results/e2e-cli/20261201T052210Z/`, which covers the shared
-    listeners only. Limits: every kind of refusal on a session's sockets shares one bucket, so that session's own flood
-    of 401s can hide the record of its canary refusal, though not the refusal, which still goes out, nor its count. The
-    buckets' size is fixed, with no config field. The shared listeners keep their quota on refusals before a session,
-    and the shared proxy's 407s have none until #98.
-53. **The proxy's refusals with no session are under the model API's quota** (#98). `Proxy.refuse` wrote a record for
+    mutants, each caught by a named test) and the e2e runs `results/e2e-cli/20261201T052210Z/`, and `20261201T053639Z/`
+    after the merge with #94, which cover the shared listeners only. Limits: every kind of refusal on a session's
+    sockets shares one bucket, so that session's own flood of 401s can hide the record of its canary refusal, though not
+    the refusal, which still goes out, nor its count. The buckets' size is fixed, with no config field. The shared
+    listeners keep their quota on refusals before a session, and the shared proxy's 407s have none until #98.
+58. **The proxy's refusals with no session are under the model API's quota** (#98). `Proxy.refuse` wrote a record for
     each refusal with no session, the 407 to a CONNECT with no key or a wrong one, and with `require_session` false the
     503, 405 and 403 too, with no rate bound and no count: 10,000 CONNECTs with no key wrote 10,000 records in 1.7 s
     (`before.txt`), and #85 measured such a flood turning a rotating log over in minutes (43). Now they are under the
