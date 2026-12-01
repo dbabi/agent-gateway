@@ -1,0 +1,9 @@
+# go test -count=1 -run 'TestVendor|TestPlaceholder' -v ./cmd/fake-upstream/
+# after the fix: with -placeholder, each log line says whether its request carried it, and the log never holds it
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 256.07 194.31 105.26
+=== RUN   TestVendor
+--- PASS: TestVendor (0.01s)
+=== RUN   TestPlaceholder
+--- PASS: TestPlaceholder (0.01s)
+PASS
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	0.676s

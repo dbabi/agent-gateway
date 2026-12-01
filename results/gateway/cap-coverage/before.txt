@@ -1,0 +1,18 @@
+# go test -count=1 -coverprofile=/tmp/c.out ./... && grep -E 'json.go:(50|101)\.|proxy.go:167\.|gateway.go:165\.' /tmp/c.out
+# before: the tree at c945bf7 (main) with its own tests
+# Each block is file:start,end statements hits. proxy.go:141 at ab01d90, the issue's commit, is proxy.go:167 here.
+# gateway.go:165 is a wait for the box-wide body slot that ends without one (not one of the issue's three blocks).
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 38.60 28.34 22.83
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	5.766s	coverage: 87.5% of statements
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	3.848s	coverage: 48.1% of statements
+ok  	github.com/dbabi/agent-gateway/internal/audit	4.423s	coverage: 93.5% of statements
+ok  	github.com/dbabi/agent-gateway/internal/canary	4.686s	coverage: 100.0% of statements
+ok  	github.com/dbabi/agent-gateway/internal/config	2.954s	coverage: 91.5% of statements
+ok  	github.com/dbabi/agent-gateway/internal/egress	13.305s	coverage: 93.0% of statements
+ok  	github.com/dbabi/agent-gateway/internal/gateway	14.524s	coverage: 95.1% of statements
+ok  	github.com/dbabi/agent-gateway/internal/schema	4.833s	coverage: 92.7% of statements
+ok  	github.com/dbabi/agent-gateway/internal/session	2.604s	coverage: 100.0% of statements
+github.com/dbabi/agent-gateway/internal/schema/json.go:50.36,52.4 1 0
+github.com/dbabi/agent-gateway/internal/schema/json.go:101.34,102.129 1 0
+github.com/dbabi/agent-gateway/internal/egress/proxy.go:167.50,171.3 3 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:165.49,168.3 2 0

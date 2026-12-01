@@ -54,3 +54,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - run: docker build -t agent-gateway . && docker run --rm agent-gateway version
+      # the default image holds the gateway alone: the stand-in has a stage of its own (#69)
+      - name: image contents
+        run: |
+          docker export "$(docker create agent-gateway)" | tar -tv | tee files.txt
+          grep -q 'usr/local/bin/agent-gateway$' files.txt
+          if grep fake-upstream files.txt; then echo "the gateway image holds fake-upstream"; exit 1; fi

@@ -307,7 +307,7 @@ docker build -t agent-gateway-agent -f examples/docker/Dockerfile.agent examples
 
 | Image | What is in it |
 |---|---|
-| `agent-gateway` | The static `agent-gateway` binary and CA roots, `FROM scratch`, run as uid 10001. It also holds `fake-upstream` ([#69](https://github.com/dbabi/agent-gateway/issues/69)). |
+| `agent-gateway` | The static `agent-gateway` binary and CA roots, `FROM scratch`, run as uid 10001. |
 | `agent-gateway-agent` | Claude Code 2.1.332 and curl on `node:22-slim`, and the `agent-gateway` binary for its `forward` command. It runs as uid 10002. |
 
 ### Step 2: mint a session key and write the config

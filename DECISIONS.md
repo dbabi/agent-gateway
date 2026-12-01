@@ -273,7 +273,22 @@ Each decision, and why. Newest last.
     whole (37), so each batch that goes out, and the rest at the stream's end, is now checked first with its JSON
     escapes decoded once and twice, by the reflect matcher and a canary scanner, as a buffered reply is. It needs no
     hold-back of its own: no byte goes out before its event is checked, and a JSON escape never spans two lines.
-41. **A tool search item says who ran the search** (#63). A `tool_search_call` or `tool_search_output` input item had
+41. **The gateway image holds the gateway alone** (#69). The Dockerfile copied `fake-upstream` into the final stage, so
+    the image was not the one static binary README.md names, and its 5.4 MB (Docker's figure) covered both binaries.
+    Now the stand-in has a stage of its own, `fake-upstream`, which holds it alone and runs as uid 10001, so it can
+    log into the gateway's audit volume as before. The default target, the last stage, holds the gateway, the CA
+    roots and its two directories. The build stage still builds both, so a default build compiles a stand-in it does
+    not ship. CI's docker job lists the image's files and fails if `fake-upstream` is one of them. On disk the
+    gateway is 6.8 MB for linux/arm64 and 7.3 MB for amd64 (`results/docker/image-contents/`).
+42. **The e2e run checks the session key upstream itself** (#71). README.md says no upstream request carried the
+    placeholder, but the script checked only the stand-in's key verdict, so the claim rested on the gateway's own canary
+    scan, the code under test. Now the stand-in, which sees every byte, gets the session key (`-placeholder`) and logs
+    for each request whether it carried it raw: in any header value, the auth headers included, which its record leaves
+    out, the host, the path and query, or the body. Its log never holds the key: where a request put it in a field the
+    log copies, such as the query, the line has `<placeholder>`. The script fails on a request so flagged, or with no
+    flag at all, on the key in a recorded request, and on an Anthropic request with `Authorization` or an OpenAI one with
+    `x-api-key`. Limit: only the raw key counts, and a header name is not read (net/http changes its case).
+43. **A tool search item says who ran the search** (#63). A `tool_search_call` or `tool_search_output` input item had
     its `execution` checked only when it had one, so an item with none passed the default policy, while a
     `tool_search` tools entry passes as the client's only with `"execution":"client"` (14). OpenAI's SDK makes the
     field optional in an input item, and an item that does not say who ran the search is the vendor's to read. Now an

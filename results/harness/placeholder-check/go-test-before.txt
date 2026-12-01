@@ -1,0 +1,7 @@
+# go test -count=1 -run 'TestVendor|TestPlaceholder' -v ./cmd/fake-upstream/
+# before the fix: cmd/fake-upstream/main.go as at c945bf7, with this branch's tests: the stand-in has no placeholder
+# verdict, so the test does not build. Apple M5 Pro, go1.26.11 darwin/arm64, load averages 14.83 32.03 34.98
+# github.com/dbabi/agent-gateway/cmd/fake-upstream [github.com/dbabi/agent-gateway/cmd/fake-upstream.test]
+cmd/fake-upstream/main_test.go:64:102: unknown field placeholder in struct literal of type state
+FAIL	github.com/dbabi/agent-gateway/cmd/fake-upstream [build failed]
+FAIL
