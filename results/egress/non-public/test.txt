@@ -1,0 +1,23 @@
+# go test -race -count=1 -v -run '^(TestCheckAddr|TestAddrs|TestProxyRefusals)$' ./internal/egress/
+# On origin/main b175544, 2026-12-01. What the three tests hold, in internal/egress/egress_test.go:
+# - TestCheckAddr: 169.254.169.254, the cloud metadata address, is private4, and so are 127.0.0.1, 10.1.2.3 and
+#   192.168.1.1 (line 37).
+# - TestAddrs: a name whose only answer is 169.254.169.254 (meta.example, line 144) is refused as non_public, as are
+#   a name with one LAN answer beside a public one (mixed.example) and a name that answers 127.0.0.1 (lines 165 to
+#   172). Under nat64_prefixes, an answer that carries 169.254.169.254 refuses the whole name (lines 176 to 181).
+# - TestProxyRefusals: a CONNECT to api.anthropic.com:443 gets 403 llm_vendor, even with the host on the allowlist
+#   (line 541). An IP literal gets 403 not_allowlisted (line 539). A LAN answer and the box's own address get 403
+#   non_public (lines 545 and 546).
+# The tests log nothing when they pass. The three lines that start with a date are the proxy's own log.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 29.81 22.01 22.26 before and 32.15 22.63 22.47 after.
+=== RUN   TestCheckAddr
+--- PASS: TestCheckAddr (0.00s)
+=== RUN   TestAddrs
+--- PASS: TestAddrs (0.00s)
+=== RUN   TestProxyRefusals
+2026/12/01 03:12:22 proxy: CONNECT mixed.example:443: resolve non_public: mixed.example answered 10.0.0.1 (private4)
+2026/12/01 03:12:22 proxy: CONNECT own4.example:443: resolve non_public: own4.example answered 93.184.215.99 (own_address)
+2026/12/01 03:12:22 proxy: CONNECT none.example:443: resolve no_such_name: lookup none.example: no such host
+--- PASS: TestProxyRefusals (0.01s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/egress	1.715s

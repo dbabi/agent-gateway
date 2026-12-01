@@ -1,0 +1,13 @@
+# go test -race -count=1 -v -run '^TestUpstreamAuth$' ./internal/gateway/
+# On origin/main b175544, 2026-12-01. What the test holds, in internal/gateway/gateway_test.go, lines 2370 to 2393:
+# the gateway holds a wrong real key, so the stand-in answers 401 with the body
+# {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}} (line 101). The agent gets
+# 502 upstream, and its message does not hold "x-api-key": no vendor text about the key reaches the agent. A 403 takes
+# the same branch (internal/gateway/gateway.go, relay, line 611). With no OpenAI key, a request gets 502 upstream_key,
+# and an upstream that can't be reached gets 502 upstream with "name":"unreachable" in its record.
+# The test logs nothing when it passes.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 32.22 22.80 22.53 before and 31.64 22.84 22.55 after.
+=== RUN   TestUpstreamAuth
+--- PASS: TestUpstreamAuth (0.01s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	1.648s

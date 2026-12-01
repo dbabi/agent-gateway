@@ -1,0 +1,41 @@
+# Quickstart runs 20261201T111656Z: README.md's Quickstart, part "A first reply", timed from the first command
+#
+# Each run: a fresh clone from github.com into an empty dir, an empty Go build cache, GOPROXY=off and GOTOOLCHAIN=local
+# (so the build could fetch nothing, and fetched nothing), under env -i. run.sh, the same script as in
+# 20261201T092922Z, took the sh blocks under "### A first reply" from README.md and ran them verbatim, in order, in one
+# shell session. For run <n> in shell <sh> (zsh -f, or /bin/bash):
+#
+#   W=/tmp/agent-gateway-design-qs-20261201T111656Z-<n>; mkdir -p "$W/.gocache"
+#   env -i HOME="$HOME" PATH="$HOME/sdk/go1.26.11/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb LANG=en_US.UTF-8 \
+#     GOCACHE="$W/.gocache" GOPROXY=off GOTOOLCHAIN=local <sh> run.sh README.md "$W" run-<n>-<sh>.txt
+#
+# The 8 blocks, joined, have sha256 aea7417405234f7d8c6f14bcc018576fb085934e4f322826880eb0627642295a in all 4 runs:
+# the same bytes as in 20261201T092922Z, and as README.md's blocks in this commit.
+# Machine: Apple M5 Pro, macOS 26.7.3, 18 CPUs, shared with other builds and VMs; go1.26.11, git 2.54.0, curl 8.7.1.
+# The clone was main at e14cccd, with #108 (reload, reopen and the hash chain) and #105 (metrics) in; each transcript
+# names its commit. Ports 18120, 18121 and 18129 were free before each run. Every key is fake: the stand-in's are
+# fake-anthropic-key and fake-openai-key, and the session key was minted in the run.
+
+run  shell     first reply  all 8 steps  step 1 (clone and build)  load average before (1 min)
+1    zsh 5.9   15.86 s      16.27 s      13.17 s                   58.49
+3    zsh 5.9   16.24 s      16.71 s      13.41 s                   56.99
+4    bash 3.2  16.58 s      16.90 s      14.08 s                   58.60
+2    zsh 5.9   18.39 s      18.74 s      15.29 s                   57.81
+
+The runs went in order, 1 to 4, from 11:16:59Z to 11:18:14Z. The first reply came 15.86 to 18.39 s after the first
+command, at a 1-minute load average of 56.99 to 61.30 before and after the runs. Step 4 holds a sleep of 1 s. Reading
+and typing the steps is not timed. The runs of 20261201T092922Z, on 7be087d at a 1-minute load of 12.67 to 22.91, took
+8.73 to 13.86 s.
+
+In every run:
+- step 4's log held 4 lines: the unsafe_test_hosts warning, "audit: opened <dir>/.run/audit.jsonl at seq 0, sha256"
+  and 64 zeros, then "gateway on tcp:127.0.0.1:18120" and "proxy on tcp:127.0.0.1:18121, 1 entries";
+- the reply came from the stand-in, through the gateway, and the stand-in logged "auth":"ok:f9270d5d": the request
+  carried fake-anthropic-key, the key from .run/anthropic.key, and not the session key;
+- the session key in a prompt got 403 with "what":"canary", and the audit record named the slot, "name":"key";
+- a CONNECT to example.com:443 got 403, and the audit record says not_allowlisted;
+- each audit record held "seq", 1 to 5 in step 7, and "prev": 64 zeros in the start record, and in each other record
+  the SHA-256 of the line before it; after the stop, the run's own binary verified its 6 records as one chain
+  (verify.txt: "audit verify: ok", exit 0);
+- the stand-in logged 1 request in all, and the gateway wrote its stop record, seq 6, after step 8;
+- run.sh found no session key in the transcript, and grep finds no "sk-ant" or "sk-proj" in any file here.

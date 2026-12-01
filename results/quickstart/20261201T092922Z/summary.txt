@@ -1,0 +1,34 @@
+# Quickstart runs 20261201T092922Z: README.md's Quickstart, part "A first reply", timed from the first command
+#
+# Each run: a fresh clone from github.com into an empty dir, an empty Go build cache, GOPROXY=off and GOTOOLCHAIN=local
+# (so the build could fetch nothing, and fetched nothing), under env -i. run.sh took the sh blocks under
+# "### A first reply" from README.md and ran them verbatim, in order, in one shell session. For run <n> in shell <sh>
+# (zsh -f, or /bin/bash):
+#
+#   W=/tmp/agent-gateway-design-qs-20261201T092922Z-<n>; mkdir -p "$W/.gocache"
+#   env -i HOME="$HOME" PATH="$HOME/sdk/go1.26.11/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb LANG=en_US.UTF-8 \
+#     GOCACHE="$W/.gocache" GOPROXY=off GOTOOLCHAIN=local <sh> run.sh README.md "$W" run-<n>-<sh>.txt
+#
+# The 8 blocks, joined, have sha256 aea7417405234f7d8c6f14bcc018576fb085934e4f322826880eb0627642295a in all 4 runs,
+# and README.md's blocks in this commit are the same bytes.
+# Machine: Apple M5 Pro, macOS 26.7.3, 18 CPUs, shared with other builds and VMs; go1.26.11, git 2.54.0, curl 8.7.1.
+# The clone was main at 7be087d (each transcript names its commit). Ports 18120, 18121 and 18129 were free before
+# each run. Every key is fake: the stand-in's are fake-anthropic-key and fake-openai-key, and the session key was
+# minted in the run.
+
+run  shell     first reply  all 8 steps  step 1 (clone and build)  load average before (1 min)
+4    bash 3.2  8.73 s       8.92 s       6.59 s                    12.95
+1    zsh 5.9   11.40 s      11.57 s      9.30 s                    12.67
+2    zsh 5.9   11.94 s      12.39 s      9.47 s                    16.02
+3    zsh 5.9   13.86 s      14.39 s      10.97 s                   20.49
+
+Run 4 ran first, at 09:29Z; runs 1 to 3 followed, from 09:30Z to 09:31Z. The first reply came 8.73 to 13.86 s after
+the first command. Step 4 holds a sleep of 1 s. Reading and typing the steps is not timed.
+
+In every run:
+- the reply came from the stand-in, through the gateway, and the stand-in logged "auth":"ok:f9270d5d": the request
+  carried fake-anthropic-key, the key from .run/anthropic.key, and not the session key;
+- the session key in a prompt got 403 with "what":"canary", and the audit record named the slot, "name":"key";
+- a CONNECT to example.com:443 got 403, and the audit record says not_allowlisted;
+- the stand-in logged 1 request in all, and the gateway wrote its stop record after step 8;
+- run.sh found no session key in the transcript, and grep finds no "sk-ant" or "sk-proj" in any file here.

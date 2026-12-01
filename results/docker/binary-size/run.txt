@@ -1,0 +1,10 @@
+# The static binaries' sizes on origin/main b175544, 2026-12-01, built as the Dockerfile builds them.
+# Apple M5 Pro, go1.26.11 darwin/arm64 (GOTOOLCHAIN=local, GOPROXY=off, so the build fetched nothing).
+# results/docker/image-contents/run.txt measured 6e5aaa8 the same way: 6815906 and 7348386 bytes for agent-gateway.
+
+## CGO_ENABLED=0 GOOS=linux GOARCH=<arch> go build -trimpath -ldflags "-s -w" -o <bin>-<arch> ./cmd/<bin>
+## wc -c *
+ 7540898 agent-gateway-amd64
+ 7012514 agent-gateway-arm64
+ 6389922 fake-upstream-amd64
+ 5898402 fake-upstream-arm64
