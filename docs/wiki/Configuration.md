@@ -165,7 +165,7 @@ The path of the audit log. It is required: `config: audit_log is required`.
 - The log checks each record for the real keys, the session keys and the canaries. That includes the key and canaries of each session the [admin socket](#the-admin-socket) adds, from just before the add until its tomb is dropped: an hour after the session ends, or sooner past 128 tombs. A record that holds one, raw or JSON-escaped, is written as an `audit_redacted` line instead. So is a record that holds a session key or canary in a form the canary scan finds: split by other bytes, such as the `/` of a JSON pointer, in base64 or in hex. A real key gets that check too if all its bytes are in `A-Z a-z 0-9 _ -`. A real key shorter than 8 bytes is not checked.
 - A refusal's `ptr` or `name` that the same check finds a value in is left out, of the record, of the `DENY` line and of the reply. So the refusal keeps its record, with its session.
 - If the gateway cannot write the record of a request it would forward, it refuses the request with 503 `audit_unavailable`. The proxy does the same for a tunnel.
-- A refusal made before a session is known, 404 `endpoint` or 401 `session`, closes its connection. The first 10 each second get a record each. Past that, one record a second counts the rest: `{"decision":"deny","suppressed":n,"type":"llm"}`. A refusal of a known session always gets its own record.
+- A refusal made before a session is known, 404 `endpoint` or 401 `session`, closes its connection. The first 10 each second get a record each. Past that, one record a second counts the rest: `{"decision":"deny","suppressed":n,"type":"llm"}`. A refusal of a known session always gets its own record. A session's own sockets have quotas of their own instead ([records](#records-on-a-sessions-sockets)).
 - Keep the log where agents cannot read or write it. The README's Docker quickstart keeps it in a volume that only the gateway mounts.
 - With `audit_max_bytes` and `audit_keep` set, the gateway rotates the log itself: see below. Without them, the log grows without limit. Reopening it on `SIGHUP`, so that another tool such as logrotate can rotate it, is planned ([#19](https://github.com/dbabi/agent-gateway/issues/19)).
 
@@ -311,7 +311,7 @@ Every reply has `"ok"`. An error reply also has `"error"`, which names a session
 
 | Request | Reply |
 |---|---|
-| `{"op":"hello"}` | `{"features":["admin","body_shares","own_addrs"],"ok":true,"proto":1,"test_hosts":0,"version":"dev"}`. `features` lists what this gateway offers: the admin socket, a share of the body slots for each session (#29) and the refusal of the box's own addresses (#83), and last `session_sockets` (#82) when `session_dir` is set. `test_hosts` counts the `unsafe_test_hosts` names, so a caller can refuse a test gateway. |
+| `{"op":"hello"}` | `{"features":["admin","body_shares","own_addrs"],"ok":true,"proto":1,"test_hosts":0,"version":"dev"}`. `features` lists what this gateway offers: the admin socket, a share of the body slots for each session (#29) and the refusal of the box's own addresses (#83), then `session_sockets` (#82) when `session_dir` is set, and last `deny_bounds` (#97) when `audit_max_bytes` is set too. `test_hosts` counts the `unsafe_test_hosts` names, so a caller can refuse a test gateway. |
 | `{"op":"session.add","name":"wp-0123456789ab","key":"<key>","canaries":[],"ttl_s":0}` | `{"ok":true}`. `canaries` and `ttl_s` may be left out. The same name with the same key and canaries again gets `{"ok":true}` too, and changes nothing, its expiry included. With `session_dir`, the ack comes once the session's two [sockets](#session-sockets-session_dir-and-relay_uids) listen. |
 | `{"op":"session.revoke","name":"wp-0123456789ab"}` | `{"ok":true}`, also for a name that is unknown or already ended |
 | `{"op":"session.list"}` | `{"ok":true,"sessions":[{"expires":"2026-12-01T00:00:00.000Z","name":"t-1"},{"name":"wp-0123456789ab"}]}`: the live sessions the admin socket added, sorted by name, with `expires` only for one with a TTL. Never a key, a canary or an ended session. `[]` when there are none. |
@@ -388,7 +388,7 @@ warmpool's relay dials them for each microVM. So a key copied into another micro
 - With `listen` or `proxy_listen` set too, `check` and `serve` warn: `WARNING session_dir with listen or proxy_listen: a session added over the admin socket is also taken on those listeners, by its key alone`. warmpool sets neither.
 - `serve` makes `session_dir`, mode 0700, if it is missing. Its parent must exist. It and each session's dir in it must be a dir, not a symlink, owned by the gateway's uid, with no bits for its group or others. If not, `serve` stops, or the add fails, with `<dir>: want a dir, not a symlink, owned by this uid, mode 0700`.
 - So only root and the gateway's own uid can reach a session socket. A uid in `relay_uids` that is neither can't connect.
-- `hello` lists `session_sockets` in `features`.
+- `hello` lists `session_sockets` in `features`, and `deny_bounds` too when `audit_max_bytes` is set: then the session sockets' records are bounded, and so is the log.
 
 ### What a session's sockets do
 
@@ -407,7 +407,7 @@ A request must carry the session's own key, while the session is live:
 | Any other key, or none: a real key, a minted one, the session's own decoy, its own key once it has ended | 401 `session` | 407 `proxy_auth`, whatever `require_session` says |
 
 - The 403 names no session. The `alert` record names both: `{"live":true,"owner":"wp-2","reason":"wrong_session","socket":"wp-1","type":"alert","where":"gw.sock"}`, with `id` too on `gw.sock`. `live` is false for a session in its tomb.
-- The alert is always written. On `gw.sock`, the refusal's own record has `socket` and no `session`, so it is under the quota of 10 records a second for refusals before a session is known. On `proxy.sock`, as for every proxy refusal, there is always one: `{"code":"wrong_session","decision":"deny","session":"","socket":"wp-1","type":"connect"}`.
+- The refusal's own record has `socket` and no `session`: on `proxy.sock`, `{"code":"wrong_session","decision":"deny","session":"","socket":"wp-1","type":"connect"}`. Every later refusal on either socket names the socket too, with the session.
 - A revoke unlinks both sockets, closes every connection they took, requests and tunnels in flight too, and removes the dir, all before its ack. The sweep a second does the same for a session past its TTL.
 - When `serve` stops, `gw.sock` drains its requests in flight with the shared listeners. Tunnels end at the exit. Both sockets are unlinked, and the empty dirs stay.
 
@@ -416,6 +416,20 @@ Caps:
 - Each session socket is a listener, so `caps.max_conns` (64) caps each one's connections at once.
 - `caps.session_sockets_conns` (512) caps the connections across every session socket together. A connection takes a slot of it only once it has come and its peer has passed, so an idle socket holds none.
 - The session sockets have a proxy of their own, so their tunnels take none of the shared proxy's `max_conns` slots. `session_conns` still caps each session's tunnels.
+
+### Records on a session's sockets
+
+A session's two sockets share two quotas on the records they write ([#97](https://github.com/dbabi/agent-gateway/issues/97)), so its relay can't fill the log, and needn't bound it:
+
+| Quota | Records | Bound |
+|---|---|---|
+| Refusals | The record of every refusal on the session's sockets, before its key matched or after, and its `DENY` line. On `gw.sock` this takes the place of the quota on refusals before a session is known. | 10 at once, then 1 a second |
+| Alerts | Its `wrong_session` alerts, and their `ALERT` lines. Apart from the refusals' quota, so a flood of 401s can't hide a key replay. | 10 at once, then 1 a second |
+
+- A record past its quota is not written, only counted. Each second in which one was, a record holds the count: `{"n":4127,"socket":"wp-1","type":"suppressed"}` for refusals, and `{"n":3550,"reason":"wrong_session","socket":"wp-1","type":"suppressed"}` for alerts, each with a line such as `DENY suppressed=4127 refusals on session wp-1's sockets, past 10 at once and then 1 a second`.
+- The refusals still go out in full: only their records are counted.
+- A revoke, the sweep after a TTL and the stop write the last counts. The stop writes them before its stop record.
+- Ten seconds of flood on one session's sockets, about 62,000 refusals, wrote 20 deny records, 15 alerts and 17 suppressed records, about 35 KB, while the session's own key was served within 61 ms ([results/session/deny-bounds/after.txt](../../results/session/deny-bounds/after.txt)).
 
 ## `policy`
 

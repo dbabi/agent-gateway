@@ -64,9 +64,9 @@ func (l *lockedBuf) Write(p []byte) (int, error) {
 func (l *lockedBuf) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
 
 // Deny bounds (#97), through the whole binary. Eight clients flood wp-alpha's gw.sock and proxy.sock for 5 s with no
-// key, then for 5 s with wp-bravo's key, one request per connection. Its refusals write at most denyBurst records, and
-// DENY lines, then one a second; its wrong_session alerts, apart, at most denyBurst and one a second, so the 401s
-// before them hide none; and each second with refusals past either quota has a suppressed record that counts them.
+// key, then for 5 s with wp-bravo's key, one request per connection. Its refusals write denyBurst records, and DENY
+// lines, then one a second; its wrong_session alerts, apart, denyBurst and then one a second, so the 401s before them
+// hide none; and each second with refusals past either quota has a suppressed record that counts them.
 // Every refusal is in a record or a count. Meanwhile wp-alpha's own key gets 200 on gw.sock, and a tunnel on
 // proxy.sock, each within 1 s.
 func TestSessionDenyBounds(t *testing.T) {
@@ -270,13 +270,14 @@ func TestSessionDenyBounds(t *testing.T) {
 		t.Errorf("%d refusals, %d of them wrong_session: %d deny records plus %d counted, %d alerts plus %d counted; want every one",
 			total, refused["wp-bravo's key"], denies, counted[0], alerts, counted[1])
 	}
-	if denies > denyBurst+11 || len(supTimes[0]) > 12 || lines != gwDenies {
-		t.Errorf("10 s of refusals: %d deny records, %d suppressed records and %d DENY lines for %d gw.sock records; want at most "+
-			"%d, at most 12, and one a record", denies, len(supTimes[0]), lines, gwDenies, denyBurst+11)
+	// about one a second, with room for a slow timer on a busy host
+	if denies < denyBurst+8 || denies > denyBurst+11 || len(supTimes[0]) < 8 || len(supTimes[0]) > 12 || lines != gwDenies {
+		t.Errorf("10 s of refusals: %d deny records, %d suppressed records and %d DENY lines for %d gw.sock records; want %d to %d, "+
+			"8 to 12, and one a record", denies, len(supTimes[0]), lines, gwDenies, denyBurst+8, denyBurst+11)
 	}
-	if alerts < denyBurst || alerts > denyBurst+6 || len(supTimes[1]) > 7 || alertLines != alerts {
-		t.Errorf("5 s of wrong_session after 5 s of 401s: %d alerts, %d suppressed records, %d ALERT lines; want %d to %d, at most 7, "+
-			"and one an alert", alerts, len(supTimes[1]), alertLines, denyBurst, denyBurst+6)
+	if alerts < denyBurst+3 || alerts > denyBurst+6 || len(supTimes[1]) < 3 || len(supTimes[1]) > 7 || alertLines != alerts {
+		t.Errorf("5 s of wrong_session after 5 s of 401s: %d alerts, %d suppressed records, %d ALERT lines; want %d to %d, 3 to 7, "+
+			"and one an alert", alerts, len(supTimes[1]), alertLines, denyBurst+3, denyBurst+6)
 	}
 	if gaps[0] > 2500*time.Millisecond || gaps[1] > 2500*time.Millisecond || global != 0 {
 		t.Errorf("suppressed records at most %v and %v apart, want one each second with refusals past the quota; %d of the shared "+

@@ -461,3 +461,23 @@ Each decision, and why. Newest last.
     sockets and dir until that name is added again, and a clean stop leaves the empty dirs. `SO_PEERCRED` is Linux only,
     so off Linux every peer is refused. A 0700 dir lets only root and the gateway's uid reach a socket, so `relay_uids`
     can usefully name only those.
+52. **A session's sockets bound the records their refusals and alerts write** (#97). Nothing in the gateway bounded how
+    many records one session's sockets wrote: one request per connection and warmpool's relay rate bounded them from
+    outside. gw.sock's refusals made before a session is known were under the quota every shared listener shares (21),
+    so one session's flood took the other sessions' records, and proxy.sock's refusals and every `wrong_session` alert
+    had no bound at all: 10 s of flood on one session's sockets wrote 88,008 deny records and 103,634 alerts, 27 MB
+    (`before.txt`). Now each session's two sockets share two token buckets (`audit.Quota`) of 10 records at once and
+    then 1 a second: one for the record of every refusal on them, and its DENY line, in place of that shared quota; and
+    one for their `wrong_session` alerts and ALERT lines, apart, so a flood of 401s can't hide a key replay. A record
+    past its bucket is only counted, and once a second while that lasts,
+    `{"type":"suppressed","socket":<name>,"n":<count>}` holds the count, with `"reason":"wrong_session"` for the
+    alerts', and a DENY or ALERT line says it. A revoke, a TTL and the stop write the last counts, before the stop
+    record. The same flood now writes 20 deny records, 15 alerts and 17 suppressed records, about 35 KB, which count
+    every other refusal, while the session's own key is served within 61 ms (`after.txt`). `hello` lists `deny_bounds`
+    only when the session sockets and the log are both bounded: with `session_dir` and `audit_max_bytes`. A refusal on
+    proxy.sock names the socket now, as gw.sock's do. Evidence: `results/session/deny-bounds/` (before and after, and 11
+    mutants, each caught by a named test) and the e2e run `results/e2e-cli/20261201T052210Z/`, which covers the shared
+    listeners only. Limits: every kind of refusal on a session's sockets shares one bucket, so that session's own flood
+    of 401s can hide the record of its canary refusal, though not the refusal, which still goes out, nor its count. The
+    buckets' size is fixed, with no config field. The shared listeners keep their quota on refusals before a session,
+    and the shared proxy's 407s have none until #98.

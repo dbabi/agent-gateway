@@ -29,7 +29,8 @@ gateway over a Unix socket or loopback. The gateway:
 - **gives each session added over the admin socket its own sockets**, a `gw.sock` and a `proxy.sock`, which take only
   its key, one request per connection, from the uids it lists. Another session's key gets 403 `wrong_session` and an
   alert, so a key copied into a saved template works nowhere else. A revoke closes both sockets and every connection
-  on them before it is acked.
+  on them before it is acked. Their refusals' records, and apart their alerts, come 10 at once and then 1 a second,
+  with one record a second that counts the rest, so one session's flood can't fill the log.
 
 It ships as one static binary with one JSON config file and one JSON-lines audit log, which rotates at a size you
 set. The binary is 6.8 MB on disk for linux/arm64 ([results/docker/image-contents/](results/docker/image-contents/)).

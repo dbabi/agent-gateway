@@ -1,0 +1,34 @@
+# go test -overlay $B/overlay.json -count=1 -run '^(TestHelloFeatures|TestSessionDenyBounds)$' -v ./cmd/agent-gateway/
+# before the fix: cmd/agent-gateway's admin.go, main.go and sockets.go, internal/gateway/gateway.go and
+# internal/egress/proxy.go as at b1ca9f5 (#82 with main's #92 and #93 merged; main's e0b8adc, #82 squashed, has the same
+# tree), with this branch's tests. The base has
+# no denyBurst, so the overlay adds before_shim.go: const denyBurst = 10, the bound the test checks. hello lists no
+# deny_bounds. gw.sock's refusals before a session are under the quota every shared listener shares (10 a second),
+# so they are bounded, but by a budget the other sessions share; proxy.sock's refusals and every wrong_session alert
+# have no bound at all. Lines the gateway logs are left out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 22.30 17.20 17.67
+=== RUN   TestHelloFeatures
+    denybounds_test.go:47: "session_dir":"/tmp/s","relay_uids":[0],"audit_max_bytes":1048576,"audit_keep":1,: features [admin body_shares own_addrs session_sockets], want [admin body_shares own_addrs session_sockets deny_bounds]
+--- FAIL: TestHelloFeatures (0.00s)
+=== RUN   TestSessionDenyBounds
+    denybounds_test.go:111: hello: {"features":["admin","body_shares","own_addrs","session_sockets"],"ok":true,"proto":1,"test_hosts":2,"version":"dev"}, want "features":["admin","body_shares","own_addrs","session_sockets","deny_bounds"]
+    denybounds_test.go:217: no key: 72064 refusals in 5 s, 0 other outcomes
+    denybounds_test.go:217: wp-bravo's key: 103634 refusals in 5 s, 0 other outcomes
+    denybounds_test.go:222: wp-alpha's own key during the floods: served in at most 44ms
+    denybounds_test.go:264: the audit log: 88008 deny records (110 of gw.sock, with 110 DENY lines), 0 suppressed records counting 0 more, at most 0s apart; 103634 alerts (103634 ALERT lines), 0 suppressed records counting 0 more, at most 0s apart; 27293287 bytes in all
+    denybounds_test.go:270: 175698 refusals, 103634 of them wrong_session: 88008 deny records plus 0 counted, 103634 alerts plus 0 counted; want every one
+    denybounds_test.go:275: 10 s of refusals: 88008 deny records, 0 suppressed records and 110 DENY lines for 110 gw.sock records; want 18 to 21, 8 to 12, and one a record
+    denybounds_test.go:279: 5 s of wrong_session after 5 s of 401s: 103634 alerts, 0 suppressed records, 103634 ALERT lines; want 13 to 16, 3 to 7, and one an alert
+    denybounds_test.go:283: suppressed records at most 0s and 0s apart, want one each second with refusals past the quota; 11 of the shared listeners' suppressed records, want none
+--- FAIL: TestSessionDenyBounds (10.63s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	11.193s
+FAIL
+
+# $B/overlay.json maps each of those files, with $W this worktree, to its b1ca9f5 version (git show b1ca9f5:<path>),
+# and $W/cmd/agent-gateway/before_shim.go to $B/shim.go:
+#   package main
+#   
+#   // denyBurst, for the before run only: the bound TestSessionDenyBounds checks against, which this base does not have.
+#   const denyBurst = 10
+# load averages after: 20.70 17.11 17.64

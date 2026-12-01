@@ -1,0 +1,162 @@
+# Mutants of the code #97's tests cover, each applied to a fresh copy of this branch's tree, then the test that
+# should catch it. Each diff is the branch's file (<) against the mutant (>). Lines the gateway logs are left out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 18.43 18.36 18.09
+
+## gw.sock's refusals not under the socket's quota: every one gets a record and a DENY line
+# internal/gateway/gateway.go: 455c455
+# < 		ok = q.own.deny.Allow()
+# ---
+# > 		ok = true
+# go test -count=1 -run 'TestSessionDenyBounds$' ./cmd/agent-gateway/
+--- FAIL: TestSessionDenyBounds (10.60s)
+    denybounds_test.go:217: no key: 76848 refusals in 5 s, 0 other outcomes
+    denybounds_test.go:217: wp-bravo's key: 116071 refusals in 5 s, 0 other outcomes
+    denybounds_test.go:222: wp-alpha's own key during the floods: served in at most 12ms
+    denybounds_test.go:264: the audit log: 85735 deny records (85715 of gw.sock, with 85715 DENY lines), 11 suppressed records counting 107184 more, at most 1.001s apart; 15 alerts (15 ALERT lines), 6 suppressed records counting 116056 more, at most 1.001s apart; 16122387 bytes in all
+    denybounds_test.go:275: 10 s of refusals: 85735 deny records, 11 suppressed records and 85715 DENY lines for 85715 gw.sock records; want 18 to 21, 8 to 12, and one a record
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	11.239s
+FAIL
+
+## proxy.sock's refusals not under the socket's quota
+# internal/egress/proxy.go: 333c333
+# < 	ok := quota.Allow()
+# ---
+# > 	ok := quota.Allow() || true
+# go test -count=1 -run 'TestSessionDenyBounds$' ./cmd/agent-gateway/
+--- FAIL: TestSessionDenyBounds (10.53s)
+    denybounds_test.go:217: no key: 60434 refusals in 5 s, 0 other outcomes
+    denybounds_test.go:217: wp-bravo's key: 59605 refusals in 5 s, 0 other outcomes
+    denybounds_test.go:222: wp-alpha's own key during the floods: served in at most 18ms
+    denybounds_test.go:264: the audit log: 59077 deny records (12 of gw.sock, with 12 DENY lines), 11 suppressed records counting 120019 more, at most 1.001s apart; 15 alerts (15 ALERT lines), 6 suppressed records counting 59590 more, at most 1.001s apart; 7330578 bytes in all
+    denybounds_test.go:270: 120039 refusals, 59605 of them wrong_session: 59077 deny records plus 120019 counted, 15 alerts plus 59590 counted; want every one
+    denybounds_test.go:275: 10 s of refusals: 59077 deny records, 11 suppressed records and 12 DENY lines for 12 gw.sock records; want 18 to 21, 8 to 12, and one a record
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	11.078s
+FAIL
+
+## gw.sock's alerts under the refusals' quota: 401s use up a key replay's alert
+# internal/gateway/gateway.go: 803c803
+# < 	if !q.own.alerts.Allow() {
+# ---
+# > 	if !q.own.deny.Allow() {
+# go test -count=1 -run 'TestSessionSocket$' ./internal/gateway/
+--- FAIL: TestSessionSocket (0.02s)
+    gateway_test.go:982: the audit log: alerts [{wp-bravo true} {wp-bravo true} {wp-charlie false} {s1 true} {s1 true}], want [{wp-bravo true} {wp-bravo true} {wp-charlie false} {s1 true} {s1 true}]; deny records map[wrong_session:5], want 5 wrong_session and 4 session
+    gateway_test.go:1006: 30 refusals and 6 alerts on the socket, under quotas of 10 each: 5 deny records, 5 DENY lines, 5 alert records, suppressed [deny 26]
+    gateway_test.go:1009: a wrong_session once 401s spent the refusals' quota: 5 alert records, want 6
+    gateway_test.go:1012: 30 refusals under a quota of 10: 5 records and 5 DENY lines, suppressed [deny 26]; want 10, 10 and [deny 20]
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.592s
+FAIL
+
+## proxy.sock's alerts not under a quota: every wrong_session gets an alert
+# internal/egress/proxy.go: 127c127
+# < 			if o.alerts.Allow() {
+# ---
+# > 			if true {
+# go test -count=1 -run 'TestProxySessionSocketQuotas$' ./internal/egress/
+--- FAIL: TestProxySessionSocketQuotas (0.00s)
+    egress_test.go:724: 7 refusals and 3 alerts under quotas of 2 and 1: 2 deny records, 3 alert records, counted map[deny:5]
+    egress_test.go:726: 2 deny records and 3 alert records, counted map[deny:5]; want 2, 1 and map[alert:2 deny:5]
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.565s
+FAIL
+
+## one quota for a session's refusals and its alerts
+# cmd/agent-gateway/sockets.go: 111a112
+# > 	alerts = deny
+# go test -count=1 -run 'TestSessionDenyBounds$' ./cmd/agent-gateway/
+--- FAIL: TestSessionDenyBounds (10.15s)
+    denybounds_test.go:217: no key: 43424 refusals in 5 s, 0 other outcomes
+    denybounds_test.go:217: wp-bravo's key: 37851 refusals in 5 s, 0 other outcomes
+    denybounds_test.go:222: wp-alpha's own key during the floods: served in at most 56ms
+    denybounds_test.go:264: the audit log: 15 deny records (4 of gw.sock, with 4 DENY lines), 11 suppressed records counting 119106 more, at most 1.004s apart; 5 alerts (5 ALERT lines), 0 suppressed records counting 0 more, at most 0s apart; 32288 bytes in all
+    denybounds_test.go:270: 81275 refusals, 37851 of them wrong_session: 15 deny records plus 119106 counted, 5 alerts plus 0 counted; want every one
+    denybounds_test.go:275: 10 s of refusals: 15 deny records, 11 suppressed records and 4 DENY lines for 4 gw.sock records; want 18 to 21, 8 to 12, and one a record
+    denybounds_test.go:279: 5 s of wrong_session after 5 s of 401s: 5 alerts, 0 suppressed records, 5 ALERT lines; want 13 to 16, 3 to 7, and one an alert
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	10.912s
+FAIL
+
+## no timer: a count is written only at a Flush, not each second
+# internal/audit/quota.go: 46c46
+# < 		time.AfterFunc(time.Second, q.Flush)
+# ---
+# > 		_ = time.AfterFunc
+# go test -count=1 -run 'TestSessionDenyBounds$' ./cmd/agent-gateway/
+--- FAIL: TestSessionDenyBounds (10.48s)
+    denybounds_test.go:217: no key: 56961 refusals in 5 s, 0 other outcomes
+    denybounds_test.go:217: wp-bravo's key: 61052 refusals in 5 s, 0 other outcomes
+    denybounds_test.go:222: wp-alpha's own key during the floods: served in at most 27ms
+    denybounds_test.go:264: the audit log: 20 deny records (7 of gw.sock, with 7 DENY lines), 1 suppressed records counting 117993 more, at most 0s apart; 15 alerts (15 ALERT lines), 1 suppressed records counting 61037 more, at most 0s apart; 35529 bytes in all
+    denybounds_test.go:275: 10 s of refusals: 20 deny records, 1 suppressed records and 7 DENY lines for 7 gw.sock records; want 18 to 21, 8 to 12, and one a record
+    denybounds_test.go:279: 5 s of wrong_session after 5 s of 401s: 15 alerts, 1 suppressed records, 15 ALERT lines; want 13 to 16, 3 to 7, and one an alert
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	11.064s
+FAIL
+
+## no flush at the stop: the last second's counts are lost
+# cmd/agent-gateway/main.go: 260d259
+# < 		socks.flush() // the session sockets' counts of suppressed records, as gw.Flush does for the shared listeners
+# go test -count=1 -run 'TestSessionDenyBounds$' ./cmd/agent-gateway/
+--- FAIL: TestSessionDenyBounds (10.22s)
+    denybounds_test.go:217: no key: 68185 refusals in 5 s, 0 other outcomes
+    denybounds_test.go:217: wp-bravo's key: 48361 refusals in 5 s, 0 other outcomes
+    denybounds_test.go:222: wp-alpha's own key during the floods: served in at most 53ms
+    denybounds_test.go:264: the audit log: 20 deny records (7 of gw.sock, with 7 DENY lines), 10 suppressed records counting 114060 more, at most 1.025s apart; 15 alerts (15 ALERT lines), 5 suppressed records counting 48144 more, at most 1.001s apart; 35924 bytes in all
+    denybounds_test.go:270: 116546 refusals, 48361 of them wrong_session: 20 deny records plus 114060 counted, 15 alerts plus 48144 counted; want every one
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	10.781s
+FAIL
+
+## the DENY line not under the quota
+# internal/gateway/gateway.go: 465d464
+# < 		log.Printf("DENY %s status=%d what=%s ptr=%s", q.id, status, what, ptr)
+# 466a466
+# > 	log.Printf("DENY %s status=%d what=%s ptr=%s", q.id, status, what, ptr)
+# go test -count=1 -run 'TestSessionSocket$' ./internal/gateway/
+--- FAIL: TestSessionSocket (0.03s)
+    gateway_test.go:1006: 30 refusals and 6 alerts on the socket, under quotas of 10 each: 10 deny records, 30 DENY lines, 6 alert records, suppressed [deny 20]
+    gateway_test.go:1012: 30 refusals under a quota of 10: 10 records and 30 DENY lines, suppressed [deny 20]; want 10, 10 and [deny 20]
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.649s
+FAIL
+
+## no refill: a quota allows its burst, and then nothing
+# internal/audit/quota.go: 38c38
+# < 		q.tokens = min(q.burst, q.tokens+now.Sub(q.last).Seconds()*q.perSec)
+# ---
+# > 		q.tokens = min(q.burst, q.tokens)
+# go test -count=1 -run 'TestQuota$' ./internal/audit/
+--- FAIL: TestQuota (0.00s)
+    quota_test.go:31: 1.5 s later at 1 a second: 0 allowed, want 1
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	1.018s
+FAIL
+
+## no cap on the refill: a pause saves up more than the burst
+# internal/audit/quota.go: 38c38
+# < 		q.tokens = min(q.burst, q.tokens+now.Sub(q.last).Seconds()*q.perSec)
+# ---
+# > 		q.tokens = q.tokens + now.Sub(q.last).Seconds()*q.perSec
+# go test -count=1 -run 'TestQuota$' ./internal/audit/
+--- FAIL: TestQuota (0.00s)
+    quota_test.go:41: an hour later: 5 allowed, want the burst of 3 only
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.475s
+FAIL
+
+## deny_bounds with session_dir alone, whether the log rotates or not
+# cmd/agent-gateway/admin.go: 57c57
+# < 		if c.AuditMaxBytes > 0 {
+# ---
+# > 		if true {
+# go test -count=1 -run 'TestHelloFeatures$' ./cmd/agent-gateway/
+--- FAIL: TestHelloFeatures (0.00s)
+    denybounds_test.go:47: "session_dir":"/tmp/s","relay_uids":[0],: features [admin body_shares own_addrs session_sockets deny_bounds], want [admin body_shares own_addrs session_sockets]
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.578s
+FAIL
+
+# 11 of 11 mutants caught. Load averages after: 22.98 20.16 18.82

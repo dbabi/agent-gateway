@@ -33,7 +33,7 @@ The socket paths and the port are examples. The config's `listen` and `proxy_lis
 |---|---|---|
 | [The request path](#the-request-path) | Checks a model request, then sends it to the vendor with the real key | `Server.serve` in `internal/gateway/gateway.go` |
 | [The reply relay](#the-reply-relay) | Checks the vendor's reply on its way back to the agent | `Server.relay` in the same file |
-| [The CONNECT proxy](#the-connect-proxy) | Opens a tunnel to an allowlisted registry | `Proxy.ServeConn` in `internal/egress/proxy.go` |
+| [The CONNECT proxy](#the-connect-proxy) | Opens a tunnel to an allowlisted registry | `Proxy.serveConn` in `internal/egress/proxy.go` |
 | [The audit log](#the-audit-log) | Records each decision as one JSON line | `Log.Write` in `internal/audit/audit.go` |
 | [Package map](#package-map) | Every file, and the names to look for in it | |
 
@@ -197,7 +197,8 @@ On a session's own socket ([#82](https://github.com/dbabi/agent-gateway/issues/8
 - The key must find that session, live. Then the request goes on as on a shared listener.
 - Otherwise `session.Store.Owner` looks the value up among every live and tombstoned session's key and canaries. If another session holds it, the request gets 403 `wrong_session`, and `wrongSession` writes an `alert` record with `socket`, `owner` and `live`. The 403 names no session.
 - Any other value gets 401 `session`: a real key, an unknown one, the bound session's own decoy, and its own key once it has ended.
-- Both refusals are made before a session is known, so their records carry `socket` and no `session`, under the quota of 10 a second. The alert is never under it.
+- Both refusals are made before a session is known, so their records carry `socket` and no `session`.
+- Every refusal on the socket, before the key or after it, has its record and `DENY` line under the socket's own quota, in place of the one above: 10 at once, then 1 a second, with a `suppressed` record a second that counts the rest. The `wrong_session` alerts have a quota of their own, as large, so a flood of 401s can't hide them ([#97](https://github.com/dbabi/agent-gateway/issues/97), [Configuration](Configuration.md#records-on-a-sessions-sockets)).
 
 The agent's auth headers never go to the vendor, and the canary scan skips them: they always hold the session key.
 
@@ -513,19 +514,19 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 
 ## The CONNECT proxy
 
-`Proxy.ServeConn` in [internal/egress/proxy.go](../../internal/egress/proxy.go) answers one request on each connection: a tunnel or a refusal.
+`Proxy.serveConn` in [internal/egress/proxy.go](../../internal/egress/proxy.go) answers one request on each connection: a tunnel or a refusal.
 The proxy holds no secrets. Of a tunnel's bytes it reads only the TLS ClientHello and the server's answer to it (twice, if the server asks for a retry).
 With no `proxy_listen` in the config, there is no proxy.
 
 | # | Step | Function | Refusal: status and `code` |
 |---|---|---|---|
-| 1 | Request head: one request, at most 16 KiB, within 5 s. At most `caps.max_conns` connections wait for theirs at once (default 64): a new one closes the one that has waited longest. | `Proxy.ServeConn`, `awaitHead` | none: the connection closes |
+| 1 | Request head: one request, at most 16 KiB, within 5 s. At most `caps.max_conns` connections wait for theirs at once (default 64): a new one closes the one that has waited longest. | `Proxy.serveConn`, `awaitHead` | none: the connection closes |
 | 2 | [Auth](#auth) | `proxyKey`, `session.Store.Find`, and `session.Store.Owner` on a session's own socket | 407 `proxy_auth`, 403 `wrong_session` |
-| 3 | Connection cap: `caps.max_conns` connections whose session key checked out, across the proxy's listeners (default 64). With `require_session: false`, as many again for connections with no key. | `Proxy.ServeConn` | 503 `too_many_conns` |
-| 4 | Method: CONNECT only | `Proxy.ServeConn` | 405 `plain_http` |
+| 3 | Connection cap: `caps.max_conns` connections whose session key checked out, across the proxy's listeners (default 64). With `require_session: false`, as many again for connections with no key. | `Proxy.serveConn` | 503 `too_many_conns` |
+| 4 | Method: CONNECT only | `Proxy.serveConn` | 405 `plain_http` |
 | 5 | [Target](#allowlist-and-vendor-refusal) | `ParseEntry` | 403 `not_allowlisted` |
-| 6 | [Vendor refusal](#allowlist-and-vendor-refusal) | `Proxy.ServeConn` | 403 `llm_vendor` |
-| 7 | [Allowlist](#allowlist-and-vendor-refusal) | `Proxy.ServeConn` | 403 `not_allowlisted` |
+| 6 | [Vendor refusal](#allowlist-and-vendor-refusal) | `Proxy.serveConn` | 403 `llm_vendor` |
+| 7 | [Allowlist](#allowlist-and-vendor-refusal) | `Proxy.serveConn` | 403 `not_allowlisted` |
 | 8 | Tunnel slots: `caps.session_conns` per session (default 32) | `Session.TryConn` | 429 `session_conns` |
 | 9 | [DNS check of every answer](#dns-check-of-every-answer) | `Dialer.Addrs`, `CheckAddr`, `hostCheck` | 403 `non_public`, 502 `resolve_failed` |
 | 10 | [Pinned dial](#pinned-dial) | `Dialer.Dial` | 502 `dial_failed` |
@@ -563,7 +564,7 @@ Such a connection takes its slot once its head is read, from `caps.max_conns` mo
 agent-gateway prints a warning at start when it is set.
 
 On a session's own `proxy.sock` ([#82](https://github.com/dbabi/agent-gateway/issues/82)), `Proxy.ServeSession` binds each connection to that session.
-Its key must find that session, live, whatever `require_session` says. A key or canary of another session, live or in its tomb, gets 403 `wrong_session` and an `alert` record; any other key, or none, gets 407 `proxy_auth`. `refuseSocket` writes both refusals' records, with `socket` and an empty `session`.
+Its key must find that session, live, whatever `require_session` says. A key or canary of another session, live or in its tomb, gets 403 `wrong_session` and an `alert` record; any other key, or none, gets 407 `proxy_auth`. Both refusals' records have `socket` and an empty `session`, and every later refusal on the socket names it too. All of them are under the socket's quota, and the alert under its own ([#97](https://github.com/dbabi/agent-gateway/issues/97)).
 The session sockets have a `Proxy` of their own, whose `max_conns` is `caps.session_sockets_conns`, so their tunnels take none of the shared proxy's slots.
 
 ### Allowlist and vendor refusal
@@ -686,11 +687,12 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 | `llm` | The gateway allows or refuses a request. | `id`, `decision`. Allow: `session`, `vendor`, `endpoint`, `model`, `stream`, `server_tools`, `body.sha256`, `body.len`. Refusal: `status`, `what`, `vendor`, and when known `endpoint`, `session`, `ptr`, `name`, and `socket` on a session's own socket. Refusals before the session check past 10 a second: only `decision` and `suppressed`, their count, with no `id`. |
 | `llm_end` | The vendor's reply ends. | `id`, `session`, `status` (the vendor's), `outcome`, `bytes` (what reached the agent), `ms` |
 | `alert` | A reply is refused or cut for the real key or a canary, or a stream for its size or an event's, or for an event that reads as two texts. Also a request on a session's own socket with another session's key or canary. | `id`, `session`, `reason` (`reflect`, `canary_reply`, `reply_bytes`, `event_bytes` or `event_lines`), `where` (`header`, `body` or `stream`). For a request on a session's own socket: `reason` `wrong_session`, `where` (`gw.sock`, with `id`, or `proxy.sock`), `socket` (its session), `owner` (the session that holds the value) and `live`, and no `session`. |
-| `connect` | The proxy allows or refuses a CONNECT. A tunnel refused at a ClientHello gets a second one, a refusal with `code` `sni_mismatch`, after its allow record. | `decision`, `session` (empty with no session key). Allow: `entry`, `addr`. Refusal: `code`, and when known `entry`, `what`. A refusal of the key on a session's own socket: `socket`, and `session` empty. |
+| `connect` | The proxy allows or refuses a CONNECT. A tunnel refused at a ClientHello gets a second one, a refusal with `code` `sni_mismatch`, after its allow record. | `decision`, `session` (empty with no session key). Allow: `entry`, `addr`. Refusal: `code`, and when known `entry`, `what`. On a session's own socket: `socket`, and `session` empty for a refusal of the key. |
 | `connect_end` | A tunnel closes. A tunnel refused at a ClientHello has none. | `session`, `entry`, `up` and `down` (bytes), `ms` |
 | `session_add` | The admin socket adds a new session. A repeated add writes none. | `session`, `ttl_s`, `uid` (the caller's) |
 | `session_revoke` | The admin socket revokes a live session. | `session`, `uid` |
 | `session_expire` | The sweep ends a session whose TTL ran out. | `session` |
+| `suppressed` | Each second in which a session's sockets had refusals, or `wrong_session` alerts, past their quota ([#97](https://github.com/dbabi/agent-gateway/issues/97)), and at a revoke, a TTL's end or the stop | `socket`, `n` (how many records were not written), and `reason` `wrong_session` for alerts |
 | `audit_redacted` | A record held a forbidden value. | `of`: the `type` of the record it replaced |
 
 `endpoint` is the vendor's own path, such as `/v1/messages`.
@@ -733,9 +735,10 @@ It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway (
 | [internal/canary/canary.go](../../internal/canary/canary.go) | Minting canaries, and scanning for them | `Mint`, `Valid`, `New`, `NewSet`, `Set.Hit` |
 | [internal/egress/check.go](../../internal/egress/check.go) | Address checks, the check of the box itself, and allowlist entries | `CheckAddr`, `Private4`, `Private6`, `hostCheck`, `ownAddrs`, `ParseDeny`, `ParseEntry` |
 | [internal/egress/dial.go](../../internal/egress/dial.go) | DNS in the process, and pinned dialing | `Dialer.Addrs`, `Dialer.Dial`, `Dialer.Transport` |
-| [internal/egress/proxy.go](../../internal/egress/proxy.go) | The CONNECT proxy | `Proxy.Serve`, `Proxy.ServeSession`, `Proxy.ServeConn`, `proxyKey`, `tunnel`, `refuse`, `refuseSocket` |
+| [internal/egress/proxy.go](../../internal/egress/proxy.go) | The CONNECT proxy | `Proxy.Serve`, `Proxy.ServeSession`, `Proxy.serveConn`, `proxyKey`, `tunnel`, `refuse` |
 | [internal/egress/hello.go](../../internal/egress/hello.go) | A tunnel's first record and its SNI, and whether the server asks for a retry. New code, not from agentbox. | `peekRecord`, `helloSNI`, `helloRetry`, `tlsReader` |
 | [internal/audit/audit.go](../../internal/audit/audit.go) | The audit log | `Open`, `Forbid`, `Unforbid`, `Write`, `ErrSecret` |
+| [internal/audit/quota.go](../../internal/audit/quota.go) | A token bucket on one source's records, which counts those past it ([#97](https://github.com/dbabi/agent-gateway/issues/97)) | `Quota`, `NewQuota`, `Quota.Allow`, `Quota.Flush` |
 | [scripts/](../../scripts/) | `check.sh`, `e2e-cli.sh`, `docker-quickstart.sh`, `bench.sh`, and the Lima VM config in `vm/` | |
 | [examples/docker/](../../examples/docker/) | The Docker quickstart's config, agent image and entrypoint | |
 
