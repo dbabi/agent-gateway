@@ -604,3 +604,32 @@ Each decision, and why. Newest last.
     caught by a named test) and the e2e runs `results/e2e-cli/20261201T053236Z/`, and `20261201T053924Z/` after the
     merge with #97's branch and main's #94. Limits: one quota covers all the shared proxy listeners, so a flood of 407s
     hides the records of other 407s, though not their count. Like the model API's, it has no config field.
+
+## 2026-12-01: operations
+
+60. **`SIGHUP` reloads the config file, and a reload is all or nothing** (#17). A config change needed a restart,
+    which cut every live stream and tunnel and lost every session the admin socket had added. Now `serve` reads its
+    file again on `SIGHUP`, with `check`'s checks and the environment it started with. It applies the sessions, their
+    caps, the policy, `proxy.allow` and the caps but `max_conns` and `session_sockets_conns`, which size the listeners'
+    connection slots. `Config.Reloadable` compares every other field of the new config with the running one, by
+    reflection, so a field added later is one a reload refuses until it is named as reloadable; a change to one, such as
+    a listener, `deny_prefixes`, `require_session` or a new key in a `key_file`, refuses the whole reload, as a file
+    that fails a check does. Applying part of a file would leave the running config matching no file, and a restart
+    would later apply the rest by surprise; the refusal names the field and never its value. A request reads the policy
+    and the caps once, at its start, and keeps them, so a stream in flight is never cut by a reply cap a reload
+    lowered; a CONNECT reads the allowlist and the idle timeout when its request comes, and a tunnel open stays open
+    though its entry is gone. `Store.Reload` swaps the config sessions under the store's lock: one the file holds
+    unchanged stays the same session, with what it has in flight; any other ends as a revoke ends a session (45), with
+    a tomb for the values the file drops, which a sweep now runs for with no admin socket too. The added sessions and
+    the tombs stay, and a file that uses an added session's name, or a value of an added session or a tomb, is refused.
+    The file's values are forbidden in the audit log before the store can find them, as an add's are, and the count
+    is undone once for each value an old config session held too. A session's caps were the room in two channels made
+    at its insert, so a reload could not change them for a session in flight; each session now counts its requests and
+    tunnels against a most that its whole store shares, which the reload sets, so a lower cap holds back new ones until
+    enough end, and a higher one applies at once, to the added sessions too. Each reload writes a `reload` record, with
+    `outcome` `applied` or `refused`; the reason goes to stderr. Evidence: `results/config/reload/` (`TestReload` timed
+    out waiting for the reload on the base; 16 mutants, each caught by a named test). Limits: a lowered `max_bodies`
+    leaves the bodies in flight in the slots they took, so for as long as those take, more may be read at once than
+    the new cap, and a session's share of the slots is made again at its next request. The HTTP servers' own read
+    timeout, a last bound on a body no handler reads, stays the `body_timeout_s` at start. A dropped config session's
+    requests and tunnels in flight on the shared listeners run on, as a revoked one's do.

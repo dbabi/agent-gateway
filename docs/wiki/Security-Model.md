@@ -119,7 +119,7 @@ The agent reaches both over a Unix socket or loopback. In the Docker quickstart,
 
 | Boundary | What crosses it | Control today |
 |---|---|---|
-| Operator to gateway | The config file, and the real keys from `key_env` or `key_file` | Unknown fields are refused. Keys never sit in the config. A session key or canary equal to a real key is refused. Listeners must be Unix sockets or loopback. `agent-gateway check` runs the config checks without serving. |
+| Operator to gateway | The config file, and the real keys from `key_env` or `key_file` | Unknown fields are refused. Keys never sit in the config. A session key or canary equal to a real key is refused. Listeners must be Unix sockets or loopback. `agent-gateway check` runs the config checks without serving. A `SIGHUP` reloads the file under the same checks ([#17]): a file that fails one, or that changes what only a restart applies, such as a listener, an upstream or the audit log, is refused whole, and the config before it stays. |
 | Agent to gateway | Model requests, with the session key | A Unix socket (mode `0600` by default) or loopback. The session key. Caps, closed schemas, the canary scan, and an audit record before anything goes upstream. See [Model requests](#model-requests). |
 | Gateway to vendor | The checked request and the real key | HTTPS only. TLS checks the vendor's host name. Pinned dialing to public addresses. Proxy variables in the gateway's own environment are ignored. The reply is asked for uncompressed. |
 | Vendor to agent | Replies, buffered or streamed | Reply checks for the real key and the canaries, a size cap, and dropped headers. See [Replies](#replies). |
@@ -254,7 +254,7 @@ These limits come from [DECISIONS.md](../../DECISIONS.md), [STATUS.md](../../STA
 | `unsafe_test_hosts` answers its names with loopback addresses, with no DNS and no check. It also allows plain `http` upstreams for those names. Each name logs a warning at start. | Never use it in production. |
 | The check of the box's own addresses knows only the addresses on its interfaces. A public address that reaches the box but is on none of them, such as one behind the 1:1 NAT of most cloud VMs, passes, and so does a network the box reaches through an on-link route with no address of its own in it. | List such addresses and networks in [`deny_prefixes`](Configuration.md#deny_prefixes). |
 | The config file holds every session key and canary in plain text. | Mount it only into the gateway, read-only. |
-| A revoke, or a TTL that runs out, stops new requests and tunnels at once, but not the ones already in flight on a shared listener. On the session's own sockets ([#82]), it closes them too. | Serve each session on its own sockets, with `session_dir`. |
+| A revoke, a TTL that runs out, or a reload that drops a config session ([#17]), stops new requests and tunnels at once, but not the ones already in flight on a shared listener. On the session's own sockets ([#82]), a revoke or a TTL closes them too. | Serve each session on its own sockets, with `session_dir`. |
 | A session with its own sockets is still taken on the shared listeners, by its key alone. The config warns when `session_dir` comes with `listen` or `proxy_listen`. | Leave `listen` and `proxy_listen` empty with `session_dir`, as warmpool does. |
 | On a session's own sockets, its alerts share one quota on their records ([#97]): its `wrong_session` alerts and its canary refusals. A flood of them hides the records past it, though not the refusals, which still go out, nor their count; and each of them is an attempt already. A flood of 401s can't hide them: those have a quota of their own. | Treat a session's `suppressed` records as a sign of an attempt, as a canary hit is. |
 | A crash leaves a session's socket files and dir until that name is added again. A clean stop leaves the empty dirs. | Clear `session_dir` before a start, if its leftovers matter. |
@@ -369,6 +369,7 @@ The problems listed on this page are already known.
 [#14]: https://github.com/dbabi/agent-gateway/issues/14
 [#15]: https://github.com/dbabi/agent-gateway/issues/15
 [#16]: https://github.com/dbabi/agent-gateway/issues/16
+[#17]: https://github.com/dbabi/agent-gateway/issues/17
 [#18]: https://github.com/dbabi/agent-gateway/issues/18
 [#19]: https://github.com/dbabi/agent-gateway/issues/19
 [#20]: https://github.com/dbabi/agent-gateway/issues/20

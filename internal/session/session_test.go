@@ -88,7 +88,7 @@ func TestStoreAdd(t *testing.T) {
 		t.Fatalf("Add: %v %v", added, err)
 	}
 	s := st.Find(k)
-	if s == nil || s.Name != "wp-1" || cap(s.llm) != 2 || cap(s.conns) != 3 || st.Find(c) != nil {
+	if s == nil || s.Name != "wp-1" || s.llm.most.Load() != 2 || s.conns.most.Load() != 3 || st.Find(c) != nil {
 		t.Fatal("Find(wp-1's key): no session, or another, or its caps are not the store's") // never %v: it holds the key
 	}
 	exp := s.expires
@@ -279,5 +279,99 @@ func TestStoreTTL(t *testing.T) {
 	if _, dropped := st.Sweep(); !slices.Equal(dropped, keys[:1]) || len(st.tombs) != MaxTombs {
 		t.Fatalf("MaxTombs+1 tombs, then a Sweep: dropped %d values (the oldest tomb's: %v), %d tombs left", len(dropped),
 			slices.Equal(dropped, keys[:1]), len(st.tombs))
+	}
+}
+
+// Reload (#17) puts a config file's sessions in place of the store's own, and its caps on every session. A config
+// session the file holds unchanged stays as it is, what it has in flight included. One whose canaries changed is a new
+// session with its key, and the canary it dropped stays in a tomb; one the file drops ends, as a revoke ends one, with
+// a tomb. An added session stays. held names each value the old config sessions held that the file holds too. A name
+// an added session holds, and a value an added session or a tomb holds, refuse the whole reload, with no value quoted.
+func TestStoreReload(t *testing.T) {
+	keep, chg, drop, decoy, added := canary.Mint(), canary.Mint(), canary.Mint(), canary.Mint(), canary.Mint()
+	st, err := NewStore([]Session{{Name: "keep", Key: keep}, {Name: "chg", Key: chg, Canaries: []string{decoy}},
+		{Name: "drop", Key: drop}}, 2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	st.now = func() time.Time { return now }
+	if ok, err := st.Add(Session{Name: "wp-1", Key: added}, 0); !ok || err != nil {
+		t.Fatalf("Add: %v %v", ok, err)
+	}
+	kept, wp := st.Find(keep), st.Find(added)
+	r1, _ := kept.TryLLM()
+	r2, _ := kept.TryLLM()
+	for what, f := range map[string][]Session{
+		"an added session's name":  {{Name: "wp-1", Key: canary.Mint()}},
+		"an added session's value": {{Name: "x", Key: added}},
+	} {
+		bad, err := NewStore(f, 1, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if held, err := st.Reload(bad); err == nil || held != nil || strings.Contains(err.Error(), added) {
+			t.Errorf("%s: held %d, %v; want a refusal that quotes no value", what, len(held), err)
+		}
+	}
+	if st.Find(drop) == nil || len(st.tombs) != 0 || st.llm.Load() != 2 {
+		t.Fatal("a refused reload changed the store")
+	}
+	fresh := canary.Mint()
+	from, err := NewStore([]Session{{Name: "keep", Key: keep}, {Name: "chg", Key: chg}, {Name: "new", Key: fresh}}, 1, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := st.Reload(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Sort(held); !slices.Equal(held, slices.Sorted(slices.Values([]string{keep, chg}))) {
+		t.Errorf("held %d values, want the kept key and the changed session's key", len(held))
+	}
+	if st.Find(keep) != kept || st.Find(added) != wp || st.Find(chg) == nil || st.Find(fresh) == nil || st.Find(drop) != nil {
+		t.Fatal("after the reload: a kept or added session was replaced, a new one is missing, or the dropped one is found")
+	}
+	for v, want := range map[string]string{decoy: "chg", drop: "drop"} {
+		if name, live, ok := st.Owner(v); name != want || live || !ok {
+			t.Errorf("a value the reload dropped: Owner = %q %v %v, want %s's tomb", name, live, ok, want)
+		}
+	}
+	// the caps are the file's now, for every session: keep holds 2 of a cap now 1, so it takes none until both end
+	if _, ok := kept.TryLLM(); ok {
+		t.Error("a session over its new cap took a request slot")
+	}
+	r1()
+	if _, ok := kept.TryLLM(); ok {
+		t.Error("a session at its new cap took a request slot")
+	}
+	r2()
+	for name, s := range map[string]*Session{"keep": kept, "wp-1": wp, "new": st.Find(fresh)} {
+		if _, ok := s.TryLLM(); !ok {
+			t.Errorf("%s: no request slot under the new cap", name)
+		}
+		n := 0
+		for ; n < 4; n++ {
+			if _, ok := s.TryConn(); !ok {
+				break
+			}
+		}
+		if n != 3 {
+			t.Errorf("%s: %d tunnel slots, want the new cap, 3", name, n)
+		}
+	}
+	for what, f := range map[string][]Session{"a tomb's key": {{Name: "x", Key: drop}},
+		"a tomb's canary": {{Name: "x", Key: canary.Mint(), Canaries: []string{decoy}}}} {
+		bad, err := NewStore(f, 1, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Reload(bad); err == nil || !strings.HasSuffix(err.Error(), "is used twice") {
+			t.Errorf("%s: %v, want used twice", what, err)
+		}
+	}
+	now = now.Add(TombTTL)
+	if _, dropped := st.Sweep(); !slices.Equal(slices.Sorted(slices.Values(dropped)), slices.Sorted(slices.Values([]string{decoy, drop}))) {
+		t.Errorf("the Sweep after TombTTL dropped %d values, want the two the reload dropped", len(dropped))
 	}
 }

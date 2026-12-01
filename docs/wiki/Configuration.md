@@ -15,7 +15,7 @@ This page lists every field, with its type, its default and the check that refus
 | Part | State |
 |---|---|
 | The config file and the checks on this page | Built, with unit tests in [internal/config/config_test.go](../../internal/config/config_test.go). [Testing](Testing.md) has the results. |
-| Changing the config while the gateway runs | Not built. A change takes effect at the next start. Reload on `SIGHUP` is planned ([#17](https://github.com/dbabi/agent-gateway/issues/17)). |
+| Changing the config while the gateway runs | Built: `SIGHUP` reloads the sessions, their caps, the policy, the proxy allowlist and most caps, with no live stream or tunnel cut ([#17](https://github.com/dbabi/agent-gateway/issues/17)). See [Reload on `SIGHUP`](#reload-on-sighup). Everything else takes a restart. |
 | A policy per session | Not built. One policy applies to every session. Planned ([#16](https://github.com/dbabi/agent-gateway/issues/16)). |
 | Sessions added while the gateway runs, with a time limit | Built, on Linux: the [admin socket](#the-admin-socket) adds, revokes and lists sessions, each with an optional TTL ([#15](https://github.com/dbabi/agent-gateway/issues/15)). Added sessions live in memory only. |
 | Sockets of each added session's own, which take only its key | Built, on Linux: with [`session_dir`](#session-sockets-session_dir-and-relay_uids), each session the admin socket adds gets its own `gw.sock` and `proxy.sock` ([#82](https://github.com/dbabi/agent-gateway/issues/82)). |
@@ -73,6 +73,28 @@ A value of the wrong JSON type is refused, for example `config: json: cannot unm
 Data after the object is refused too: `config: trailing data after the JSON object`.
 
 Open bug: this check misses a stray `}` or `]` after the object, and anything that follows it. `check` then prints `config ok`.
+
+## Reload on `SIGHUP`
+
+`kill -HUP <pid of serve>` makes `serve` read its config file again, with the checks `check` runs and the environment it started with ([#17](https://github.com/dbabi/agent-gateway/issues/17)).
+Run `check` on the new file first: a reload that fails is refused.
+
+- A reload applies `sessions`, `session_requests` and `session_conns` to every session, `policy`, `proxy.allow`, and the caps `max_body_bytes`, `max_reply_bytes`, `max_bodies`, `body_timeout_s` and `proxy_idle_s`.
+- They apply to the requests, tunnels and sessions that start after it. A request or stream in flight keeps the policy and caps it started with, its reply cap included. A tunnel open stays open, with its idle timeout, even if the reload took its entry off `proxy.allow`.
+- A session's requests and tunnels in flight count against its new `session_requests` and `session_conns`: a lower cap holds back new ones until enough of them end.
+- The sessions the admin socket added stay, with their own sockets, and so do the tombs.
+- A config session that the file still holds, with the same key and canaries, stays as it is. One that the file drops or changes ends, as a revoke ends an added session: its key is refused at once, and its tomb keeps its values taken, and forbidden in the audit log, for an hour. On a shared listener, its requests and tunnels in flight run on.
+- Everything else needs a restart: `listen`, `proxy_listen`, `socket_mode`, `audit_log`, `audit_max_bytes`, `audit_keep`, `upstreams` (a new key in a `key_file` too), `unsafe_test_hosts`, `deny_prefixes`, `proxy.nat64_prefixes`, `proxy.require_session`, `admin_listen`, `admin_uids`, `session_dir`, `relay_uids`, `caps.max_conns` and `caps.session_sockets_conns`.
+
+A reload is all or nothing.
+A file that fails a check, that changes a field only a restart applies, or whose sessions use a name the admin socket added, or a value of an added session or a tomb, is refused whole, and the config before it stays.
+stderr gets `reload refused, and the config before it stays:` and the reason, such as `config: MaxConns: a reload can't change it; restart instead`, which names the field and never its value.
+Each reload writes a `reload` audit record, with `outcome` `applied` and the counts of the file's `sessions` and `proxy_entries`, or with `outcome` `refused`.
+
+Limits:
+
+- A `max_bodies` that the reload lowers leaves the bodies in flight in the slots they took, so for as long as those bodies take, more may be read at once than the new cap.
+- The HTTP server's own read timeout, a last bound on a body that no handler reads, stays the `body_timeout_s` from the start. The body deadline each request sets follows the reload.
 
 ## Fields at a glance
 

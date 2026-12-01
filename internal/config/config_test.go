@@ -396,7 +396,7 @@ func TestLoad(t *testing.T) {
 	p := filepath.Join(dir, "gw.json")
 	os.WriteFile(p, []byte(strings.Replace(base(), `{"key_env":"A_KEY"}`, `{"key_file":"`+kf+`"}`, 1)), 0o600)
 	c, err := Load(p, env)
-	if err != nil || c.Upstreams["anthropic"].Key != "sk-from-file-0123456789" {
+	if err != nil || c.Upstreams["anthropic"].Key != "sk-from-file-0123456789" || c.Path != p {
 		t.Fatalf("%v %+v", err, c)
 	}
 	// no key: the vendor is refused at request time, with a warning now
@@ -406,5 +406,44 @@ func TestLoad(t *testing.T) {
 	}
 	if _, err := Load(filepath.Join(dir, "none.json"), env); err == nil {
 		t.Fatal("loaded a missing file")
+	}
+}
+
+// A reload (#17) applies the sessions, the policy, the proxy allowlist and the caps but max_conns and
+// session_sockets_conns. A change to anything else is refused, naming the field and no value: the real key too.
+func TestReloadable(t *testing.T) {
+	c, err := Parse([]byte(base()), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k3 := canary.Mint()
+	for _, tc := range []struct{ old, new, field string }{
+		{"", "", ""},
+		{sessions(), `"sessions":[{"name":"three","key":"` + k3 + `"}]`, ""},
+		{`"url_images":true`, `"url_images":false,"mcp_servers":true`, ""},
+		{`"max_body_bytes":1024,"session_requests":2,"proxy_idle_s":9`, `"max_reply_bytes":4096,"session_conns":1,"body_timeout_s":5`, ""},
+		{`,"PyPI.org:443"`, "", ""},
+		{`"127.0.0.1:18120"`, `"127.0.0.1:18122"`, "Listen"},
+		{`"session_requests":2`, `"session_requests":2,"max_conns":3`, "MaxConns"},
+		{`"session_requests":2`, `"session_requests":2,"session_sockets_conns":3`, "SocketsConns"},
+		{`"audit_keep":1000`, `"audit_keep":999`, "AuditKeep"},
+		{`"key_env":"A_KEY"`, `"key_env":"O_KEY"`, "Upstreams"},
+		{`"168.63.129.16/32",`, "", "Deny"},
+		{`"stand-in.test":["127.0.0.1"]`, `"stand-in.test":["127.0.0.2"]`, "TestHosts"},
+		{`"nat64_prefixes"`, `"require_session":false,"nat64_prefixes"`, "RequireSession"},
+	} {
+		n, err := Parse([]byte(strings.Replace(base(), tc.old, tc.new, 1)), env)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.new, err)
+		}
+		err = c.Reloadable(n)
+		switch {
+		case tc.field == "" && err != nil:
+			t.Errorf("%s: %v, want it reloadable", tc.new, err)
+		case tc.field != "" && (err == nil || !strings.HasPrefix(err.Error(), "config: "+tc.field+": ")):
+			t.Errorf("%s: %v, want a refusal that names %s", tc.new, err, tc.field)
+		case err != nil && (strings.Contains(err.Error(), "sk-") || strings.Contains(err.Error(), "127.0.0")):
+			t.Errorf("%s: the refusal quotes a value: %v", tc.new, err)
+		}
 	}
 }

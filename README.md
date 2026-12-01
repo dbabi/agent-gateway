@@ -122,6 +122,11 @@ A listener must be a Unix socket or a loopback IP literal. The config refuses `0
 `localhost` (what a name resolves to is not the config's to decide). `unsafe_test_hosts` maps names to loopback for
 stand-in upstreams in tests. Never use it in production.
 
+`SIGHUP` reloads the file: its sessions, policy, proxy allowlist and caps but `max_conns` and
+`session_sockets_conns`, for what starts after it. Live streams and tunnels run on, and the sessions added over the
+admin socket stay. A file that fails a check, or changes anything else, is refused whole, and the old config stays
+([Configuration](docs/wiki/Configuration.md#reload-on-sighup)).
+
 `"admin_listen": "unix:/path"` with `"admin_uids": [0]` adds the admin socket (mode 0600 always), where a caller whose
 uid is listed adds, revokes and lists sessions, one JSON line each way; with it, `listen` and `sessions` may be empty
 ([Configuration](docs/wiki/Configuration.md#the-admin-socket)). `"session_dir": "/run/agent-gateway/s"` with

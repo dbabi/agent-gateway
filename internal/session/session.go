@@ -3,9 +3,10 @@
 // tries to leak "its API key" would send out, so a request body or reply that carries it is blocked. A session may
 // hold more canaries, decoys planted where an agent looks for credentials (a fake GITHUB_TOKEN, ~/.netrc).
 //
-// Sessions come from the config file, for the life of the process, or from the admin socket, which adds and revokes
-// them at run time, each with an optional TTL. A session that ends (a revoke, or its TTL) leaves a tomb that holds its
-// values for TombTTL: while it lasts, no new session may use them.
+// Sessions come from the config file, until a reload of it puts its new sessions in their place, or from the admin
+// socket, which adds and revokes them at run time, each with an optional TTL. A session that ends (a revoke, its TTL,
+// or a reload that drops it) leaves a tomb that holds its values for TombTTL: while it lasts, no new session may use
+// them.
 package session
 
 import (
@@ -13,11 +14,13 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dbabi/agent-gateway/internal/canary"
@@ -26,10 +29,10 @@ import (
 // Session is one agent session.
 type Session struct {
 	Name     string
-	Key      string   // the placeholder key the agent sends as its API key
-	Canaries []string // more decoys; the key is always a canary too
-	llm      chan struct{}
-	conns    chan struct{}
+	Key      string    // the placeholder key the agent sends as its API key
+	Canaries []string  // more decoys; the key is always a canary too
+	llm      *slots    // in-flight model requests
+	conns    *slots    // proxy tunnels
 	fixed    bool      // from the config file: never revoked, never expires
 	expires  time.Time // zero: no TTL
 	share    chan struct{}
@@ -48,29 +51,36 @@ func (s *Session) Scanner() *canary.Set {
 func (s *Session) Secrets() []string { return append([]string{s.Key}, s.Canaries...) }
 
 // TryLLM takes one of s's in-flight model request slots; release gives it back. ok is false when all are taken.
-func (s *Session) TryLLM() (release func(), ok bool) { return try(s.llm) }
+func (s *Session) TryLLM() (release func(), ok bool) { return s.llm.try() }
 
 // TryConn takes one of s's proxy tunnel slots.
-func (s *Session) TryConn() (release func(), ok bool) { return try(s.conns) }
+func (s *Session) TryConn() (release func(), ok bool) { return s.conns.try() }
 
-func try(c chan struct{}) (func(), bool) {
-	select {
-	case c <- struct{}{}:
-		return func() { <-c }, true
-	default:
+// slots counts what a session has in flight against a most that every session of its store shares, and that a reload
+// of the config changes (#17): a lower one holds back new requests until enough of those in flight end.
+type slots struct {
+	n    atomic.Int64
+	most *atomic.Int64
+}
+
+func (s *slots) try() (func(), bool) {
+	if s.n.Add(1) > s.most.Load() {
+		s.n.Add(-1)
 		return nil, false
 	}
+	return func() { s.n.Add(-1) }, true
 }
 
 // shareMu guards every Session's share. A Session holds no lock itself: NewStore and the config copy Sessions.
 var shareMu sync.Mutex
 
 // Share is s's share of the gateway's body slots, made with room for n at its first use, so a session added after the
-// gateway started gets one too. A later n changes nothing.
+// gateway started gets one too. Another n, after a reload changed max_bodies, makes a new share; a request that holds a
+// slot of the old one gives it back there.
 func (s *Session) Share(n int) chan struct{} {
 	shareMu.Lock()
 	defer shareMu.Unlock()
-	if s.share == nil {
+	if cap(s.share) != n {
 		s.share = make(chan struct{}, n)
 	}
 	return s.share
@@ -91,7 +101,7 @@ var nameRe = regexp.MustCompile(`^[a-z0-9-]{1,48}$`)
 // Store finds sessions by key. It is safe for concurrent use.
 type Store struct {
 	mu         sync.RWMutex
-	llm, conns int                   // each session's caps, for Add
+	llm, conns atomic.Int64          // each session's caps, which Reload changes
 	by         map[string]*Session   // sessions by name, until they end: a revoke, or the Sweep after their TTL
 	vals       map[[32]byte]*Session // the sha256 of every value of every live or tombstoned session
 	tombs      []tomb                // oldest first
@@ -110,7 +120,9 @@ func NewStore(ss []Session, llm, conns int) (*Store, error) {
 	if llm < 1 || conns < 1 {
 		return nil, errors.New("session caps must be at least 1")
 	}
-	st := &Store{llm: llm, conns: conns, by: map[string]*Session{}, vals: map[[32]byte]*Session{}, now: time.Now}
+	st := &Store{by: map[string]*Session{}, vals: map[[32]byte]*Session{}, now: time.Now}
+	st.llm.Store(int64(llm))
+	st.conns.Store(int64(conns))
 	for i := range ss {
 		s := ss[i]
 		if s.Name == "" || st.by[s.Name] != nil {
@@ -143,7 +155,7 @@ func (st *Store) check(s *Session) error {
 
 // insert makes s's slots, sets its expiry (ttl 0: none) and makes it findable.
 func (st *Store) insert(s *Session, ttl time.Duration) {
-	s.llm, s.conns = make(chan struct{}, st.llm), make(chan struct{}, st.conns)
+	s.llm, s.conns = &slots{most: &st.llm}, &slots{most: &st.conns}
 	if ttl > 0 {
 		s.expires = st.now().Add(ttl)
 	}
@@ -245,6 +257,63 @@ func (st *Store) Revoke(name string) (revoked bool, err error) {
 	}
 	st.end(s)
 	return true, nil
+}
+
+// Reload makes from's sessions, a config file's (NewStore), the store's config sessions in place of the ones it holds,
+// and from's caps every session's (#17). The sessions the admin socket added stay, and so do the tombs. A config
+// session that from holds unchanged, by its name, key and canaries, stays as it is, with what it has in flight; any
+// other ends, as a revoke ends a session, and leaves a tomb for the values from no longer holds. A name an added session
+// holds, or a value an added session or a tomb holds, refuses the whole reload, and nothing changes. held are the
+// values of from that the store's config sessions held too: the caller forbade every value of from in the audit log
+// before the call, so a session's values are forbidden before it can be found, and undoes that once for each of held,
+// so each value stays forbidden once for each session, live or in its tomb, that holds it.
+func (st *Store) Reload(from *Store) (held []string, err error) {
+	from.mu.RLock()
+	defer from.mu.RUnlock()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	next := map[[32]byte]bool{}
+	for _, name := range slices.Sorted(maps.Keys(from.by)) { // sorted, so a refusal names the same session each time
+		if s := st.by[name]; s != nil && !s.fixed {
+			return nil, fmt.Errorf("session %s: the name is taken", name)
+		}
+		for j, v := range from.by[name].Secrets() {
+			h := sha256.Sum256([]byte(v))
+			if o := st.vals[h]; o != nil && !(o.fixed && st.by[o.Name] == o) { // an added session's, or a tomb's
+				return nil, fmt.Errorf("session %s: value %d is used twice", name, j)
+			}
+			next[h] = true
+		}
+	}
+	for name, s := range st.by {
+		if !s.fixed {
+			continue
+		}
+		if n := from.by[name]; n != nil && n.Key == s.Key && slices.Equal(n.Canaries, s.Canaries) {
+			held = append(held, s.Secrets()...)
+			continue
+		}
+		delete(st.by, name)
+		ended := false
+		for _, v := range s.Secrets() {
+			if next[sha256.Sum256([]byte(v))] { // insert below points it at the session of from that holds it
+				held = append(held, v)
+			} else {
+				ended = true
+			}
+		}
+		if ended {
+			st.tombs = append(st.tombs, tomb{s, st.now().Add(TombTTL)})
+		}
+	}
+	for name, n := range from.by {
+		if st.by[name] == nil {
+			st.insert(&Session{Name: n.Name, Key: n.Key, Canaries: n.Canaries, fixed: true}, 0)
+		}
+	}
+	st.llm.Store(from.llm.Load())
+	st.conns.Store(from.conns.Load())
+	return held, nil
 }
 
 // Listed is one session that List names: never its key, a canary or a tomb.

@@ -115,8 +115,11 @@ func run(args []string, out io.Writer) error {
 type listening func(network string, ln net.Listener)
 
 // serve runs the gateway, the proxy, the admin socket and the session sockets on c's listeners until ctx ends or they
-// have all stopped.
+// have all stopped. A SIGHUP reloads c's file (reload).
 func serve(ctx context.Context, c *config.Config, ready listening) error {
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
 	al, err := audit.Open(c.AuditLog, c.AuditMaxBytes, c.AuditKeep)
 	if err != nil {
 		return fmt.Errorf("audit log: %w", err)
@@ -193,9 +196,14 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 		log.Printf("gateway on %s:%s", l.Network, ln.Addr())
 	}
 	var p *egress.Proxy // the shared listeners' proxy, if any
+	var proxies []*egress.Proxy
+	if socks != nil {
+		proxies = append(proxies, socks.proxy)
+	}
 	if len(c.ProxyListen) > 0 {
 		p = &egress.Proxy{Allow: c.ProxyAllow, Dialer: d, Sessions: c.Sessions, RequireSession: c.RequireSession, Audit: al,
 			MaxConns: c.MaxConns, Idle: c.ProxyIdle, Vendors: config.VendorHosts}
+		proxies = append(proxies, p)
 		for i, l := range c.ProxyListen {
 			ln := lns[len(c.Listen)+i]
 			go func() { errs <- p.Serve(ln) }()
@@ -205,33 +213,42 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 	if adm != nil {
 		ln := lns[len(lns)-1]
 		go func() { errs <- adm.serve(ln) }()
-		tctx, stopSweeps := context.WithCancel(ctx)
-		defer stopSweeps()
-		go func() {
-			t := time.NewTicker(time.Second)
-			defer t.Stop()
-			for {
-				select {
-				case <-tctx.Done():
-					return
-				case <-t.C:
-					adm.sweep()
-				}
-			}
-		}()
 		log.Printf("admin on unix:%s", c.AdminListen)
 	}
+	tctx, stopSweeps := context.WithCancel(ctx)
+	defer stopSweeps()
+	go func() { // the added sessions past their TTL, and the tombs past theirs, a reload's too
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-tctx.Done():
+				return
+			case <-t.C:
+				if adm != nil {
+					adm.sweep()
+				} else {
+					_, dropped := c.Sessions.Sweep()
+					al.Unforbid(dropped...)
+				}
+			}
+		}
+	}()
 	al.Write(map[string]any{"type": "start", "version": version, "listeners": len(c.Listen), "proxy_listeners": len(c.ProxyListen),
 		"admin": adm != nil})
 	// A listener that stops on its own takes no other with it. serve goes on until ctx ends or the last one stops, and
 	// then returns the error, so the process does not exit 0. An accept error such as EMFILE stops none: it is retried.
 	var failed error
+	cur := c // the config in force: c, or the last one a reload applied
 wait:
-	for range cap(errs) {
+	for left := cap(errs); left > 0; {
 		select {
 		case <-ctx.Done():
 			break wait
+		case <-hup:
+			cur = reload(cur, al, gw, proxies)
 		case err := <-errs:
+			left--
 			err = fmt.Errorf("listener stopped: %w", err)
 			log.Print(err)
 			failed = errors.Join(failed, err)
@@ -266,6 +283,50 @@ wait:
 	}
 	al.Write(map[string]any{"type": "stop"})
 	return failed
+}
+
+// reload reads cur's file again, on SIGHUP (#17), and applies its sessions, their caps, its policy, its proxy allowlist
+// and its other caps to the requests, tunnels and sessions that start after it, while those in flight keep their own.
+// The sessions the admin socket added stay. A file that fails a check, or that changes anything else, which only a
+// restart applies, is refused whole, and cur stays. It returns the config in force, whose Sessions is still the store
+// that serves.
+func reload(cur *config.Config, al *audit.Log, gw *gateway.Server, proxies []*egress.Proxy) *config.Config {
+	n, err := config.Load(cur.Path, os.Getenv)
+	if err == nil {
+		err = cur.Reloadable(n)
+	}
+	if err == nil {
+		var vals []string
+		for _, s := range n.Sessions.All() {
+			vals = append(vals, s.Secrets()...)
+		}
+		al.Forbid(vals...) // before the store can find them, as for an add; the counts keep the values held already
+		var held []string
+		if held, err = cur.Sessions.Reload(n.Sessions); err != nil {
+			al.Unforbid(vals...)
+		} else {
+			al.Unforbid(held...)
+		}
+	}
+	if err != nil {
+		log.Printf("reload refused, and the config before it stays: %v", err)
+		if err := al.Write(map[string]any{"type": "reload", "outcome": "refused"}); err != nil {
+			log.Printf("reload: audit: %v", err)
+		}
+		return cur
+	}
+	gw.Reload(n.Policy, n.Caps)
+	for _, p := range proxies {
+		p.Reload(n.ProxyAllow, n.ProxyIdle)
+	}
+	sessions := len(n.Sessions.All())
+	n.Sessions = cur.Sessions
+	log.Printf("reloaded %s: %d sessions in the file, %d proxy entries", n.Path, sessions, len(n.ProxyAllow))
+	if err := al.Write(map[string]any{"type": "reload", "outcome": "applied", "sessions": sessions,
+		"proxy_entries": len(n.ProxyAllow)}); err != nil {
+		log.Printf("reload: audit: %v", err)
+	}
+	return n
 }
 
 // httpServer serves h on one listener. ReadTimeout bounds a body no handler reads; readBody sets its own deadline and

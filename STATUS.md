@@ -29,6 +29,8 @@ on Linux, an admin socket adds, revokes and lists sessions while the gateway run
 take only its key (`results/session/session-sockets/`); and those sockets bound the records their refusals and alerts
 write (`results/session/deny-bounds/`). Its `hello` lists `admin`, `body_shares` and `own_addrs`, then `session_sockets`
 with `session_dir`, and `deny_bounds` with `audit_max_bytes` too: every feature warmpool's egress design asks of it.
+Of the operations work, #17 is done: a `SIGHUP` reloads the config file's sessions, policy, caps and proxy allowlist,
+while live streams and tunnels run on and the admin socket's sessions stay (`results/config/reload/`).
 Work is tracked in issues and on the project board; the wiki is synced from `docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)
@@ -81,6 +83,11 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   wrote 88,008 records and 103,634 alerts, and the session's own key was served within 43 ms throughout. Evidence:
   `results/session/deny-bounds/` (12 mutants each caught) and the e2e run `results/e2e-cli/20261201T053639Z/`, which
   covers the shared listeners only.
+- **Config reload on `SIGHUP`** (#17): the file's sessions, policy, proxy allowlist and caps but `max_conns` and
+  `session_sockets_conns` apply to what starts after it. A stream and a tunnel opened before it run on, the stream past
+  the reply cap the reload lowered, and a session added over the admin socket is served throughout, on its own sockets
+  too. A file that is no JSON, changes `max_conns`, or names the added session is refused whole. Evidence:
+  `results/config/reload/` (`TestReload` timed out waiting for the reload on the base; 16 mutants each caught).
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks of a
   16 MiB body that still holds an escape after one JSON decode, so gets a third scan
   ([#32](https://github.com/dbabi/agent-gateway/issues/32)), run at 29 to 58 MB/s on a host at load average 47 to 69,
