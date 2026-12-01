@@ -627,8 +627,9 @@ Each decision, and why. Newest last.
     session that names none gets. `hello` lists no feature for it: on a gateway without #16, an add that names a
     policy gets `bad request`, and no session is added. Evidence: `results/session/policy/` (`TestSessionPolicy`,
     `TestParsePolicies`, `TestAdminPolicy` and `TestStoreAdd` failed on the base, where one policy covered every
-    session; the before run adds to the base only the two fields the tests read, which nothing set or read there; 8
-    mutants, each caught by a named test).
+    session; the before run adds to the base only the two fields the tests read, which nothing set or read there; 12
+    mutants, each caught by a named test, of which the 4 that drop a field of the parsed policy, `models` among them,
+    passed every package until `TestParsePolicies` checked every field).
     Limits: a policy covers the model API only, and the proxy's allowlist and the caps are the same for every session. A
     session keeps its policy until it ends: to change it, revoke the session and add it again with a new key and new
     canaries, since the old ones stay taken while its tomb lasts (45), and a change to a policy in the config file needs

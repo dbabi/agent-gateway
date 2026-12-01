@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dbabi/agent-gateway/internal/canary"
+	"github.com/dbabi/agent-gateway/internal/schema"
 )
 
 var (
@@ -301,7 +303,8 @@ func TestParseAdmin(t *testing.T) {
 // A policy per session (#16): policies names more policies, each with policy's fields and checks, and a session names
 // one by its policy field. A session that names none has no policy of its own (nil), so the default applies. A named
 // policy is whole: search opens web_search and web_fetch, and not policy's url_images. The config stays strict, in a
-// named policy and in a session, and each misuse is refused with its own text.
+// named policy and in a session, and each misuse is refused with its own text. Every field of the default and of a
+// named policy reaches the parsed policy as written.
 func TestParsePolicies(t *testing.T) {
 	policies := `"policies":{"search":{"server_tools":["web_search","web_fetch"]},"closed":{}},`
 	named := strings.NewReplacer(`"policy":{`, policies+`"policy":{`, `"name":"one",`, `"name":"one","policy":"search",`).Replace(base())
@@ -343,6 +346,20 @@ func TestParsePolicies(t *testing.T) {
 		t.Logf("%-26s %v", name+":", err)
 		if err == nil || !strings.HasPrefix(err.Error(), "config: "+k.want) {
 			t.Errorf("%s: %v, want %q", name, err, "config: "+k.want)
+		}
+	}
+	// A dropped models would allow every built-in model; any other dropped field would close what the file opens.
+	all := `{"server_tools":["web_fetch"],"url_images":true,"url_documents":true,"mcp_servers":true,` +
+		`"models":{"anthropic":{"claude-opus-5-5":1000}},"extra_betas":["files-api-2025-04-14"]}`
+	every := strings.Replace(base(), `"policy":{"server_tools":["web_search"],"url_images":true}`, `"policy":`+all+`,"policies":{"all":`+all+`}`, 1)
+	if c, err = Parse([]byte(every), env); err != nil {
+		t.Fatal(err)
+	}
+	want := &schema.Policy{ServerTools: []string{"web_fetch"}, URLImages: true, URLDocuments: true, MCPServers: true,
+		Models: map[string]map[string]int64{"anthropic": {"claude-opus-5-5": 1000}}, ExtraBetas: []string{"files-api-2025-04-14"}}
+	for n, p := range map[string]*schema.Policy{"policy": c.Policy, "policies.all": c.Policies["all"]} {
+		if !reflect.DeepEqual(p, want) {
+			t.Errorf("%s: %+v, want every field as written, %+v", n, p, want)
 		}
 	}
 }

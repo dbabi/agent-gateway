@@ -88,8 +88,9 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   session names one by `policy`, and so does a `session.add`; every other session gets `policy`. With the default
   closed, web_search and web_fetch's beta pass for a session whose policy opens them and are refused for the others,
   and a session's zero policy refuses what an open default allows. Evidence: `results/session/policy/` (the new tests
-  failed on the base, where one policy covered every session; 8 mutants each caught). No e2e run covers it: the CLIs'
-  runs use the default policy only.
+  failed on the base, where one policy covered every session; 12 mutants each caught, the 4 that drop a field of the
+  parsed policy since `TestParsePolicies` checks every field). No e2e run covers it: the CLIs' runs use the default
+  policy only.
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks of a
   16 MiB body that still holds an escape after one JSON decode, so gets a third scan
   ([#32](https://github.com/dbabi/agent-gateway/issues/32)), run at 29 to 58 MB/s on a host at load average 47 to 69,
