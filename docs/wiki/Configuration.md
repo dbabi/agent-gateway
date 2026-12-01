@@ -15,7 +15,7 @@ This page lists every field, with its type, its default and the check that refus
 | Part | State |
 |---|---|
 | The config file and the checks on this page | Built, with unit tests in [internal/config/config_test.go](../../internal/config/config_test.go). [Testing](Testing.md) has the results. |
-| Changing the config while the gateway runs | Not built. A change takes effect at the next start. Reload on `SIGHUP` is planned ([#17](https://github.com/dbabi/agent-gateway/issues/17)). |
+| Changing the config while the gateway runs | Built: `SIGHUP` reloads the sessions, the policy each names, their caps, the default policy, the proxy allowlist and most caps, with no live stream or tunnel cut ([#17](https://github.com/dbabi/agent-gateway/issues/17)). See [Reload on `SIGHUP`](#reload-on-sighup). Everything else takes a restart, `policies` too. |
 | A policy per session | Built: [`policies`](#policies) names more policies, and a session in the config file, or one the admin socket adds, may name one of them ([#16](https://github.com/dbabi/agent-gateway/issues/16)). Every other session gets `policy`. |
 | Sessions added while the gateway runs, with a time limit | Built, on Linux: the [admin socket](#the-admin-socket) adds, revokes and lists sessions, each with an optional TTL ([#15](https://github.com/dbabi/agent-gateway/issues/15)). Added sessions live in memory only. |
 | Sockets of each added session's own, which take only its key | Built, on Linux: with [`session_dir`](#session-sockets-session_dir-and-relay_uids), each session the admin socket adds gets its own `gw.sock` and `proxy.sock` ([#82](https://github.com/dbabi/agent-gateway/issues/82)). |
@@ -73,6 +73,30 @@ A value of the wrong JSON type is refused, for example `config: json: cannot unm
 Data after the object is refused too: `config: trailing data after the JSON object`.
 
 Open bug: this check misses a stray `}` or `]` after the object, and anything that follows it. `check` then prints `config ok`.
+
+## Reload on `SIGHUP`
+
+`kill -HUP <pid of serve>` makes `serve` read its config file again, with the checks `check` runs and the environment it started with ([#17](https://github.com/dbabi/agent-gateway/issues/17)). It first [reopens the audit log](#audit_log).
+Run `check` on the new file first: a reload that fails is refused.
+
+- A reload applies `sessions`, with the `policy` each names, `session_requests` and `session_conns` to every session, `policy`, `proxy.allow`, and the caps `max_body_bytes`, `max_reply_bytes`, `max_bodies`, `body_timeout_s` and `proxy_idle_s`.
+- They apply to the requests, tunnels and sessions that start after it. A request or stream in flight keeps the caps it started with, its reply cap included. A tunnel open stays open, with its idle timeout, even if the reload took its entry off `proxy.allow`.
+- The policy, a session's own of [`policies`](#policies) too, applies to every request whose body is in after the reload, one that began before it too: the policy plays no part once a request is forwarded, and a body that trickles in for up to `body_timeout_s` would otherwise be checked under the policy the reload replaced.
+- A session's requests and tunnels in flight count against its new `session_requests` and `session_conns`: a lower cap holds back new ones until enough of them end.
+- The sessions the admin socket added stay, with their own sockets, and so do the tombs.
+- A config session that the file still holds, with the same key, canaries and policy, stays as it is. One whose canaries or policy change and whose key stays is served on: its key still works, under the policy the file names now, what it has in flight counts against its caps, and the canaries the file drops stay in a tomb.
+- One that the file drops, or gives a new key, ends, as a revoke ends an added session: its old key is refused at once, and its tomb keeps its values taken, and forbidden in the audit log, for an hour. A request of the old key whose body is still coming is refused once the body is in, with 401 `session`. On a shared listener, its streams and tunnels in flight run on: for a leaked key, restart `serve` too ([FAQ](FAQ.md#what-if-an-agent-leaks-its-session-key)).
+- Everything else needs a restart: `listen`, `proxy_listen`, `socket_mode`, `audit_log`, `audit_max_bytes`, `audit_keep`, `upstreams` (a new key in a `key_file` too), `unsafe_test_hosts`, `deny_prefixes`, `proxy.nat64_prefixes`, `proxy.require_session`, `admin_listen`, `admin_uids`, `session_dir`, `relay_uids`, `caps.max_conns`, `caps.session_sockets_conns` and `policies`. A session the admin socket added keeps the policy it was added with, so a reload that changed a named policy would leave it the old one under the same name.
+
+A reload is all or nothing.
+A file that fails a check, that changes a field only a restart applies, or whose sessions use a name the admin socket added, or a value of an added session or a tomb, is refused whole, and the config before it stays.
+stderr gets `reload refused, and the config before it stays:` and the reason, such as `config: MaxConns: a reload can't change it; restart instead`, which names the field and never its value.
+Each reload writes a `reload` audit record, with `outcome` `applied` and the counts of the file's `sessions` and `proxy_entries`, or with `outcome` `refused`.
+
+Limits:
+
+- A `max_bodies` that the reload lowers leaves the bodies in flight in the slots they took, so for as long as those bodies take, more may be read at once than the new cap.
+- The HTTP server's own read timeout, a last bound on a body that no handler reads, stays the `body_timeout_s` from the start. The body deadline each request sets follows the reload.
 
 ## Fields at a glance
 
@@ -168,7 +192,43 @@ The path of the audit log. It is required: `config: audit_log is required`.
 - If the gateway cannot write the record of a request it would forward, it refuses the request with 503 `audit_unavailable`. The proxy does the same for a tunnel.
 - A refusal made before a session is known, 404 `endpoint` or 401 `session`, closes its connection. The first 10 at once get a record each, and then 10 a second. Past that, one record a second counts the rest: `{"decision":"deny","suppressed":n,"type":"llm"}`. The proxy's refusals with no session, such as a 407 `proxy_auth`, have the same quota, and their count is `{"decision":"deny","suppressed":n,"type":"connect"}` ([#98](https://github.com/dbabi/agent-gateway/issues/98)). A refusal of a known session always gets its own record. A session's own sockets have quotas of their own instead ([records](#records-on-a-sessions-sockets)).
 - Keep the log where agents cannot read or write it. The README's Docker quickstart keeps it in a volume that only the gateway mounts.
-- With `audit_max_bytes` and `audit_keep` set, the gateway rotates the log itself: see below. Without them, the log grows without limit. Reopening it on `SIGHUP`, so that another tool such as logrotate can rotate it, is planned ([#19](https://github.com/dbabi/agent-gateway/issues/19)).
+- With `audit_max_bytes` and `audit_keep` set, the gateway rotates the log itself: see below. Without them, the log grows without limit, unless another tool rotates it.
+- A `SIGHUP` reopens the log ([#19](https://github.com/dbabi/agent-gateway/issues/19)), so another tool such as logrotate can rotate it: it moves `<audit_log>` aside, then sends `SIGHUP`, and the gateway goes on in a new `<audit_log>`, with mode 0600. Each record goes whole into the moved file or the new one, and none is lost. stderr gets `audit: reopened <audit_log>`. The same `SIGHUP` then [reloads the config](#reload-on-sighup), whose record goes into the new file. A `SIGHUP` with no file moved reopens the same file, and changes nothing.
+- If the reopen can't open `<audit_log>`, every record fails until one can, and the requests they are for get 503 `audit_unavailable`, as on a full disk: the tool may compress or remove the moved file, so no record goes there. stderr gets `audit: reopen <audit_log>: <error>; every record fails until it opens`. Each record tries the open again.
+- For logrotate, use `create 0600` with the gateway's user (or `nocreate`), `delaycompress` if it compresses, and `postrotate` that sends `SIGHUP` to `serve`. Do not use `copytruncate`: it loses the records written between its copy and its truncate.
+
+### The hash chain and `audit verify`
+
+Each record holds `seq`, one more than the record before it, and `prev`, the hex SHA-256 of that record's line without its newline ([#20](https://github.com/dbabi/agent-gateway/issues/20)).
+The chain runs from file to file, across the gateway's own rotation, a reopen and a restart, which goes on from the file's last whole line.
+A start on an empty file begins a new chain, at `seq` 1 with 64 zeros as `prev`.
+Each record is about 85 bytes longer for it.
+
+A full disk, a quota or the file size limit can take part of a record and then fail its write. The gateway then cuts that part off the file at once, so the next record starts a line of its own, and stderr gets `audit: cut <n> bytes off the end of <audit_log>, a line not written whole`. A start on a file that ends inside a line, after a crash, cuts that part off before its first record, with the same line.
+
+```sh
+agent-gateway audit verify /var/lib/agent-gateway/audit.jsonl
+```
+
+- With one path, it reads the gateway's own old files first, `<audit_log>.<n>` down to `<audit_log>.1`, then the log. A number missing between them is an error that names the file. So is another tool's old file next to the gateway's own, such as logrotate's `audit.jsonl-20261201`: `audit.jsonl-20261201 is another tool's old file, and its place among the log's own is unknown: name the files, oldest first`.
+- With more paths, it reads exactly those, oldest first, such as the files logrotate made: `agent-gateway audit verify audit.jsonl-20261130 audit.jsonl-20261201 audit.jsonl`. With both rotations, the two tools' files interleave in time: put each file where its first record's `ts` places it, such as `audit.jsonl.2 audit.jsonl-20261201 audit.jsonl.1 audit.jsonl`.
+- It prints `audit verify: ok: <n> records in <k> files, seq <first> to <last>; the last record's sha256 is <hash>`, and exits 0.
+- At the first break it prints the file, the line and why, and exits 1: `agent-gateway: audit verify: audit.jsonl:6: its prev is not the hash of the line before it: one of the two was changed`, or `seq 6 after seq 4: a record was removed, added or moved before it, or the file was cut there`, or `cut short: the file ends inside this line`. It quotes nothing of the line.
+- The first record it reads is taken as given, since the gateway's rotation drops the oldest files. Lines from before the chain, at its head, are counted and skipped.
+- It reads the files as they are. On a log the gateway is writing, a record in the middle of its write can read as cut short: run it again.
+
+At each start, stderr gets `audit: opened <audit_log> at seq <n>, sha256 <hash>`: the record the chain goes on from, or seq 0 and 64 zeros for a new chain. At each stop, it gets `audit: closed <audit_log> at seq <n>, sha256 <hash>`: the last record. Keep stderr where the gateway's user can't write it, such as the journal or `docker logs`. Each start's line must repeat the stop's line before it:
+
+```sh
+docker logs agent-gateway 2>&1 | grep -E 'audit: (opened|closed) '
+```
+
+Limits:
+
+- The chain has no key, so anyone who can write the files can write a new chain over them. Keep the last `seq` and hash that `verify` prints where the gateway's user can't write them: later, the record whose `seq` is one more holds that hash as its `prev`.
+- An edit of the last record, or a cut after it, shows at the gateway's next record only while the gateway runs. A start goes on from the file as it finds it, so a cut, an edit or a removal made while the gateway is stopped shows only as a start whose `opened` line does not repeat the `closed` line before it.
+- A start on a file that is gone or empty begins a new chain, which `verify` takes as given at a file's first line. So the file before it can lose its last records, and `verify` does not see it: the `closed` line before that start names the record that file must end with.
+- A crash writes no `closed` line.
 
 ### `audit_max_bytes` and `audit_keep`
 
@@ -193,7 +253,7 @@ Limits:
 
 - The log rotates by size only. It does not compress old files, sync them to disk, or rotate by age.
 - Lowering `audit_keep` leaves the old files past the new count where they are. Remove them by hand.
-- Do not let logrotate or another tool rotate the same file. The gateway keeps writing to the file it opened, and only its own rotation opens a new one. A reopen on `SIGHUP` is [#19](https://github.com/dbabi/agent-gateway/issues/19).
+- With both fields set, another tool may still rotate the file, with a `SIGHUP` after ([#19](https://github.com/dbabi/agent-gateway/issues/19)), but only to names apart from `<audit_log>.1` to `<audit_log>.<audit_keep>`, such as logrotate's `dateext`: the gateway's own rotation renames those, and would move the tool's files too. The gateway goes on counting the bytes of the file it reopens, so the cap still holds for its own files. `audit verify` then needs every file named, oldest first ([the hash chain](#the-hash-chain-and-audit-verify)).
 - A flood of refusals turns the files over and drops the oldest records, the `start` record too. A client with no key could make such a flood: each proxy 407 `proxy_auth` got a record of its own, of about 100 bytes, with no rate bound. On a busy shared host, 30,000 of them took 1.9 to 3.1 s, so 576 MiB turned over in about 6 to 10 minutes ([results/audit/rotation/](../../results/audit/rotation/)). Now they are under the model API's quota, 10 at once and then 10 a second ([#98](https://github.com/dbabi/agent-gateway/issues/98)), so the log grows by about 1 KB a second from them at most. The stderr lines above remain the trace of what a rotation drops. Without rotation, the same flood fills the disk, and every allowed request gets 503 `audit_unavailable`.
 
 ## `upstreams`
@@ -558,7 +618,7 @@ Here `agent-2` may use web search, and `agent-1` gets 403 `server_tool` for it.
 - A named policy is whole: it takes nothing from `policy`. A field it leaves out stays closed, or keeps its built-in value, whatever `policy` sets. So with `policy.models` set, a named policy without `models` gets the built-in model list.
 - It picks the betas too: a session whose policy opens `web_fetch` may send `web-fetch-2025-09-10`, and the others get 400 `beta_header` for it.
 - A policy covers the model API only. The proxy's allowlist and the caps are the same for every session.
-- A session keeps its policy for its life. To change an added session's, revoke it and add it again with a new key and new canaries: the old ones stay taken while its [tomb](#ttl-revoke-and-tombs) lasts. To change a config session's, or a policy itself, edit the file and restart.
+- A session keeps its policy for its life. To change an added session's, revoke it and add it again with a new key and new canaries: the old ones stay taken while its [tomb](#ttl-revoke-and-tombs) lasts. To change a config session's, edit its `policy` in the file and [reload](#reload-on-sighup). To change a policy itself, edit the file and restart: a reload refuses a change to `policies`.
 - `check` does not warn about a policy that no session names: the admin socket may name it later.
 
 | Rule | Error |

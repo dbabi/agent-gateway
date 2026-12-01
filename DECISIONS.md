@@ -307,7 +307,7 @@ Each decision, and why. Newest last.
     on. `audit_keep` is 1 to 1000 with it and 0 without: a keep of 0 could mean "keep none", and a keep alone bounds
     nothing. warmpool's 64 MiB and 8 take at most 576 MiB of its 1 GiB audit filesystem (`results/audit/rotation/`).
     Limits: by size only, with no compression and no fsync. Files past a lowered `audit_keep` stay. No outside rotator,
-    such as logrotate, may rotate the same file, since a reopen on `SIGHUP` (#19) is still open. A flood of refusals
+    such as logrotate, could rotate the same file until the reopen on `SIGHUP` (#19, 61). A flood of refusals
     turns the kept files over, and a client with no key can make one: each proxy 407 to a CONNECT with no key gets a
     record of its own, with no rate bound. Here 30,000 of them took 1.9 to 3.1 s, and the `start` record was then in
     neither file of a 1 MiB × 1 log (`results/audit/rotation/flood-*.txt`). At about 100 bytes a record, 576 MiB holds
@@ -364,9 +364,10 @@ Each decision, and why. Newest last.
     record. Evidence: `results/session/admin-socket/` (#15's tests, six mutants each caught, `TestAddedSession` before
     and after, and a macOS run that refuses every peer) and the e2e run `results/e2e-cli/20261201T041459Z/`, after the merge with #83 and #85. Limits:
     Linux only, for `SO_PEERCRED`. Added sessions and tombs live in memory only, so after a restart the caller adds its
-    sessions again. Requests and tunnels already in flight on the shared listeners outlive a revoke (#82). An ended
-    key's refusal is the plain 401 `session` or 407 `proxy_auth`, under the quota of 10 records a second (21). Once its
-    tomb is gone, a dead key may reach a record, and an add may use it again. A config session can't be revoked.
+    sessions again. Streams and tunnels already in flight on the shared listeners outlive a revoke (#82), and since 60
+    a request whose body is still coming is refused once it is in. An ended key's refusal is the plain 401 `session`
+    or 407 `proxy_auth`, under the quota of 10 records a second (21). Once its tomb is gone, a dead key may reach a
+    record, and an add may use it again. A config session can't be revoked.
 
 ## 2026-11-30: fixes from the first audit
 
@@ -806,3 +807,101 @@ Each decision, and why. Newest last.
     canaries, since the old ones stay taken while its tomb lasts (45), and a change to a policy in the config file needs
     a restart (#17). `session.list` does not show a session's policy. No e2e run covers a named policy:
     `scripts/e2e-cli.sh` runs both CLIs under the default policy only, and was not run for this change.
+
+## 2026-12-01: operations
+
+68. **`SIGHUP` reloads the config file, and a reload is all or nothing** (#17). A config change needed a restart,
+    which cut every live stream and tunnel and lost every session the admin socket had added. Now `serve` reads its
+    file again on `SIGHUP`, with `check`'s checks and the environment it started with. It applies the sessions, the
+    policy each names (67), their caps, the default policy, `proxy.allow` and the caps but `max_conns` and
+    `session_sockets_conns`, which size the listeners' connection slots. `Config.Reloadable` compares every other
+    field of the new config with the running one, by reflection, so a field added later is one a reload refuses until
+    it is named as reloadable; a change to one, such as a listener, `deny_prefixes`, `require_session`, a new key in a
+    `key_file` or `policies`, refuses the whole reload, as a file that fails a check does. Applying part of a file
+    would leave the running config matching no file, and a restart would later apply the rest by surprise; the refusal
+    names the field and never its value. `policies` stays one of those fields: a session the admin socket added keeps
+    the policy it was added with (67), so a named policy a reload changed would be the new one for a config session
+    and the old one for an added session, under one name. A request reads the caps once, at its start, and keeps them,
+    so a stream in flight is never cut by a reply cap a reload lowered, and the policy once its body is in, a
+    session's own as the session its key finds then has it: the policy plays no part once the request is forwarded,
+    and read at the start, it held for a body that trickled in for up to `body_timeout_s` after a reload that
+    tightened it. A CONNECT reads the allowlist and the idle timeout when its request comes, and a tunnel open stays
+    open though its entry is gone.
+    `Store.Reload` swaps the config sessions under the store's lock: one the file holds unchanged stays the same
+    session, with what it has in flight; one whose canaries or policy alone changed is a new session with its key and
+    the file's policy, which takes over what the old one has in flight, its share of the body slots too, so its caps
+    hold; any other ends as a revoke ends a session (45), with a tomb for the values the file drops, which a sweep now
+    runs for with no admin socket too. A policy is told by its fields here, not by which one it is, as an add tells it
+    (67): each reading of the file makes its own, so told by which one, every session with a policy of its own would be
+    a new session at each reload. A session given a new key starts with nothing in flight: the old key's requests may
+    be someone else's. A request whose key finds no live session once its body is in, after a reload, a revoke or a
+    TTL, gets 401 `session` before anything goes to the vendor: a body held back carried an ended key's request there.
+    The added sessions and the tombs stay, and a file that uses an added session's name, or a value of an added
+    session or a tomb, is refused.
+    The file's values are forbidden in the audit log before the store can find them, as an add's are, and the count
+    is undone once for each value an old config session held too. A session's caps were the room in two channels made
+    at its insert, so a reload could not change them for a session in flight; each session now counts its requests and
+    tunnels against a most that its whole store shares, which the reload sets, so a lower cap holds back new ones until
+    enough end, and a higher one applies at once, to the added sessions too. Each reload writes a `reload` record, with
+    `outcome` `applied` or `refused`; the reason goes to stderr. Evidence: `results/config/reload/` (`TestReload` timed
+    out waiting for the reload on the base; 16 mutants, each caught by a named test; the review's fixes, 10 mutants
+    each caught, `review-fixes.txt`; the merge with #16, 6 mutants each caught, `merge-104/`). Limits: a lowered
+    `max_bodies` leaves the bodies in flight in the slots they took, so for as long as those take, more may be read at
+    once than the new cap, and a session's share of the slots is made again at its next request. The HTTP servers' own
+    read timeout, a last bound on a body no handler reads, stays the `body_timeout_s` at start. A dropped config
+    session's streams and tunnels in flight on the shared listeners run on, as a revoked one's do, and a tunnel stays
+    open for as long as bytes move: a leaked key needs a restart too, as the FAQ's steps say. Ending them would need
+    the proxy and the gateway to track each session's connections on the shared listeners, as the session sockets do
+    theirs.
+69. **`SIGHUP` reopens the audit log, and a reopen that can't open it fails closed** (#19). An outside rotator such as
+    logrotate moves the file and then asks the program to open it again, and the gateway never did, so it kept writing
+    the moved file, which the rotator compresses or removes later. Now the same `SIGHUP` that reloads the config (68)
+    first calls `Log.Reopen`, so the reload's record is in the new file. The open runs under the lock `Write` takes,
+    so each line goes whole into the moved file or the new one, and the log counts the bytes of the file it opens, so
+    its own rotation (43) holds its cap through a reopen, and a `SIGHUP` with no file moved changes nothing. If the open
+    fails, every `Write` tries it first and fails until it works: writing on in the moved file would hand records to a
+    file the rotator may remove, the way a rotation that fails refuses instead (43). The refusal is 503
+    `audit_unavailable` for what must be audited first, as on a full disk. `Close` ends a reopen too. With
+    `audit_max_bytes` set, an outside rotator must keep its files apart from `<audit_log>.1` to `.<audit_keep>`, which
+    the gateway's own rotation renames: logrotate's `dateext` does. `copytruncate` loses the lines between its copy and
+    its truncate, and `compress` without `delaycompress` may read the moved file before the reopen. Evidence:
+    `results/audit/reopen/` (8 writers through 20 moves and reopens, every record whose write returned nil in exactly
+    one file, whole; through the whole binary, no file came back at the path in 5 s on the base; 7 mutants, each
+    caught by a named test). Limits: logrotate sends the signal and goes on, so it can't know when the reopen is done.
+70. **Each record holds the hash of the one before it, and `audit verify` names the first break** (#20). Anyone who
+    could write the file could edit, remove or cut records, and nothing showed. Now `Write` adds `seq`, one more than
+    the line before, and `prev`, the hex SHA-256 of that line without its newline, as agentbox's chain does
+    (`internal/audit/chain.go` there). The log keeps both in memory, so the chain runs from file to file across its own
+    rotation and a reopen, and `Open` reads the file's last whole line, so a restart goes on from it. An empty file
+    starts a chain at seq 1 with 64 zeros as `prev`; a last line with no `seq`, from before the chain, gives seq 1 and
+    that line's hash. A line not written whole leaves the chain where it was, so a refused write is no gap, and a
+    redacted line is in the chain too. A full disk, a quota or the file size limit takes the part of a line it has room
+    for, then fails the write; the log cuts that part off the file at once, so the next line starts a line of its own,
+    where run on from that part it would be no record, and the chain would break there for good. A file that ends
+    inside a line, after a crash or a cut that failed, has that part cut off before the next line. Each cut logs a
+    line to stderr. `agent-gateway audit verify` reads files oldest first: with one path, the log's own old files and
+    then the log, and a missing number is an error, and so is a file of another tool's rotation next to the log's own
+    old files, such as logrotate's `<audit_log>-20261201`: its name does not say where it goes among them, and with it
+    left out, its records' gap read as a removal. With more paths, it reads those, as logrotate names them. It takes the
+    first record as given, since rotation drops the oldest files, skips lines from before the chain at its head, and
+    then wants each line to be a record with the next seq and the previous line's hash, or a new chain, at seq 1 with
+    the zero hash, only at a file's first line. The first line where that fails is the break, named by file and line,
+    with nothing of the line quoted, and the command exits 1. There is no marker at each file's start: one would show a
+    cut at the oldest file's head, which rotation's drop of whole files makes look the same anyway. Agentbox seals its
+    segments, which needs root; a key for the chain would sit on the box next to the files. Evidence:
+    `results/audit/chain/` (tests for an edit, a deletion, a truncation at a line's end and inside one, a swap and a
+    missing file; on the base the records hold no chain and the binary has no `audit verify`; 16 mutants, each caught
+    by a named test; a record costs about 0.8 us and 85 bytes more, `bench.txt`; the review's fixes,
+    `review-fixes.txt`). Limits: whoever can write the files can write a new chain over them, so the chain shows only
+    edits by someone who does not, or, against a seq and hash kept elsewhere, any rewrite: the record after that seq
+    holds that hash as its `prev`. An edit of the last record, or a cut after it, shows at the gateway's next record
+    only while it runs. A start goes on from the file as it finds it, so a cut, an edit or a removal made while the
+    gateway is stopped leaves the files no break. So the seq and hash kept elsewhere come at every stop and start:
+    `Close` logs `audit: closed <audit_log> at seq <n>, sha256 <hash>`, the place the chain ends at, and `Open`
+    `audit: opened ...`, the place it goes on from, to stderr, which the journal or `docker logs` keeps apart from the
+    audit volume. A start's place that is not the stop's before it shows such a change. A start on a file that is
+    gone or empty begins a new chain, which `verify` takes as given at any file's first line, so the file before it
+    can lose its last records unseen by `verify`; the closed line before that start names the record that file must
+    end with. A start with the log's own rotation does not go on from `<audit_log>.1` instead: a file another tool
+    moved may sit between the two, and the chain would name the wrong line. A crash logs no closed line. `verify` reads
+    a live file as it is, so a record in the middle of its write can read as cut short.

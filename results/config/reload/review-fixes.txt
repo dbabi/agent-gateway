@@ -1,0 +1,255 @@
+# The review's findings on #17 (stream ops), each checked first, then fixed with a regression test that fails before
+# the fix, or rejected with the reason. Code: 48e8485 (#17, #19 and #20 in) plus these fixes and #20's. Before runs use
+# -overlay with internal/gateway/gateway.go and internal/session/session.go at 48e8485
+# (/tmp/agent-gateway-fix-ops-20/base/overlay17.json). Mutants run through -overlay too, so the tree is never edited:
+# /tmp/agent-gateway-fix-ops-20/mut.py with mut17.json. Apple M5 Pro, go1.26.11 darwin/arm64, on a host shared with
+# other agents' builds (load averages 19 to 47). Fake keys only; lines the gateway logs and go test's temp dirs are
+# left out.
+#
+# Finding 3 [minor], gateway.go:145: max_bodies, body_timeout_s and proxy_idle_s had no reload test. CHECKED, real:
+#   the review's 4 mutants (m1 the body slots never remade, m2 a session's share never remade, m3 proxy_idle_s never
+#   reloaded, m4 body_timeout_s never reloaded) each passed every touched package. FIXED with tests, the code being
+#   right: TestReloadCaps (max_bodies 1 to 4 after a request that made the session's share, then body_timeout_s 30 s
+#   to 3 s) and TestProxyReload (proxy_idle_s 5 s to 200 ms, and the allowlist). Each mutant is now caught (below); the
+#   review's own m3 file, run as it was, fails TestProxyReload too.
+# Finding 4 [minor], Configuration.md:86: a config session whose canaries change while its key stays was said to end,
+#   its key refused at once; Store.Reload in fact makes a new Session with the same key, whose counts start at 0, so it
+#   could have twice session_requests or session_conns in flight. CHECKED, real: the review's test gave "key found
+#   true, same session false" and 2 new requests taken with 2 in flight under a cap of 2. FIXED in the code and the
+#   doc: the new Session takes over the old one's request and tunnel counts and its share of the body slots, so its
+#   caps hold, and the doc says such a session is served on. A session the file gives a new key still starts with
+#   nothing in flight: the old key's requests may be someone else's, and must not hold back the new key's agent. Test:
+#   TestStoreReload (a request and a tunnel held across the reload, and a re-keyed session).
+# Finding 5 [major], FAQ.md:102: the leaked-key steps said a reload refuses the old key from then on, but (1) the
+#   tunnels the key opened run on for as long as bytes move, and (2) a request it began, with its body still to come,
+#   went to the vendor with the real key once the body came. CHECKED, real: the review's (a) served 6 of 6 GETs over the
+#   tunnel after the reload, and (b) got 200 with the real key upstream. FIXED (2) in the code: once the body is in, a
+#   key that no longer finds a live session (a reload, a revoke, a TTL) gets 401 session, with a record that names the
+#   session, before anything goes to the vendor (TestSessionEndsDuringBody; the review's (b) now gets 401 and the
+#   upstream nothing). FIXED (1) in the docs, the other fix the review named: the FAQ restarts serve after the reload
+#   when someone else may hold the key, and Configuration, DECISIONS 60 and the Security Model say the streams and
+#   tunnels run on. Not done: ending a dropped session's tunnels and streams on a reload, which needs the gateway and
+#   the proxy to track each session's connections on the shared listeners, as the session sockets do, and would undo
+#   what TestReload pins on purpose (a tunnel opened before a reload runs on). The review's (a) still serves 6 of 6.
+# Finding 7 [minor], gateway.go:180: the policy was taken when a request's head came, and used only once its body was
+#   in, so a body that trickled in after a reload that tightened the policy was checked under the old one, for up to
+#   body_timeout_s. CHECKED, real: the review's test got 200 for a URL image sent after the reload turned URL images
+#   off, while the same request fresh got 403. FIXED as proposed: serve reads the policy once the body is in, under the
+#   Server's lock, for Validate and CheckBetas; the caps stay the ones the request started with. Test: TestReloadPolicy.
+
+## before: the new tests on the code of 48e8485
+# go test -count=1 -run '^(TestReloadCaps|TestReloadPolicy|TestSessionEndsDuringBody|TestStoreReload|TestProxyReload)$' -v -overlay /tmp/agent-gateway-fix-ops-20/base/overlay17.json ./internal/gateway/ ./internal/session/ ./internal/egress/
+# before: this branch's tests, with internal/gateway/gateway.go and internal/session/session.go mapped to their versions at
+# 48e8485. TestReloadCaps and TestProxyReload pass there: the caps they cover were reloaded, with no test (finding 3).
+# load averages 25.16 28.62 44.46
+=== RUN   TestReloadCaps
+--- PASS: TestReloadCaps (3.51s)
+=== RUN   TestReloadPolicy
+    gateway_test.go:1154: a URL image whose body came in after the reload turned URL images off: 200, and the vendor got 1 requests; want 403 url_field and none
+--- FAIL: TestReloadPolicy (0.00s)
+=== RUN   TestSessionEndsDuringBody
+    gateway_test.go:1198: after a reload that gives s1 a new key, a request whose body was held back: 200, and the vendor got 1 requests; want 401 session and 0
+    gateway_test.go:1198: after a revoke of wp-1, a request whose body was held back: 200, and the vendor got 1 requests; want 401 session and 0
+    gateway_test.go:1214: the refusals' records name [], want s1 and wp-1
+--- FAIL: TestSessionEndsDuringBody (0.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	4.213s
+=== RUN   TestStoreReload
+    session_test.go:354: the session whose canaries changed took a request slot while the old one holds the one its cap allows
+    session_test.go:358: the session whose canaries changed: no request slot once the old one's ended
+    session_test.go:367: the session whose canaries changed: 3 tunnel slots, want 2 of the 3 besides the old one's; the same share of the body slots: false
+--- FAIL: TestStoreReload (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/session	1.189s
+=== RUN   TestProxyReload
+--- PASS: TestProxyReload (1.21s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/egress	2.183s
+FAIL
+# exit 1
+
+## after
+# go test -race -count=1 -run '^(TestReloadCaps|TestReloadPolicy|TestSessionEndsDuringBody|TestStoreReload|TestProxyReload)$|^TestReload$' -v ./internal/gateway/ ./internal/session/ ./internal/egress/ ./cmd/agent-gateway/
+# after the fixes. load averages 25.16 28.62 44.46
+=== RUN   TestReloadCaps
+--- PASS: TestReloadCaps (3.52s)
+=== RUN   TestReloadPolicy
+--- PASS: TestReloadPolicy (0.00s)
+=== RUN   TestSessionEndsDuringBody
+--- PASS: TestSessionEndsDuringBody (0.01s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	5.230s
+=== RUN   TestStoreReload
+--- PASS: TestStoreReload (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/session	2.457s
+=== RUN   TestProxyReload
+--- PASS: TestProxyReload (1.21s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/egress	3.237s
+=== RUN   TestReload
+--- PASS: TestReload (0.87s)
+PASS
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	2.830s
+# exit 0
+
+## the review's own repros, after the fixes
+# go test -count=1 -run TestReview -v -overlay /tmp/agent-gateway-fix-review-ops/chg/overlay.json ./internal/session/
+=== RUN   TestReviewChangedSession
+    chg_review_test.go:25: after the reload: key found true, same session false
+    chg_review_test.go:32: new requests taken with 2 in flight under a cap of 2: 0
+--- PASS: TestReviewChangedSession (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/session	0.560s
+
+# go test -count=1 -run 'TestBypassPolicyReloadSlowBody|TestBypassLeakedKeySlowBodyAfterReload' -v -overlay /tmp/agent-gateway-fix-ops-review/overlay2.json ./internal/gateway/
+=== RUN   TestBypassPolicyReloadSlowBody
+    zz_bypass_test.go:52: URL image whose body came after the reload: 403, upstream saw 0 requests; a request started after it: 403
+--- PASS: TestBypassPolicyReloadSlowBody (0.41s)
+=== RUN   TestBypassLeakedKeySlowBodyAfterReload
+    zz_bypass_test.go:99: a new request with the old key after the reload: 401; the one begun before it, body sent 2 s after: 401, upstream saw 0 requests, real key injected: false
+--- PASS: TestBypassLeakedKeySlowBodyAfterReload (2.30s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	3.308s
+
+# the tunnel the old key opened before the reload runs on, by design (finding 5 (1)); the FAQ now restarts serve:
+# go test -count=1 -run TestBypassLeakedKeyTunnelOutlivesReload -v -overlay /tmp/agent-gateway-fix-ops-review/overlay3.json ./cmd/agent-gateway/
+=== RUN   TestBypassLeakedKeyTunnelOutlivesReload
+    zz_bypass_test.go:101: after the reload, a new CONNECT with the leaked key: 407
+    zz_bypass_test.go:110: the tunnel the leaked key opened before the reload served 6 of 6 requests over the next 6 s
+    zz_bypass_test.go:112: BYPASS: the leaked key's tunnel runs on after the FAQ's key replacement
+--- FAIL: TestBypassLeakedKeyTunnelOutlivesReload (6.05s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	6.666s
+FAIL
+
+## mutants of the fixes, and the review's four
+## 1. m1: Server.Reload keeps the old body slots, so max_bodies never reaches them (finding 3): caught
+# internal/gateway/gateway.go: '\tif c.MaxBodies != s.Caps.MaxBodies {\n\t\ts.bodies = make(chan struct{}, max(c.MaxBodies, 1))\n\t}\n'
+#   -> ''
+# go test -count=1 -run '^TestReloadCaps$' ./internal/gateway/
+--- FAIL: TestReloadCaps (5.01s)
+gateway_test.go:1125: s1's second request, while its first body is held back: 503 body_slots, want 200
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	5.545s
+FAIL
+
+## 2. m2: a session's share of the body slots is made once, and never follows max_bodies (finding 3): caught
+# internal/session/session.go: '\tif cap(s.share) != n {'
+#   -> '\tif s.share == nil {'
+# go test -count=1 -run '^TestReloadCaps$' ./internal/gateway/
+--- FAIL: TestReloadCaps (5.01s)
+gateway_test.go:1125: s1's second request, while its first body is held back: 503 body_slots, want 200
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	5.546s
+FAIL
+
+## 3. m3: Proxy.Reload keeps the old idle timeout (finding 3): caught
+# internal/egress/proxy.go: '\tp.Allow, p.Idle = allow, idle'
+#   -> '\tp.Allow = allow'
+# go test -count=1 -run '^TestProxyReload$' ./internal/egress/
+--- FAIL: TestProxyReload (2.01s)
+egress_test.go:1017: a tunnel opened after the reload, idle: read tcp 127.0.0.1:55895->127.0.0.1:55891: i/o timeout after 1 s, want it closed after the new 200 ms
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	2.718s
+FAIL
+
+## 4. m4: Server.Reload keeps the old body_timeout_s (finding 3): caught
+# internal/gateway/gateway.go: '\ts.Policy, s.Caps = p, c'
+#   -> '\tc.BodyTimeout = s.Caps.BodyTimeout\n\ts.Policy, s.Caps = p, c'
+# go test -count=1 -run '^TestReloadCaps$' ./internal/gateway/
+--- FAIL: TestReloadCaps (10.01s)
+gateway_test.go:1138: a body held back for 10 s got no answer: the reload did not lower body_timeout_s from 30 s
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	10.687s
+FAIL
+
+## 5. a request keeps the policy from its start, as on the base (finding 7): caught
+# internal/gateway/gateway.go: 'own: o, caps: s.Caps, start: time.Now()}'
+#   -> 'own: o, policy: s.Policy, caps: s.Caps, start: time.Now()}'
+# internal/gateway/gateway.go: '\t\t\ts.mu.Lock()\n\t\t\tq.policy = s.Policy\n\t\t\ts.mu.Unlock()\n'
+#   -> ''
+# go test -count=1 -run '^TestReloadPolicy$' ./internal/gateway/
+--- FAIL: TestReloadPolicy (0.00s)
+gateway_test.go:1154: a URL image whose body came in after the reload turned URL images off: 200, and the vendor got 1 requests; want 403 url_field and none
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.590s
+FAIL
+
+## 6. a request whose session ended while its body came goes to the vendor, as on the base (finding 5): caught
+# internal/gateway/gateway.go: '\tif s.Sessions.Find(k) == nil {\n\t\ts.deny(w, q, http.StatusUnauthorized, "session", "", "", "")\n\t\treturn\n\t}\n\tsum :='
+#   -> '\tsum :='
+# go test -count=1 -run '^TestSessionEndsDuringBody$' ./internal/gateway/
+--- FAIL: TestSessionEndsDuringBody (0.01s)
+gateway_test.go:1198: after a reload that gives s1 a new key, a request whose body was held back: 200, and the vendor got 1 requests; want 401 session and 0
+gateway_test.go:1198: after a revoke of wp-1, a request whose body was held back: 200, and the vendor got 1 requests; want 401 session and 0
+gateway_test.go:1214: the refusals' records name [], want s1 and wp-1
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.695s
+FAIL
+
+## 7. the check before the vendor asks whether the request's own Session is live, which refuses a session whose decoys changed (finding 5): caught
+# internal/gateway/gateway.go: '\tif s.Sessions.Find(k) == nil {\n\t\ts.deny(w, q, http.StatusUnauthorized'
+#   -> '\tif s.Sessions.Find(k) != q.session {\n\t\ts.deny(w, q, http.StatusUnauthorized'
+# go test -count=1 -run '^TestSessionEndsDuringBody$' ./internal/gateway/
+--- FAIL: TestSessionEndsDuringBody (0.01s)
+gateway_test.go:1198: after a reload that changes s1's decoys, a request whose body was held back: 401 session, and the vendor got 0 requests; want 200 and 1
+gateway_test.go:1214: the refusals' records name ["s1" "s1" "wp-1"], want s1 and wp-1
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.689s
+FAIL
+
+## 8. a session whose canaries changed starts with nothing in flight, as on the base (finding 4): caught
+# internal/session/session.go: '\t\t\t\tns.llm, ns.conns, ns.share = old.llm, old.conns, old.share\n'
+#   -> ''
+# go test -count=1 -run '^TestStoreReload$' ./internal/session/
+--- FAIL: TestStoreReload (0.00s)
+session_test.go:354: the session whose canaries changed took a request slot while the old one holds the one its cap allows
+session_test.go:358: the session whose canaries changed: no request slot once the old one's ended
+session_test.go:367: the session whose canaries changed: 3 tunnel slots, want 2 of the 3 besides the old one's; the same share of the body slots: false
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/session	0.289s
+FAIL
+
+## 9. a session given a new key takes over what its old key has in flight (finding 4): caught
+# internal/session/session.go: '\t\tif n := from.by[name]; n != nil && n.Key == s.Key {'
+#   -> '\t\tif n := from.by[name]; n != nil {'
+# internal/session/session.go: '\t\t\tif slices.Equal(n.Canaries, s.Canaries) {'
+#   -> '\t\t\tif n.Key == s.Key && slices.Equal(n.Canaries, s.Canaries) {'
+# go test -count=1 -run '^TestStoreReload$' ./internal/session/
+--- FAIL: TestStoreReload (0.00s)
+session_test.go:372: the session given a new key: no request slot, while only its old key has one in flight
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/session	0.268s
+FAIL
+
+## 10. the session whose canaries changed takes over its request and tunnel counts, not its share (finding 4): caught
+# internal/session/session.go: 'ns.llm, ns.conns, ns.share = old.llm, old.conns, old.share'
+#   -> 'ns.llm, ns.conns = old.llm, old.conns'
+# go test -count=1 -run '^TestStoreReload$' ./internal/session/
+--- FAIL: TestStoreReload (0.00s)
+session_test.go:367: the session whose canaries changed: 2 tunnel slots, want 2 of the 3 besides the old one's; the same share of the body slots: false
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/session	0.266s
+FAIL
+
+# 10 of 10 caught
+
+## scripts/check.sh > out 2>&1; echo $?   (both issues' fixes in; load averages 28.44 29.10 44.26 at the start)
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	18.923s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.577s
+ok  	github.com/dbabi/agent-gateway/internal/audit	8.733s
+ok  	github.com/dbabi/agent-gateway/internal/canary	8.823s
+ok  	github.com/dbabi/agent-gateway/internal/config	2.646s
+ok  	github.com/dbabi/agent-gateway/internal/egress	18.155s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	41.116s
+ok  	github.com/dbabi/agent-gateway/internal/schema	11.363s
+ok  	github.com/dbabi/agent-gateway/internal/session	3.238s
+shellcheck: ok
+exit 0
+
+## staticcheck 2026.2.2 (0.8.2), built from the module cache: staticcheck ./... and GOOS=linux staticcheck ./...
+darwin exit 0
+linux exit 0

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -135,6 +136,26 @@ type Config struct {
 	RelayUIDs           []uint32
 	SocketsConns        int // the cap across every session socket
 	Warnings            []string
+	Path                string // the file Load read, which a reload reads again (#17); "" from Parse
+}
+
+// reloads are the fields a reload applies (#17); every other field takes a restart, and a reload that changes one is
+// refused whole. A field added to Config is in the second group unless it is named here.
+var reloads = []string{"Sessions", "Policy", "Caps", "ProxyAllow", "ProxyIdle", "Warnings"}
+
+// Reloadable is nil if n, the config file read again, differs from c only in what a reload applies: the sessions, the
+// policy each names (#16), their caps, the default policy, the proxy allowlist, and the caps other than max_conns and
+// session_sockets_conns, which size the listeners' connection slots. policies takes a restart: a session the admin
+// socket added keeps the policy it was added with. Otherwise it names the first field n changes, never its value.
+func (c *Config) Reloadable(n *Config) error {
+	a, b := reflect.ValueOf(c).Elem(), reflect.ValueOf(n).Elem()
+	for i := range a.NumField() {
+		f := a.Type().Field(i)
+		if !slices.Contains(reloads, f.Name) && !reflect.DeepEqual(a.Field(i).Interface(), b.Field(i).Interface()) {
+			return fmt.Errorf("config: %s: a reload can't change it; restart instead", f.Name)
+		}
+	}
+	return nil
 }
 
 // maxSessionDir keeps <session_dir>/<name>/proxy.sock, with a name of 48 bytes, within a Unix socket's path on macOS:
@@ -153,7 +174,11 @@ func Load(path string, getenv func(string) string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Parse(b, getenv)
+	c, err := Parse(b, getenv)
+	if err == nil {
+		c.Path = path
+	}
+	return c, err
 }
 
 // Parse checks a config file's bytes.

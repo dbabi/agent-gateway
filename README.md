@@ -34,8 +34,9 @@ gateway over a Unix socket or loopback. The gateway:
   and then 1 a second, with one record a second that counts the rest, so one session's flood can't fill the log.
 
 It ships as one static binary with one JSON config file and one JSON-lines audit log, which rotates at a size you
-set. The binary is 6.8 MB on disk for linux/arm64 ([results/docker/image-contents/](results/docker/image-contents/)).
+set, or which logrotate rotates, with a `SIGHUP` to reopen it. The binary is 6.8 MB on disk for linux/arm64 ([results/docker/image-contents/](results/docker/image-contents/)).
 A record never holds a secret: the log refuses to write any line that holds a configured or added key or canary.
+Each record holds the hash of the one before it, and `agent-gateway audit verify` reports the first break.
 
 Status: v0. All of the above is tested and measured on loopback with fake keys and stand-in upstreams. It has not
 been run against the real vendors. See [STATUS.md](STATUS.md) and [DECISIONS.md](DECISIONS.md).
@@ -129,6 +130,11 @@ stand-in upstreams in tests. Never use it in production.
 in `policy` gets it instead: above, `agent-2` may use web search and `agent-1` may not
 ([Configuration](docs/wiki/Configuration.md#policies)).
 
+`SIGHUP` reloads the file: its sessions, the policy each names, the default policy, the proxy allowlist and the caps
+but `max_conns` and `session_sockets_conns`, for what starts after it. Live streams and tunnels run on, and the
+sessions added over the admin socket stay. A file that fails a check, or changes anything else, `policies` too, is
+refused whole, and the old config stays ([Configuration](docs/wiki/Configuration.md#reload-on-sighup)).
+
 `"admin_listen": "unix:/path"` with `"admin_uids": [0]` adds the admin socket (mode 0600 always), where a caller whose
 uid is listed adds, revokes and lists sessions, one JSON line each way, and an add may name one of `policies`; with it,
 `listen` and `sessions` may be empty ([Configuration](docs/wiki/Configuration.md#the-admin-socket)).
@@ -172,14 +178,14 @@ Each project below was checked against its README on 2026-11-29.
 ## Layout
 
 ```
-cmd/agent-gateway   the binary: serve, check, mint, forward, version; the admin socket and the session sockets
+cmd/agent-gateway   the binary: serve, check, mint, forward, audit verify, version; the admin socket and the session sockets
 cmd/fake-upstream   the vendors' stand-in for tests (never shipped in production)
 internal/schema     closed request schemas, policy, betas, model allowlist, replay corpus
 internal/gateway    the model-API handler: auth, caps, canaries, key injection, reply checks
 internal/egress     address checks, pinned dialing, the CONNECT proxy
 internal/canary     the canary scanner (raw, split, numbered lines, hex dumps, base64, hex)
 internal/session    sessions by placeholder key, per-session caps
-internal/audit      the JSON-lines audit log that refuses secrets
+internal/audit      the JSON-lines audit log that refuses secrets, and its hash chain
 internal/config     the config file
 scripts/            check.sh, e2e-cli.sh, docker-quickstart.sh, the Lima VM
 ```

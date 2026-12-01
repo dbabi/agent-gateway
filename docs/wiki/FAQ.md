@@ -15,7 +15,7 @@ At the time of writing (2026-11-30):
 - It has never run against the real Anthropic or OpenAI APIs. That run needs the owner's real keys ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
 - Every bug from the first code audit is fixed ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)).
 - There is no release. You build it from source. Signed binaries and a container image are planned ([#22](https://github.com/dbabi/agent-gateway/issues/22)).
-- The policies live in the config file: a default one, and [named ones](Configuration.md#policies) that a session may name, so one agent can use web search while another cannot ([#16](https://github.com/dbabi/agent-gateway/issues/16)). Any change needs a restart, which cuts live streams and tunnels. On Linux, the [admin socket](Configuration.md#the-admin-socket) adds and revokes sessions while the gateway runs, each with an optional TTL and policy ([#15](https://github.com/dbabi/agent-gateway/issues/15)). Sessions in the config file still need a restart. Reload on SIGHUP ([#17](https://github.com/dbabi/agent-gateway/issues/17)) is planned.
+- The policies live in the config file: a default one, and [named ones](Configuration.md#policies) that a session may name, so one agent can use web search while another cannot ([#16](https://github.com/dbabi/agent-gateway/issues/16)). A `SIGHUP` reloads the file's sessions, the policy each names, the default policy, the proxy allowlist and most caps, with no live stream or tunnel cut; a listener, an upstream, the audit log or a change to the named policies still needs a restart ([#17](https://github.com/dbabi/agent-gateway/issues/17)). On Linux, the [admin socket](Configuration.md#the-admin-socket) adds and revokes sessions while the gateway runs, each with an optional TTL and policy ([#15](https://github.com/dbabi/agent-gateway/issues/15)).
 - There are no metrics ([#18](https://github.com/dbabi/agent-gateway/issues/18)) and no threat model ([#23](https://github.com/dbabi/agent-gateway/issues/23)) yet.
 
 It has run on macOS with both CLIs on loopback, in an Ubuntu 24.04 VM with Docker, and in CI's unit tests on Linux amd64 and arm64. [Testing](Testing.md) has each run. [Roadmap](Roadmap.md) has what comes next.
@@ -98,10 +98,11 @@ To replace a leaked key:
 | 1. Mint a new key | `agent-gateway mint` |
 | 2. Put it in the session's `key` | Edit `gw.json`. |
 | 3. Check the config | `agent-gateway check -config gw.json` |
-| 4. Restart the gateway. This cuts live streams and tunnels. | Stop `serve` with Ctrl-C or SIGTERM, then start it again. |
-| 5. Restart the agent with the new key | For Claude Code, in `ANTHROPIC_API_KEY`. |
+| 4. Reload the config. The old key is refused from then on, for every new request and tunnel. A request it began whose body is still coming is refused once the body is in. | `kill -HUP <pid of serve>` ([#17](https://github.com/dbabi/agent-gateway/issues/17)) |
+| 5. If someone else may hold the old key, restart `serve` too. A reload lets the streams and tunnels the old key opened before it run on, and a tunnel stays open for as long as bytes move. A restart cuts them, and every other session's. | Restart the service, such as `docker restart agent-gateway`. |
+| 6. Restart the agent with the new key | For Claude Code, in `ANTHROPIC_API_KEY`. |
 
-A session in the config file has no revoke: it needs these steps. On Linux, a session added over the [admin socket](Configuration.md#the-admin-socket) is revoked there with `session.revoke`, and its key is refused at once ([#15](https://github.com/dbabi/agent-gateway/issues/15)). Then add a new session with a new key. Reload on SIGHUP is planned ([#17](https://github.com/dbabi/agent-gateway/issues/17)).
+A session in the config file has no revoke: it needs these steps. The old key stays taken, and forbidden in the audit log, for an hour, as a revoked one does. On Linux, a session added over the [admin socket](Configuration.md#the-admin-socket) is revoked there with `session.revoke`, and its key is refused at once ([#15](https://github.com/dbabi/agent-gateway/issues/15)). On its own sockets ([`session_dir`](Configuration.md#session-sockets-session_dir-and-relay_uids)), the revoke also closes its streams and tunnels. On the shared listeners, they run on, as after a reload. Then add a new session with a new key.
 
 To see what was tried, search the file that `audit_log` names. A canary refusal names the slot that matched (`key`, or `canaries[0]` and so on), never the value. The `alert` records include replies that held the real key or a canary.
 

@@ -1000,6 +1000,46 @@ func TestProxyCaps(t *testing.T) {
 	c6.Close()
 }
 
+// A reload's allowlist and idle timeout apply to each CONNECT after it (#17), and a tunnel open before it keeps its own:
+// with the idle timeout lowered from 5 s to 200 ms, a new tunnel that goes idle is closed within a second, while one
+// opened before the reload, to a host the reload took off the list, still carries bytes after a second of quiet.
+func TestProxyReload(t *testing.T) {
+	h := newHarness(t, func(p *Proxy) { p.Idle = 5 * time.Second })
+	tunnel := func(host string) (net.Conn, *bufio.Reader) {
+		t.Helper()
+		resp, c, br := h.connect(t, host+":443", basic(h.key))
+		if resp.StatusCode != 200 {
+			t.Fatalf("CONNECT %s: %d", host, resp.StatusCode)
+		}
+		hello := record(sni(host))
+		c.Write(hello)
+		if _, err := io.ReadFull(br, make([]byte, len(hello))); err != nil {
+			t.Fatalf("%s's echo: %v", host, err)
+		}
+		return c, br
+	}
+	before, bbr := tunnel("pub.example")
+	defer before.Close()
+	h.p.Reload([]Entry{{"two.example", 443}}, 200*time.Millisecond)
+	if resp, c, _ := h.connect(t, "pub.example:443", basic(h.key)); resp.StatusCode != 403 {
+		t.Errorf("a CONNECT to the host the reload took off the list: %d, want 403", resp.StatusCode)
+	} else {
+		c.Close()
+	}
+	after, abr := tunnel("two.example")
+	defer after.Close()
+	after.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := abr.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("a tunnel opened after the reload, idle: %v after 1 s, want it closed after the new 200 ms", err)
+	}
+	time.Sleep(time.Second)
+	before.Write([]byte("x"))
+	before.SetReadDeadline(time.Now().Add(time.Second))
+	if b, err := bbr.ReadByte(); err != nil || b != 'x' {
+		t.Errorf("the tunnel opened before the reload, after a second of quiet: %q %v, want its echo", b, err)
+	}
+}
+
 // TestUnauthDoesNotStarve: a connection takes a box-wide slot only once its session key checks out. Until its head
 // comes it is one of at most MaxConns that wait for theirs, and past that a new one closes the oldest, so connections
 // that send nothing can't starve a session's CONNECT (#49).

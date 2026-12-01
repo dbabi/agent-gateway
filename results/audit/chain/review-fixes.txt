@@ -1,0 +1,352 @@
+# The review's findings on #20 (stream ops), each checked first, then fixed with a regression test that fails before
+# the fix, or rejected with the reason. Code: 48e8485, the #20 commit, plus these fixes. Before runs use -overlay with
+# internal/audit/audit.go and chain.go at 48e8485 (/tmp/agent-gateway-fix-ops-20/base/overlay.json). Mutants run
+# through -overlay too, so the tree is never edited: /tmp/agent-gateway-fix-ops-20/mut.py with mut20.json. Apple M5
+# Pro, go1.26.11 darwin/arm64, on a host shared with other agents' builds (load averages 19 to 47). Fake keys only;
+# lines the gateway logs and go test's temp dirs are left out.
+#
+# Finding 1 [major], audit.go:159: a write that the file takes only in part (ENOSPC, EDQUOT, EFBIG) left that part of
+#   its line in the file, the next record ran on from it, and verify stopped at that line for good. CHECKED, real: the
+#   review's overlay test, RLIMIT_FSIZE letting 40 bytes of a line in, gave "audit.jsonl:4: not a record of the chain",
+#   and a start on a file ending in '{"i":2,"prev":"' gave ":3: not a record of the chain". FIXED: Write cuts the bytes
+#   a short write let in off the file at once (Log.cut, ftruncate to the size less those bytes), or before its next line
+#   if that fails, which it then refuses until the cut works; Open notes the bytes after the file's last whole line,
+#   which the first Write cuts; openPath cuts them off the file it leaves, before a reopen moves on. Each cut logs
+#   "audit: cut <n> bytes off the end of <path>, a line not written whole". Test: TestChainShortWrite. Left as it is:
+#   a log from New has no file to cut, so the review's in-memory writer (New, and a buffer that takes half a line)
+#   still runs the next line on from the half; serve always uses Open. The comment of TestChain's failOnce case
+#   ("as on a full disk") now says it writes nothing, as a disk already full does.
+# Finding 2 [minor], chain.go:161: with the log's own rotation and logrotate's dateext, "audit verify <audit_log>"
+#   read .2, .1 and the log, and took the gap where the dateext file belongs for a removed record. CHECKED, real: the
+#   review's overlay test gave Files = [.2 .1 log] and "audit.jsonl.1:1: seq 11 after seq 7". FIXED: with one path,
+#   Files refuses when a file of another tool's rotation, <audit_log>-*, sits next to the log's own numbered files,
+#   naming it, so verify says to name the files, oldest first, instead of reporting a tamper; with no numbered file,
+#   the log is newer than those files and Files lists it alone, as before. Configuration says how to order the files
+#   (by their first record's ts). Test: TestFilesOtherTool. Not done: ordering the files in Files, by the first
+#   record's seq (a start on an empty file begins again at 1, so seq orders nothing across such a start) or its ts (a
+#   clock step reorders them, and logrotate's compressed files can't be read at all).
+# Finding 6 [major], chain.go:36: a start goes on from the file as it finds it, so a cut at a line's end, an edit of
+#   the last record, or the current file emptied or moved, while the gateway is stopped, leave verify no break, and the
+#   file before a new chain can lose its last records at any later time. CHECKED, real: the review's 4 overlay tests
+#   all verified ok, and the whole binary below too. FIXED as the review proposed, in part: Open logs "audit: opened
+#   <path> at seq <n>, sha256 <hash>", the place it goes on from, and Close "audit: closed <path> at seq <n>, sha256
+#   <hash>", the place it ends at, to stderr, which the journal or docker logs keeps apart from the audit volume: a
+#   start whose place is not the stop's before it shows the change, and the closed line before a new chain names the
+#   record the file before it must end with. The docs that said such a cut shows at the next record now say it does
+#   only while the gateway runs (DECISIONS 62, Configuration, How It Works, Security Model, STATUS). Test:
+#   TestChainPlaceAcrossRestart, which also pins that verify still sees none of the three changes. REJECTED: going on
+#   from <audit_log>.1 when the current file is empty or missing, with the log's own rotation. A file that logrotate
+#   moved while the gateway was stopped may sit between .1 and the new file, and the chain would then name .1's last
+#   line, a false break; and the records of an emptied current file would still be gone with no break, now without
+#   the restart that verify reports. verify alone can't see a change made while the gateway is stopped: that needs a
+#   place kept outside the files, which the stderr lines are.
+
+## before: the new tests on the #20 commit's code
+# go test -count=1 -run '^(TestChainShortWrite|TestFilesOtherTool|TestChainPlaceAcrossRestart)$' -v -overlay /tmp/agent-gateway-fix-ops-20/base/overlay.json ./internal/audit/
+# before: this branch's tests, with internal/audit/audit.go and chain.go mapped to their versions at 48e8485 (the #20 commit).
+# load averages 21.38 28.32 44.83
+=== RUN   TestChainShortWrite
+    chain_test.go:157: after the write cut short, the file has 439 bytes, 399 before it
+    chain_test.go:162: after a write cut short: {Files:1 Records:3 Unchained:0 Restarts:0 First:1 Last:3 LastHash:7866699bd3a33a2e9a0feedebeb974a94605333ac25bdd06f92cc93b6fc223be}, TestChainShortWrite3202449694/001/audit.jsonl:4: not a record of the chain; want 5 records, seq 1 to 5
+--- FAIL: TestChainShortWrite (0.00s)
+=== RUN   TestFilesOtherTool
+    chain_test.go:239: Files next to another tool's file: <nil>
+--- FAIL: TestFilesOtherTool (0.01s)
+=== RUN   TestChainPlaceAcrossRestart
+=== RUN   TestChainPlaceAcrossRestart/none
+    chain_test.go:305: stderr's places: []
+=== RUN   TestChainPlaceAcrossRestart/a_cut_at_a_line's_end
+    chain_test.go:305: stderr's places: []
+=== RUN   TestChainPlaceAcrossRestart/an_edit_of_the_last_record
+    chain_test.go:305: stderr's places: []
+=== RUN   TestChainPlaceAcrossRestart/the_current_file_emptied
+    chain_test.go:305: stderr's places: []
+--- FAIL: TestChainPlaceAcrossRestart (0.02s)
+    --- FAIL: TestChainPlaceAcrossRestart/none (0.01s)
+    --- FAIL: TestChainPlaceAcrossRestart/a_cut_at_a_line's_end (0.01s)
+    --- FAIL: TestChainPlaceAcrossRestart/an_edit_of_the_last_record (0.00s)
+    --- FAIL: TestChainPlaceAcrossRestart/the_current_file_emptied (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.679s
+FAIL
+# exit 1
+
+## after
+# go test -race -count=1 -run '^(TestChain|TestChainShortWrite|TestFilesOtherTool|TestChainPlaceAcrossRestart|TestVerifyBreaks|TestRotate|TestRotateFailClosed|TestReopen|TestAuditVerify|TestHangupReopensAuditLog)$' -v ./internal/audit/ ./cmd/agent-gateway/
+# after the fixes. load averages 21.38 28.32 44.83
+=== RUN   TestRotate
+--- PASS: TestRotate (0.23s)
+=== RUN   TestReopen
+=== RUN   TestReopen/alone
+    audit_test.go:369: 3406 records written, in 21 of 21 files, through 20 moves and reopens
+=== RUN   TestReopen/with_the_log's_own_rotation
+    audit_test.go:369: 1951 records written, in 35 of 35 files, through 20 moves and reopens
+--- PASS: TestReopen (1.98s)
+    --- PASS: TestReopen/alone (0.21s)
+    --- PASS: TestReopen/with_the_log's_own_rotation (1.76s)
+=== RUN   TestRotateFailClosed
+--- PASS: TestRotateFailClosed (0.02s)
+=== RUN   TestChain
+    chain_test.go:90: one chain of 48 records across 9 files: [audit.jsonl.5 audit.jsonl.4 audit.jsonl.3 audit.jsonl.2 audit.jsonl.1 audit.jsonl-20261201 audit.jsonl-20261202 audit.jsonl-20261203 audit.jsonl]
+--- PASS: TestChain (0.07s)
+=== RUN   TestChainShortWrite
+--- PASS: TestChainShortWrite (0.01s)
+=== RUN   TestFilesOtherTool
+--- PASS: TestFilesOtherTool (0.02s)
+=== RUN   TestChainPlaceAcrossRestart
+=== RUN   TestChainPlaceAcrossRestart/none
+    chain_test.go:311: stopped at seq 10, sha256 bae42f14c3fadb84ba04b614ce9f56e8ead3f137d2679013fbfc091457e73fd5; started at seq 10, sha256 bae42f14c3fadb84ba04b614ce9f56e8ead3f137d2679013fbfc091457e73fd5
+=== RUN   TestChainPlaceAcrossRestart/a_cut_at_a_line's_end
+    chain_test.go:311: stopped at seq 10, sha256 e2cbfcc35a8bdeb22058cde3b2292c6b3ce6c89c38f41a16c17405915b9f9f2e; started at seq 8, sha256 361ef65b91991541b1153e7ec4eb5d2a8b0f347f9d220723da18a691ae7f3387
+=== RUN   TestChainPlaceAcrossRestart/an_edit_of_the_last_record
+    chain_test.go:311: stopped at seq 10, sha256 869d49b30e52d0e7ae76050fb04232a3727c168bed43ac4e59d52c98624b6392; started at seq 10, sha256 d37cb2c4b1d0be4c23e0831805038ea8f00ea9eb365b5a427afd61f4a02cd575
+=== RUN   TestChainPlaceAcrossRestart/the_current_file_emptied
+    chain_test.go:311: stopped at seq 10, sha256 554705df1e3c526295c58519524ecd4a268961bd203acabfe7ba482745620af2; started at seq 0, sha256 0000000000000000000000000000000000000000000000000000000000000000
+--- PASS: TestChainPlaceAcrossRestart (0.04s)
+    --- PASS: TestChainPlaceAcrossRestart/none (0.01s)
+    --- PASS: TestChainPlaceAcrossRestart/a_cut_at_a_line's_end (0.01s)
+    --- PASS: TestChainPlaceAcrossRestart/an_edit_of_the_last_record (0.01s)
+    --- PASS: TestChainPlaceAcrossRestart/the_current_file_emptied (0.01s)
+=== RUN   TestVerifyBreaks
+    chain_test.go:412: audit.jsonl:6: its prev is not the hash of the line before it: one of the two was changed
+    chain_test.go:412: audit.jsonl:5: seq 6 after seq 4: a record was removed, added or moved before it, or the file was cut there
+    chain_test.go:412: audit.jsonl:8: seq 11 after seq 7: a record was removed, added or moved before it, or the file was cut there
+    chain_test.go:412: audit.jsonl:10: cut short: the file ends inside this line
+    chain_test.go:412: audit.jsonl:3: seq 4 after seq 2: a record was removed, added or moved before it, or the file was cut there
+    chain_test.go:412: audit.jsonl:4: not a record of the chain
+    chain_test.go:412: audit.jsonl:6: seq 1 after seq 5: a record was removed, added or moved before it, or the file was cut there
+--- PASS: TestVerifyBreaks (0.08s)
+    --- PASS: TestVerifyBreaks/an_edit (0.01s)
+    --- PASS: TestVerifyBreaks/a_deletion (0.01s)
+    --- PASS: TestVerifyBreaks/a_truncation_at_a_line's_end,_then_a_record (0.01s)
+    --- PASS: TestVerifyBreaks/a_truncation_inside_a_line (0.01s)
+    --- PASS: TestVerifyBreaks/two_records_swapped (0.01s)
+    --- PASS: TestVerifyBreaks/a_line_that_is_no_record (0.01s)
+    --- PASS: TestVerifyBreaks/a_new_chain_inside_a_file (0.01s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/audit	4.077s
+=== RUN   TestHangupReopensAuditLog
+--- PASS: TestHangupReopensAuditLog (0.05s)
+=== RUN   TestAuditVerify
+    verify_test.go:33: audit verify: ok: 30 records in 5 files, seq 1 to 30; the last record's sha256 is ab75a82637953a0e54fa9bdaa9bca338ec4e362d23f4715b22a4cdeae7eac29d
+    verify_test.go:48: audit verify: TestAuditVerify1085085405/001/audit.jsonl.3:2: its prev is not the hash of the line before it: one of the two was changed
+--- PASS: TestAuditVerify (0.03s)
+PASS
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	1.932s
+# exit 0
+
+## the whole binary, after
+# the whole binary: serve started and stopped 3 times (records seq 1 to 6), then, with it stopped, the log cut to its
+# first 2 lines (head -n 2), then started and stopped once more. /tmp/agent-gateway-fix-ops-20/run.sh starts serve on a
+# Unix socket with a minted session key and a fake upstream key, waits for the start record, and sends SIGTERM.
+$ agent-gateway audit verify audit.jsonl   # after the cut and the 4th run
+audit verify: ok: 4 records in 1 files, seq 1 to 4; the last record's sha256 is 56b64da26c7b01d79f07d665cf78f46b59b60658061eab99e3dfb8246200dadc
+# exit 0
+$ grep -E 'audit: (opened|closed) ' stderr.txt
+2026/12/01 08:06:16 audit: opened audit.jsonl at seq 0, sha256 0000000000000000000000000000000000000000000000000000000000000000
+2026/12/01 08:06:17 audit: closed audit.jsonl at seq 2, sha256 9e0ef6f9c18ed5dedb70ef191e71b0f686a1b3c3fb96b38d739aa60de902c889
+2026/12/01 08:06:17 audit: opened audit.jsonl at seq 2, sha256 9e0ef6f9c18ed5dedb70ef191e71b0f686a1b3c3fb96b38d739aa60de902c889
+2026/12/01 08:06:17 audit: closed audit.jsonl at seq 4, sha256 13feedb8e01898e3547e9136c69c727b14146b1030af3269715d915efa6dc7c9
+2026/12/01 08:06:17 audit: opened audit.jsonl at seq 4, sha256 13feedb8e01898e3547e9136c69c727b14146b1030af3269715d915efa6dc7c9
+2026/12/01 08:06:17 audit: closed audit.jsonl at seq 6, sha256 07335d59d63edbb6e55e6f5e840f2cfef6b88d66e037ee99b9522c1f3d6e5158
+2026/12/01 08:06:23 audit: opened audit.jsonl at seq 2, sha256 9e0ef6f9c18ed5dedb70ef191e71b0f686a1b3c3fb96b38d739aa60de902c889
+2026/12/01 08:06:23 audit: closed audit.jsonl at seq 4, sha256 56b64da26c7b01d79f07d665cf78f46b59b60658061eab99e3dfb8246200dadc
+# the 3rd stop closed at seq 6; the 4th start opened at seq 2: records 3 to 6 were cut while the gateway was stopped,
+# which verify cannot see. grep -c of the session key in stderr.txt and audit.jsonl: 0 and 0.
+
+## the review's own repros, after the fixes
+# short: the file test passes; the in-memory one still fails, by design (a log from New has no file to cut).
+# mix: Files now refuses, naming the dateext file, where the test wanted Files to list it; the four files named
+# oldest first verify (TestFilesOtherTool). bypass: verify still says ok, as TestChainPlaceAcrossRestart pins; stderr
+# shows each change.
+# go test -count=1 -run TestReview -v -overlay /tmp/agent-gateway-fix-review-ops/short/overlay.json ./internal/audit/
+=== RUN   TestReviewShortWrite
+    short_review_test.go:39: Verify: {Files:1 Records:2 Unchained:0 Restarts:0 First:1 Last:2 LastHash:4154615cc708787276a78b4ac0e815d5f56f02746b9860905f5595b181bf4f4e}, TestReviewShortWrite4286526780/001/audit.jsonl:3: not a record of the chain
+    short_review_test.go:41: a write cut short by a full disk, then two records: Verify reports a break: TestReviewShortWrite4286526780/001/audit.jsonl:3: not a record of the chain
+--- FAIL: TestReviewShortWrite (0.00s)
+=== RUN   TestReviewShortWriteFile
+    short_review_test.go:63: the write past the limit: write TestReviewShortWriteFile1698193006/001/audit.jsonl: file too large
+    short_review_test.go:67: file: 5 lines, 665 bytes
+    short_review_test.go:69: Verify: {Files:1 Records:5 Unchained:0 Restarts:0 First:1 Last:5 LastHash:436118cba31c078f2a30dbc17d6da62cce2f8c4b6a33d07a839a63b2d379336c}, <nil>
+    short_review_test.go:88: restart after a torn last line, Verify: {Files:1 Records:4 Unchained:0 Restarts:0 First:1 Last:4 LastHash:21114006c74e06367690e3634c9b77961b6beb0cc4070127ee3318835af134f9}, <nil>
+--- PASS: TestReviewShortWriteFile (0.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.557s
+FAIL
+# exit 1
+
+# go test -count=1 -run TestReview -v -overlay /tmp/agent-gateway-fix-review-ops/mix/overlay.json ./internal/audit/
+=== RUN   TestReviewOwnRotationAndLogrotate
+    mix_review_test.go:29: TestReviewOwnRotationAndLogrotate1522937237/001/audit.jsonl-20261201 is another tool's old file, and its place among the log's own is unknown: name the files, oldest first
+--- FAIL: TestReviewOwnRotationAndLogrotate (0.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.588s
+FAIL
+# exit 1
+
+# go test -count=1 -run TestBypass -v -overlay /tmp/agent-gateway-fix-ops-review/overlay.json ./internal/audit/
+=== RUN   TestBypassCutThenRestart
+    zz_bypass_test.go:30: cut of records 7..10, then a restart: {Files:1 Records:9 Unchained:0 Restarts:0 First:1 Last:9 LastHash:447c296116d23e7217d1361102eb5d816d88882898b249188183ae3a9c453aee}, err=<nil>
+    zz_bypass_test.go:32: BYPASS: 4 records removed and Verify says ok
+--- FAIL: TestBypassCutThenRestart (0.01s)
+=== RUN   TestBypassEditLastThenRestart
+    zz_bypass_test.go:55: edit of the last record, then a restart: {Files:1 Records:12 Unchained:0 Restarts:0 First:1 Last:12 LastHash:7069d2b89168eab363b704871d1116ba3668815f869e7269b2caa236d7fdf3a2}, err=<nil>
+    zz_bypass_test.go:57: BYPASS: the last record edited and Verify says ok
+--- FAIL: TestBypassEditLastThenRestart (0.01s)
+=== RUN   TestBypassEmptyCurrentThenRestart
+    zz_bypass_test.go:82: before: {Files:5 Records:30 Unchained:0 Restarts:0 First:1 Last:30 LastHash:69ea83ae9d2fdb682813dd27b5e73fd1a9139271af38316621200bad0368a388}; the current file emptied, then a restart: {Files:5 Records:30 Unchained:0 Restarts:1 First:1 Last:2 LastHash:f63effa580430f5a2a61bc41853f46c3d09e40a08abccacbb89b
+    zz_bypass_test.go:84: BYPASS: the current file's records removed and Verify says ok
+--- FAIL: TestBypassEmptyCurrentThenRestart (0.04s)
+=== RUN   TestBypassCutBeforeRestartBoundary
+    zz_bypass_test.go:112: the old file's tail cut, with the gateway running: {Files:2 Records:11 Unchained:0 Restarts:1 First:1 Last:7 LastHash:b25daef9ea98fd85014e96b948745f6a2a7fc0bd236817fbc86266584b275dbc}, err=<nil>
+    zz_bypass_test.go:114: BYPASS: 6 records removed and Verify says ok
+--- FAIL: TestBypassCutBeforeRestartBoundary (0.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.615s
+FAIL
+# exit 1
+
+## mutants of the fixes
+## 1. a write cut short leaves its bytes in the file (finding 1, as on the base): caught
+# internal/audit/audit.go: '\t\t\tl.torn = int64(n)\n\t\t\tl.cut() // if it fails, the next Write tries again\n'
+#   -> ''
+# go test -count=1 -run '^TestChainShortWrite$' ./internal/audit/
+--- FAIL: TestChainShortWrite (0.00s)
+chain_test.go:157: after the write cut short, the file has 439 bytes, 399 before it
+chain_test.go:162: after a write cut short: {Files:1 Records:3 Unchained:0 Restarts:0 First:1 Last:3 LastHash:f9d211e64c75b8dd404aab58303c122e6a91696f13f789f1f48f41a8db354407}, TestChainShortWrite2523487485/001/audit.jsonl:4: not a record of the chain; want 5 records, seq 1 to 5
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.554s
+FAIL
+
+## 2. tail finds no torn bytes, so a start goes on after a piece of a line (finding 1): caught
+# internal/audit/chain.go: '\t\ttorn = int64(len(b) - 1 - end)'
+#   -> '\t\ttorn = 0'
+# go test -count=1 -run '^TestChainShortWrite$' ./internal/audit/
+--- FAIL: TestChainShortWrite (0.00s)
+chain_test.go:177: a start on a file that ends inside a line: {Files:1 Records:5 Unchained:0 Restarts:0 First:1 Last:5 LastHash:ec82f701e1afaebc062841aea4872d6331c54c5cf0d43f107c71d71aabbe0e79}, TestChainShortWrite1264800090/001/audit.jsonl:6: not a record of the chain; want 7 records, seq 1 to 7
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.555s
+FAIL
+
+## 3. Write does not cut torn bytes first (finding 1): caught
+# internal/audit/audit.go: '\tif l.torn > 0 {\n\t\tif err := l.cut(); err != nil {\n\t\t\treturn err // as for a reopen'
+#   -> '\tif false {\n\t\tif err := l.cut(); err != nil {\n\t\t\treturn err // as for a reopen'
+# go test -count=1 -run '^TestChainShortWrite$' ./internal/audit/
+--- FAIL: TestChainShortWrite (0.00s)
+chain_test.go:177: a start on a file that ends inside a line: {Files:1 Records:5 Unchained:0 Restarts:0 First:1 Last:5 LastHash:38a289d66325f639d939d74425ebfcb2fcd55eb849254b7081d18e084fa97204}, TestChainShortWrite548021497/001/audit.jsonl:6: not a record of the chain; want 7 records, seq 1 to 7
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.523s
+FAIL
+
+## 4. openPath leaves the torn bytes in the file it leaves (finding 1): caught
+# internal/audit/audit.go: '\tif l.torn > 0 {\n\t\tif err := l.cut(); err != nil {\n\t\t\treturn err\n\t\t}\n\t}\n\tf, n, err := openFile(l.path)'
+#   -> '\tf, n, err := openFile(l.path)'
+# go test -count=1 -run '^TestChainShortWrite$' ./internal/audit/
+--- FAIL: TestChainShortWrite (0.01s)
+chain_test.go:205: a start on a file that ends inside a line, then a move and a reopen: {Files:1 Records:7 Unchained:0 Restarts:0 First:1 Last:7 LastHash:adf4e204baaff0a0dc6c56545a91c207bc797f4f70df5d973a445e6f856a5e92}, TestChainShortWrite3727407420/001/audit.jsonl-20261201:8: cut short: the file ends inside this line; want 8 records
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.559s
+FAIL
+
+## 5. cut truncates a file someone else cut shorter than the torn bytes (finding 1): caught
+# internal/audit/audit.go: '\tif l.size >= l.torn {'
+#   -> '\tif true {'
+# go test -count=1 -run '^TestChainShortWrite$' ./internal/audit/
+--- FAIL: TestChainShortWrite (0.01s)
+chain_test.go:213: truncate TestChainShortWrite2456759755/001/audit.jsonl: invalid argument
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.496s
+FAIL
+
+## 6. Files lists the log's own files and skips another tool's (finding 2, as on the base): caught
+# internal/audit/chain.go: '\tif other != "" && len(nums) > 0 {'
+#   -> '\tif false {'
+# go test -count=1 -run '^TestFilesOtherTool$' ./internal/audit/
+--- FAIL: TestFilesOtherTool (0.00s)
+chain_test.go:239: Files next to another tool's file: <nil>
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.618s
+FAIL
+
+## 7. Files refuses another tool's file next to the log alone (finding 2): caught
+# internal/audit/chain.go: '\tif other != "" && len(nums) > 0 {'
+#   -> '\tif other != "" {'
+# go test -count=1 -run '^TestFilesOtherTool$' ./internal/audit/
+--- FAIL: TestFilesOtherTool (0.01s)
+chain_test.go:249: Files with another tool's file and none of the log's own: [] TestFilesOtherTool1040089083/002/audit.jsonl-20261201 is another tool's old file, and its place among the log's own is unknown: name the files, oldest first, want the log alone
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.468s
+FAIL
+
+## 8. Open logs no place (finding 6): caught
+# internal/audit/audit.go: '\tlog.Printf("audit: opened %s at seq %d, sha256 %s", path, seq, prev)\n'
+#   -> ''
+# go test -count=1 -run '^TestChainPlaceAcrossRestart$' ./internal/audit/
+--- FAIL: TestChainPlaceAcrossRestart (0.01s)
+--- FAIL: TestChainPlaceAcrossRestart/none (0.00s)
+chain_test.go:305: stderr's places: ["closed at seq 10, sha256 53d513bf0101ba6e7a7e38226bea971a3bd47a18c63e58be72943fdc35fa5190" "closed at seq 12, sha256 2a0be9713590e873b31a9c342fb64c34093e6ce7f7de40cd58212f393db2db43"]
+--- FAIL: TestChainPlaceAcrossRestart/a_cut_at_a_line's_end (0.00s)
+chain_test.go:305: stderr's places: ["closed at seq 10, sha256 a5a1ab62612c25e4d26d47c96d634e97e4ac37414b725a6c6454dc9ebedf97a7" "closed at seq 10, sha256 7599cc3829a7e85062a192d09dfa9c39a6471709578ae7caf10de5dc0fb947a8"]
+--- FAIL: TestChainPlaceAcrossRestart/an_edit_of_the_last_record (0.00s)
+chain_test.go:305: stderr's places: ["closed at seq 10, sha256 e17960e031c94e687f1f97857aa249a7ff6d7de3e720afe7b76d04396688e361" "closed at seq 12, sha256 865a65adfb48371c55deff712994cb40757f5b770b4a2f86b25cbb70c3b050a8"]
+--- FAIL: TestChainPlaceAcrossRestart/the_current_file_emptied (0.00s)
+chain_test.go:305: stderr's places: ["closed at seq 10, sha256 98e87f62d65bfc5e01f10e128c97f90e2e78e0c626e705df8746128ee27172ae" "closed at seq 2, sha256 da3f52c5c18b4c4f4e3e1b487e2bf3cff62dc5703cfa38cd7185de858f289eb1"]
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.474s
+FAIL
+
+## 9. Close logs no place (finding 6): caught
+# internal/audit/audit.go: '\t\tlog.Printf("audit: closed %s at seq %d, sha256 %s", l.path, l.seq, l.prev)\n'
+#   -> ''
+# go test -count=1 -run '^TestChainPlaceAcrossRestart$' ./internal/audit/
+--- FAIL: TestChainPlaceAcrossRestart (0.02s)
+--- FAIL: TestChainPlaceAcrossRestart/none (0.00s)
+chain_test.go:305: stderr's places: ["opened at seq 0, sha256 0000000000000000000000000000000000000000000000000000000000000000" "opened at seq 10, sha256 deb30c0fb919aedb7885f5cb1b06bc414612a6f380f6f6fcd848843d6a6a1795"]
+--- FAIL: TestChainPlaceAcrossRestart/a_cut_at_a_line's_end (0.00s)
+chain_test.go:305: stderr's places: ["opened at seq 0, sha256 0000000000000000000000000000000000000000000000000000000000000000" "opened at seq 8, sha256 62bfc9b5ded6a87abcb218dc324e84057f7c647640e9d0127758b3e1e10ccfc4"]
+--- FAIL: TestChainPlaceAcrossRestart/an_edit_of_the_last_record (0.00s)
+chain_test.go:305: stderr's places: ["opened at seq 0, sha256 0000000000000000000000000000000000000000000000000000000000000000" "opened at seq 10, sha256 dd426d70cce340107704b167cadf17e6c40cecd0e77eb23d2ab0b9f0b165b8b7"]
+--- FAIL: TestChainPlaceAcrossRestart/the_current_file_emptied (0.00s)
+chain_test.go:305: stderr's places: ["opened at seq 0, sha256 0000000000000000000000000000000000000000000000000000000000000000" "opened at seq 0, sha256 0000000000000000000000000000000000000000000000000000000000000000"]
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.434s
+FAIL
+
+## 10. Close logs the seq before the last (finding 6): caught
+# internal/audit/audit.go: '\t\tlog.Printf("audit: closed %s at seq %d, sha256 %s", l.path, l.seq, l.prev)\n'
+#   -> '\t\tlog.Printf("audit: closed %s at seq %d, sha256 %s", l.path, l.seq-1, l.prev)\n'
+# go test -count=1 -run '^TestChainPlaceAcrossRestart$' ./internal/audit/
+--- FAIL: TestChainPlaceAcrossRestart (0.02s)
+--- FAIL: TestChainPlaceAcrossRestart/none (0.00s)
+chain_test.go:305: stderr's places: ["opened at seq 0, sha256 0000000000000000000000000000000000000000000000000000000000000000" "closed at seq 9, sha256 3741b891d558b2171d8f746babf935b4aadc144cb91124668c0ac197c58a71d0" "opened at seq 10, sha256 3741b891d558b2171d8f746babf935b4aadc144cb91124668c0ac197c58a71d0" "closed at seq 11, sha256 67ebc2f10352c99d5fef2dcf817da8e2c1641214b12678bb84ce21d3ee316f6e"]
+--- FAIL: TestChainPlaceAcrossRestart/a_cut_at_a_line's_end (0.00s)
+chain_test.go:305: stderr's places: ["opened at seq 0, sha256 0000000000000000000000000000000000000000000000000000000000000000" "closed at seq 9, sha256 b645fa81486581583e09d120896a18fc39cb6daf879a8747d7f66758320fca63" "opened at seq 8, sha256 9bbcf0b56abc826932d97ed5b6359b88159c7632bb9ae51e4fe79b84d26b2660" "closed at seq 9, sha256 50338262d96e25f7c65c4d70b81ff11dc63284a07a1d8c9b532e608c374a2b3c"]
+--- FAIL: TestChainPlaceAcrossRestart/an_edit_of_the_last_record (0.00s)
+chain_test.go:305: stderr's places: ["opened at seq 0, sha256 0000000000000000000000000000000000000000000000000000000000000000" "closed at seq 9, sha256 0ddb3c7f0e090a454bb6a9d02ec6e51bd765611b079aef82281c4f2337b7b563" "opened at seq 10, sha256 4555009e45861c2c27ba88898747902d0ae534ab485e12073d8d0d85c7675740" "closed at seq 11, sha256 829bcf0d7997670e727b5a945a113c229da395eb6b4f6c9dbc80849c5f73e0c6"]
+--- FAIL: TestChainPlaceAcrossRestart/the_current_file_emptied (0.00s)
+chain_test.go:305: stderr's places: ["opened at seq 0, sha256 0000000000000000000000000000000000000000000000000000000000000000" "closed at seq 9, sha256 76a8c18253225177839db6894f6e4ebac0c267e8b9f385b8fe3673aaba1ef438" "opened at seq 0, sha256 0000000000000000000000000000000000000000000000000000000000000000" "closed at seq 1, sha256 1feef7eb64cb25a7de7e13f5e29c9879deb39be76565a11db2de8957efadfef2"]
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.597s
+FAIL
+
+# 10 of 10 caught
+
+## scripts/check.sh > out 2>&1; echo $?   (on this commit's tree, 5a73c1d before this file got this section, in a
+## worktree of its own; load averages 28.42 31.37 40.60 at the start)
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	19.310s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	3.260s
+ok  	github.com/dbabi/agent-gateway/internal/audit	8.728s
+ok  	github.com/dbabi/agent-gateway/internal/canary	9.760s
+ok  	github.com/dbabi/agent-gateway/internal/config	2.590s
+ok  	github.com/dbabi/agent-gateway/internal/egress	16.755s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	34.167s
+ok  	github.com/dbabi/agent-gateway/internal/schema	11.932s
+ok  	github.com/dbabi/agent-gateway/internal/session	4.091s
+shellcheck: ok
+exit 0
+
+## staticcheck 2026.2.2 (0.8.2), built from the module cache: staticcheck ./... and GOOS=linux staticcheck ./...
+darwin exit 0
+linux exit 0

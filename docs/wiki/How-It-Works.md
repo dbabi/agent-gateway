@@ -68,7 +68,7 @@ The first step that fails answers the agent, and the vendor gets nothing.
 | 7 | [Betas](#7-betas) | `schema.CheckBetas` | 400 `beta_header` |
 | 8 | [Canary scan](#8-canary-scan) | `Server.requestCanary` | 403 `canary` |
 | 9 | [Vendor key](#9-vendor-key) | `Server.serve` | 502 `upstream_key` |
-| 10 | [Audit record](#10-audit-record) | `audit.Log.Write` | 503 `audit_unavailable` |
+| 10 | [Audit record](#10-audit-record) | `session.Store.Find` again, then `audit.Log.Write` | 401 `session`, 503 `audit_unavailable` |
 | 11 | [Key injection](#11-key-injection) | `Server.send` | none |
 | 12 | [Pinned dial](#12-pinned-dial) | `egress.Dialer.Transport` | 502 `upstream` |
 
@@ -191,6 +191,10 @@ The [admin socket](Configuration.md#the-admin-socket) adds and revokes sessions 
 - `Store.Revoke` ends an added session at once. A config session can't be revoked.
 - A session added with a TTL is refused from the moment it runs out. Once a second, `Store.Sweep` ends it, and `serve` writes a `session_expire` record.
 - An ended session leaves a tomb for `session.TombTTL`, an hour, and at most `session.MaxTombs`, 128, are kept. While a tomb lasts, its values stay taken: an add that uses one gets `is used twice`. When `Sweep` drops a tomb, it returns the tomb's values, and `serve` stops forbidding them in the audit log.
+
+A `SIGHUP` reloads the config file ([#17](https://github.com/dbabi/agent-gateway/issues/17)). `reload` in [cmd/agent-gateway/main.go](../../cmd/agent-gateway/main.go) runs `config.Load` again, and `Config.Reloadable` refuses a file that changes any field but the sessions, the default policy, the proxy allowlist and the caps other than `max_conns` and `session_sockets_conns`: `policies` too, since a session the admin socket added keeps the policy it was added with. Then `Store.Reload` puts the file's sessions in place of the config sessions: one the file holds unchanged stays as it is, one whose canaries or policy alone changed is a new session with its key and the file's policy that takes over what the old one has in flight (a policy is told by its fields here, since each reading of the file makes its own), another ends as a revoke ends one, with a tomb for the values the file drops, and the added sessions stay. A name or value of an added session or a tomb refuses the reload, and nothing changes. The file's `session_requests` and `session_conns` become every session's at once: each session counts what it has in flight against a cap the whole store shares. `Server.Reload` and `Proxy.Reload` set the new default policy, caps, allowlist and idle timeout. Each request reads the caps once, at its start, and keeps them to its end, so a reload never cuts a stream in flight, and the policy once its body is in, a session's own as the session its key finds then has it, so a reload that tightens either applies to a body still on its way; each CONNECT reads the allowlist and the idle timeout when its request comes.
+
+A session can end while a request's body is still coming: a revoke, a TTL or a reload. Once the body is in and checked, `Server.serve` looks the key up again, just before the audit record, and a key that no longer finds a live session gets 401 `session`, with a record that names the session. So a body held back can't carry an ended key's request to the vendor. Streams and tunnels already open run on.
 
 On a session's own socket ([#82](https://github.com/dbabi/agent-gateway/issues/82)), `Server.SessionHandler` serves the route, bound to that session:
 
@@ -338,6 +342,7 @@ At start, `config.Parse` warns about each vendor with an empty key.
 
 ### 10. Audit record
 
+First the key must still find a live session: one that ended while the body came, by a revoke, its TTL or a reload, gets 401 `session` ([3. Session](#3-session)).
 The gateway writes an `llm` record with `decision: allow` before anything goes out.
 It holds the session, vendor, endpoint, model, `stream` and server tools, and the SHA-256 and length of the forwarded body.
 If the write fails, the request gets 503 `audit_unavailable`, and the vendor gets nothing.
@@ -681,15 +686,17 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 
 - `audit.Open` opens the file for append, and creates it with mode `0600`. It counts the bytes already in the file.
 - With `audit_max_bytes` and `audit_keep` set, `Write` rotates the file before a line that would take it past `audit_max_bytes`, under the same lock. It renames `<audit_log>.<audit_keep-1>` onto `.<audit_keep>`, which drops the oldest, and so on down to `<audit_log>`, which becomes `.1`, then opens a new `<audit_log>`. A rename or open that fails fails the `Write`, and the line goes into no file. The next `Write` tries again, and moves no file if `<audit_log>` is already gone. Each shift logs one line to stderr, `audit: rotated <audit_log>`, which names the oldest file and its size when the shift drops it. [Configuration](Configuration.md#audit_max_bytes-and-audit_keep) has the bound.
+- On `SIGHUP`, `serve` calls `Log.Reopen`, for an outside rotator such as logrotate that moved the file ([#19](https://github.com/dbabi/agent-gateway/issues/19)). It opens `<audit_log>` again, under the same lock as `Write`, so each line goes whole into the moved file or the new one, and counts the bytes already there, so the log's own rotation goes on. If the open fails, every `Write` tries it first and fails until it works, so no line goes to a file the rotator may compress or remove.
 - `Write` adds `ts`, the time in UTC to the millisecond, and writes the line under a lock.
-- At start, `serve` passes every real key, session key and decoy to `Forbid`. The admin socket forbids an added session's values just before its add, and `Unforbid`s them when `Store.Sweep` drops its tomb, or at once if the add is refused. Each `Forbid` of a value counts, and the value stays forbidden until every one is undone, so an add refused for a value that another session holds leaves it forbidden. A record that holds one, raw or JSON-escaped, becomes an `audit_redacted` line, and `Write` returns an error. For a value that is a valid canary (every session key and decoy), the check also runs its canary scanner over the line, so a value split by other bytes, such as the `/` between `ptr` segments, or in base64 or hex, is found too.
+- `Write` also adds `seq`, one more than the line before, and `prev`, the hex SHA-256 of that line without its newline ([#20](https://github.com/dbabi/agent-gateway/issues/20)), so the records are one hash chain, from file to file across a rotation or a reopen. At start, `audit.Open` reads the file's last whole line and goes on from it; an empty file starts a chain at seq 1, with 64 zeros as `prev`. `Open` logs that place to stderr, `audit: opened <audit_log> at seq <n>, sha256 <hash>`, and `Close` the place it ends at, `audit: closed ...`, so a change made to the files while the gateway is stopped shows outside them. A line that is not written whole leaves the chain where it was. If the file took part of it, as a full disk does, `Write` cuts that part off at once, and a start on a file that ends inside a line cuts that part off before its first line, so the next line is never run on from a piece of one (`Log.cut`). `agent-gateway audit verify` (`audit.Files` and `audit.Verify` in [internal/audit/chain.go](../../internal/audit/chain.go)) reads the files oldest first and reports the first line where the chain breaks. With one path, `Files` refuses when another tool's old file, such as logrotate's `<audit_log>-20261201`, sits next to the log's own: its name does not say where it goes among them.
+- At start, `serve` passes every real key, session key and decoy to `Forbid`. The admin socket forbids an added session's values just before its add, and `Unforbid`s them when `Store.Sweep` drops its tomb, or at once if the add is refused. A reload forbids the file's sessions' values before `Store.Reload` can make them found, then undoes that once for each value an old config session held too, and at once for all of them if the reload is refused. Each `Forbid` of a value counts, and the value stays forbidden until every one is undone, so an add refused for a value that another session holds leaves it forbidden. A record that holds one, raw or JSON-escaped, becomes an `audit_redacted` line, and `Write` returns an error. For a value that is a valid canary (every session key and decoy), the check also runs its canary scanner over the line, so a value split by other bytes, such as the `/` between `ptr` segments, or in base64 or hex, is found too.
 - `Holds` runs the same check on any text. `Server.deny` uses it to leave out a `ptr`, name or wording that holds a value, before it writes the record and the `DENY` line.
 - The gateway writes its `llm` allow record before it connects to the vendor. If that write fails, the request gets 503 `audit_unavailable`, and the vendor gets nothing.
 - The proxy writes its `connect` allow record after the pinned dial, so its TCP connection to the registry is already open. If that write fails, the proxy answers 503 `audit_unavailable` and closes that connection. No tunnel byte flows.
 - A failure to write any other record does not stop the request.
 - Records hold fixed words, names, sizes and hashes. A request body appears only as its SHA-256 and its length.
 
-| `type` | Written when | Fields besides `ts` and `type` |
+| `type` | Written when | Fields besides `ts`, `seq`, `prev` and `type` |
 |---|---|---|
 | `start` | `serve` starts | `version`, `listeners`, `proxy_listeners`, `admin` (whether the admin socket is on) |
 | `stop` | `serve` stops | none |
@@ -701,6 +708,7 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 | `session_add` | The admin socket adds a new session. A repeated add writes none. | `session`, `ttl_s`, `uid` (the caller's), and `policy` when the add names one |
 | `session_revoke` | The admin socket revokes a live session. | `session`, `uid` |
 | `session_expire` | The sweep ends a session whose TTL ran out. | `session` |
+| `reload` | A `SIGHUP` reloads the config file ([#17](https://github.com/dbabi/agent-gateway/issues/17)). | `outcome` (`applied` or `refused`), and when applied `sessions` and `proxy_entries`, the file's |
 | `suppressed` | Each second in which a session's sockets had refusals, or alerts (`wrong_session` alerts and canary refusals), past their quota ([#97](https://github.com/dbabi/agent-gateway/issues/97)), and at a revoke, a TTL's end or the stop | `socket`, `n` (how many records were not written), and `of` `alerts` for the alerts' quota |
 | `audit_redacted` | A record held a forbidden value. | `of`: the `type` of the record it replaced |
 
@@ -717,24 +725,23 @@ These lines come from the [Docker quickstart run](../../results/docker-quickstar
 ```
 
 The process log on stderr is a separate stream.
-It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway (past 10 a second, refusals before the session check share one `DENY suppressed=` line a second), an `ALERT` line for each `alert` record, and an `audit: rotated` line for each rotation of the audit log.
+It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway (past 10 a second, refusals before the session check share one `DENY suppressed=` line a second), an `ALERT` line for each `alert` record, an `audit: rotated` line for each rotation of the audit log, an `audit: reopened` line for each reopen, an `audit: cut` line for each piece of a line cut off it, and an `audit: opened` and an `audit: closed` line at each start and stop.
 A line about an upstream error leaves the error's text out if it holds a secret: Go's HTTP client quotes the upstream's bytes in it, such as a malformed status line.
 
 | Known limit | Issue |
 |---|---|
-| With no `audit_max_bytes`, the file grows with no end. The gateway's own rotation is by size only ([#85](https://github.com/dbabi/agent-gateway/issues/85)). Reopening the file on SIGHUP, so that logrotate can rotate it, is planned. | [#19](https://github.com/dbabi/agent-gateway/issues/19) |
-| Nothing shows an edited or truncated log. A hash chain over the records is planned. | [#20](https://github.com/dbabi/agent-gateway/issues/20) |
+| The hash chain has no key, and the gateway seals no file: anyone who can write the files can rewrite them whole, with new hashes, and `verify` passes. An edit of the last record, or a cut after it, shows at the gateway's next record only while it runs: a start goes on from the file as it finds it, so a change made while the gateway is stopped shows only as an `audit: opened` line that does not repeat the `audit: closed` line before it, or against a seq and hash that `verify` printed earlier and that someone kept elsewhere. A start on a file that is gone or empty begins a new chain, which `verify` takes as given at a file's first line, so the file before it can lose its last records unseen by `verify`. Lines from before the chain are skipped, and the first record read is taken as given, since the log's own rotation drops the oldest files. | — |
 
 ## Package map
 
 | Path | What it holds | Names to look for |
 |---|---|---|
-| [cmd/agent-gateway/main.go](../../cmd/agent-gateway/main.go) | The binary: `serve`, `check`, `mint`, `forward` and `version` | `run`, `serve`, `bind`, `listenLoopback`, `limit`, `forward` |
+| [cmd/agent-gateway/main.go](../../cmd/agent-gateway/main.go) | The binary: `serve`, `check`, `mint`, `forward` and `version`, and the reload on `SIGHUP` | `run`, `serve`, `reload`, `bind`, `listenLoopback`, `limit`, `forward` |
 | [cmd/agent-gateway/admin.go](../../cmd/agent-gateway/admin.go) | The admin socket: its calls, its records and the sweep. `peerUID` is in `peer_linux.go`. | `admin.conn`, `admin.do`, `admin.sweep`, `peerUID` |
 | [cmd/agent-gateway/sockets.go](../../cmd/agent-gateway/sockets.go) | Each added session's own `gw.sock` and `proxy.sock`: made at its add, closed at its revoke or TTL, their peer check and caps | `sockets.ensure`, `sockets.prune`, `sockets.stop`, `peered`, `checkDir` |
 | [cmd/fake-upstream/main.go](../../cmd/fake-upstream/main.go) | The stand-in upstream for tests. It checks the injected key on every request. | `main` |
-| [internal/config/config.go](../../internal/config/config.go) | The config file: parse it, check every field, load the real keys | `Load`, `Parse`, `loadKey`, `listeners`, `VendorHosts` |
-| [internal/session/session.go](../../internal/session/session.go) | Sessions by session key, their slots, and the sessions added and ended at run time | `NewStore`, `Store.Find`, `Store.Owner`, `Store.Add`, `Store.Revoke`, `Store.Sweep`, `Session.Scanner`, `Session.TryLLM`, `Session.TryConn`, `Session.Share` |
+| [internal/config/config.go](../../internal/config/config.go) | The config file: parse it, check every field, load the real keys, and say what a reload may change | `Load`, `Parse`, `Reloadable`, `loadKey`, `listeners`, `VendorHosts` |
+| [internal/session/session.go](../../internal/session/session.go) | Sessions by session key, their slots, and the sessions added and ended at run time | `NewStore`, `Store.Find`, `Store.Owner`, `Store.Add`, `Store.Revoke`, `Store.Sweep`, `Store.Reload`, `Session.Scanner`, `Session.TryLLM`, `Session.TryConn`, `Session.Share` |
 | [internal/schema/schema.go](../../internal/schema/schema.go) | The routes, the closed schemas and the beta list | `Endpoints`, `Validate`, `urlScan`, `CheckBetas`, `Betas` |
 | [internal/schema/policy.go](../../internal/schema/policy.go) | What a policy can open, and the model allowlist | `Policy`, `Families`, `DefaultModels` |
 | [internal/schema/json.go](../../internal/schema/json.go) | The JSON decode, with the depth and value caps | `decodeLimited`, `decoder.str`, `MaxDepth`, `MaxValues` |
@@ -746,8 +753,9 @@ A line about an upstream error leaves the error's text out if it holds a secret:
 | [internal/egress/dial.go](../../internal/egress/dial.go) | DNS in the process, and pinned dialing | `Dialer.Addrs`, `Dialer.Dial`, `Dialer.Transport` |
 | [internal/egress/proxy.go](../../internal/egress/proxy.go) | The CONNECT proxy | `Proxy.Serve`, `Proxy.ServeSession`, `Proxy.serveConn`, `proxyKey`, `tunnel`, `refuse` |
 | [internal/egress/hello.go](../../internal/egress/hello.go) | A tunnel's first record and its SNI, and whether the server asks for a retry. New code, not from agentbox. | `peekRecord`, `helloSNI`, `helloRetry`, `tlsReader` |
-| [internal/audit/audit.go](../../internal/audit/audit.go) | The audit log | `Open`, `Forbid`, `Unforbid`, `Write`, `ErrSecret` |
+| [internal/audit/audit.go](../../internal/audit/audit.go) | The audit log | `Open`, `Forbid`, `Unforbid`, `Write`, `Reopen`, `ErrSecret` |
 | [internal/audit/quota.go](../../internal/audit/quota.go) | A token bucket on one source's records, which counts those past it ([#97](https://github.com/dbabi/agent-gateway/issues/97)) | `Quota`, `NewQuota`, `Quota.Allow`, `Quota.Flush` |
+| [internal/audit/chain.go](../../internal/audit/chain.go) | The hash chain: where a restart goes on from, and `audit verify`'s check of the files | `tail`, `Verify`, `Files`, `Break` |
 | [scripts/](../../scripts/) | `check.sh`, `e2e-cli.sh`, `docker-quickstart.sh`, `bench.sh`, and the Lima VM config in `vm/` | |
 | [examples/docker/](../../examples/docker/) | The Docker quickstart's config, agent image and entrypoint | |
 

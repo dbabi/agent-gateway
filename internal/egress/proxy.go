@@ -29,7 +29,7 @@ import (
 // asks for, so a CDN that routes by SNI serves that host only; then it is relayed as bytes (no TLS interception).
 // Anything else gets a refusal with an Agent-Gateway-Denial header.
 type Proxy struct {
-	Allow    []Entry
+	Allow    []Entry // Reload changes it, and Idle, while the Proxy serves
 	Dialer   *Dialer
 	Sessions *session.Store
 	// RequireSession refuses a CONNECT with no session key in Proxy-Authorization (407).
@@ -48,8 +48,16 @@ type Proxy struct {
 	slots   chan struct{} // for the connections whose session key checked out
 	keyless chan struct{} // for the ones with no key
 	pre     *audit.Quota  // on the records of refusals with no session, on a shared listener (#98)
-	mu      sync.Mutex
-	heads   list.List // the connections whose head has not come yet, oldest first
+	mu      sync.Mutex    // heads, and Allow and Idle
+	heads   list.List     // the connections whose head has not come yet, oldest first
+}
+
+// Reload makes allow the allowlist, and idle the idle timeout, of each CONNECT that comes after it (#17). A tunnel
+// open already keeps the timeout it opened with, and stays open though its entry is gone.
+func (p *Proxy) Reload(allow []Entry, idle time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.Allow, p.Idle = allow, idle
 }
 
 const (
@@ -161,7 +169,10 @@ func (p *Proxy) serveConn(c net.Conn, o *own) {
 		p.refuse(c, s, o, e.String(), 403, "llm_vendor", "")
 		return
 	}
-	if !slices.Contains(p.Allow, e) {
+	p.mu.Lock()
+	allow, idle := p.Allow, p.Idle
+	p.mu.Unlock()
+	if !slices.Contains(allow, e) {
 		p.refuse(c, s, o, e.String(), 403, "not_allowlisted", "")
 		return
 	}
@@ -208,8 +219,8 @@ func (p *Proxy) serveConn(c net.Conn, o *own) {
 	}
 	lr.N = 1<<63 - 1 // the head limit is lifted: from here on these are tunnel bytes
 	wait := helloTimeout
-	if p.Idle > 0 {
-		wait = min(wait, p.Idle) // no byte has moved yet: the tunnel is idle
+	if idle > 0 {
+		wait = min(wait, idle) // no byte has moved yet: the tunnel is idle
 	}
 	// Each ClientHello is checked before it goes up, then the server's first record is peeked before it goes down: a
 	// HelloRetryRequest asks for a second ClientHello (RFC 8446 4.1.4), and OpenSSL's server picks its site again by
@@ -254,7 +265,7 @@ func (p *Proxy) serveConn(c net.Conn, o *own) {
 			return
 		}
 	}
-	tsent, tgot := tunnel(c, br, up, ub, p.Idle)
+	tsent, tgot := tunnel(c, br, up, ub, idle)
 	p.Audit.Write(map[string]any{"type": "connect_end", "session": name(s), "entry": e.String(), "up": sent + tsent,
 		"down": got + tgot, "ms": time.Since(start).Milliseconds()})
 }

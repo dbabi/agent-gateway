@@ -37,6 +37,11 @@ repeated beside each arguments delta no longer splits them (`results/gateway/rev
 Of milestone 4, #15, #82 and #97 are done (above), and so is #16: a session in the config file, or one added over the
 admin socket, may name one of the config's `policies`, and every other session gets `policy`
 (`results/session/policy/`).
+Of the operations work, #17, #19 and #20 are done: a `SIGHUP` reloads the config file's sessions, the policy each
+names, the default policy, caps and proxy allowlist, while live streams and tunnels run on and the admin socket's
+sessions stay (`results/config/reload/`), and it first reopens the audit log, so logrotate can rotate it with no lost
+line (`results/audit/reopen/`); and the audit records are hash-chained, across rotation and reopen, and
+`agent-gateway audit verify` reports the first break (`results/audit/chain/`).
 Work is tracked in issues and on the project board; the wiki is synced from `docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)
@@ -114,6 +119,31 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   failed on the base, where one policy covered every session; 12 mutants each caught, the 4 that drop a field of the
   parsed policy since `TestParsePolicies` checks every field). No e2e run covers it: the CLIs' runs use the default
   policy only.
+- **Config reload on `SIGHUP`** (#17): the file's sessions, the policy each names, the default policy, the proxy
+  allowlist and the caps but `max_conns` and `session_sockets_conns` apply to what starts after it. A stream and a
+  tunnel opened before it run on, the stream past the reply cap the reload lowered, and a session added over the admin
+  socket is served throughout, on its own sockets too. The policy, a session's own too, applies to every body that is
+  in after it, and a request whose session ended while its body came is refused before the vendor gets it. A file
+  that is no JSON, changes `max_conns`, or names the added session is refused whole, and so is one that changes
+  `policies`, which takes a restart. Evidence: `results/config/reload/` (`TestReload` timed out waiting for the reload
+  on the base; 16 mutants each caught; the review's fixes, 10 mutants each caught, `review-fixes.txt`; the merge with
+  #16, 6 mutants each caught, `merge-104/`) and the e2e run `results/e2e-cli/20261201T084123Z/`, which sends no
+  `SIGHUP`, and whose audit log `audit verify` reads as one chain. Limit: a reload that replaces a leaked key lets the
+  streams and tunnels it opened run on, so the FAQ's steps restart `serve` too.
+- **The audit log reopens on `SIGHUP`** (#19), for logrotate: 8 writers wrote through 20 moves and reopens, with the
+  log's own rotation on and off, and every record whose write returned nil was in exactly one file, whole; the files
+  the log rotated itself stayed under its cap. A reopen that can't open the file fails every record until it can.
+  Through the whole binary, the records after the `SIGHUP`, its reload's first, go to the new file. Evidence:
+  `results/audit/reopen/` (on the base, no file came back at the path in 5 s; 7 mutants each caught).
+- **A hash chain over the audit log** (#20): each record holds a `seq` and the SHA-256 of the line before it, across
+  the log's own rotation, a reopen and a restart, and `agent-gateway audit verify` reads the files oldest first and
+  names the first break: an edited record, a removed one, records swapped, a file cut at a line's end and then written
+  again, a file cut inside a line, a missing old file. A record a full disk cuts short is cut off the file, so the
+  next one is whole. It costs about 85 bytes and 0.8 us a record. Evidence: `results/audit/chain/` (on the base the
+  records hold no chain and there is no `audit verify`; 16 mutants each caught; `bench.txt`; the review's fixes, 10
+  mutants each caught, `review-fixes.txt`). Limits: the chain has no key, so whoever can write the files can write a
+  new one. A start goes on from the files as it finds them, so a change made while the gateway is stopped shows only
+  on stderr, where its `audit: opened` line does not repeat the `audit: closed` line of the stop before.
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks of a
   16 MiB body that still holds an escape after one JSON decode, so gets a third scan
   ([#32](https://github.com/dbabi/agent-gateway/issues/32)), run at 330 to 366 MB/s on a host at load average 14 to
