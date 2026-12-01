@@ -286,17 +286,22 @@ Each decision, and why. Newest last.
 42. **A listener named twice is refused** (#65). `listen` and `proxy_listen` were parsed apart, with no check for a
     repeat, so `check` said `config ok` for a Unix path or a TCP address named twice, in one list or across both, and
     `serve` then stopped at its bind: `is in use` (34), or `address already in use`. Now every listener of both lists
-    is compared in its canonical form, a path cleaned (`/tmp//./gw.sock` is `/tmp/gw.sock`) and an address unmapped,
-    with no zone (`[::ffff:127.0.0.1]:18120` is `127.0.0.1:18120`), and a repeat is refused with both forms named.
-    The canonical form is the one bound. Port 0 is never a repeat: each such listener gets a port of its own. Limit:
-    two names of one file through a symlink pass, and the second bind stops `serve` with `is in use`
-    (`results/config/dup-listeners/`).
+    is compared, and a repeat is refused with both forms named. An address is compared and bound unmapped, with no
+    zone (`[::ffff:127.0.0.1]:18120` is `127.0.0.1:18120`). A path is compared with `//` and `/./` read as `/`
+    (`/tmp//./gw.sock` is `/tmp/gw.sock`), and bound as written. `..` is not folded: the kernel follows a symlink
+    before it applies `..`, so with `/opt/bin` a link to `/app/bin`, `/opt/bin/../run/gw.sock` is
+    `/app/run/gw.sock`, while its cleaned form, which this fix bound at first, is `/opt/run/gw.sock`. A path that holds
+    a NUL is refused: a bind reads it only up to the NUL. Port 0 is never a repeat: each such listener gets a port of
+    its own. Limit: two names of one file through a symlink or a `..`, or in two cases on a file system that ignores
+    case, as macOS's does by default, pass, and the second bind stops `serve` with `is in use`. Folding case on macOS
+    would refuse two files on a volume that keeps case apart (`results/config/dup-listeners/`).
 43. **`check` refuses a config that cannot serve** (#66). Four configs passed `check`, then failed every client. A
     `socket_mode` with no owner write, such as `0400`, or with group bits but no group write, such as `0640`, locked
     out the clients it named: a connect to a Unix socket needs write permission on it. An IP literal as `base_url` got
     502 for every request, since the pinned dialer dials only names (9), and so did one with a port and no host name,
     such as `https://:443`, whose URL `Host` is not empty. A socket path as long as `sun_path` failed its bind, which
-    puts a NUL after the path: past 103 bytes on macOS, 107 on Linux, the size `syscall` gives less one. A
+    puts a NUL after the path: past 103 bytes on macOS, 107 on Linux, the size `syscall` gives less one. The path is
+    measured as written, the form that binds (42). A
     `policy.models` that named no model, such as `{}`, replaced the built-in list with nothing and refused every
     request. Each is now refused, with its reason. `{}` is not read as the built-in list: a list that names nothing
     is more likely a mistake than a choice. A vendor may still be shut out with an empty list, while another names a

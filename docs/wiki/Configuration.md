@@ -110,14 +110,17 @@ The check refuses every other entry:
 | `localhost:18120` | A host name. What a name resolves to is not the config's to decide. | The same error |
 | `127.0.0.1` | No port | The same error |
 | `unix:gw.sock` | A relative path | `config: listen: "unix:gw.sock": a Unix socket needs an absolute path` |
-| `unix:` and a path of more than 103 bytes on macOS, or more than 107 on Linux | Too long to bind: a bind puts the path and a NUL in the socket address, 104 bytes on macOS and 108 on Linux | `config: listen: "unix:/run/agent-gateway/...": a Unix socket path is at most 103 bytes here, and this one is 120` |
+| `unix:` and a path of more than 103 bytes on macOS, or more than 107 on Linux, as written | Too long to bind: a bind puts the path as written and a NUL in the socket address, 104 bytes on macOS and 108 on Linux | `config: listen: "unix:/run/agent-gateway/...": a Unix socket path is at most 103 bytes here, and this one is 120` |
+| `unix:/run/agent-gateway/gw.sock\u0000x` | A NUL in the path. A bind reads the path only up to the NUL, so it would bind `/run/agent-gateway/gw.sock`. | `config: listen: "unix:/run/agent-gateway/gw.sock\x00x": a Unix socket path holds no NUL byte` |
 | `127.0.0.1:18120` in `listen`, and `[::ffff:127.0.0.1]:18120` in `proxy_listen` | One listener named twice, in one list or across both. Two listeners can't bind one socket. | `config: proxy_listen: "[::ffff:127.0.0.1]:18120": 127.0.0.1:18120 is already a listener` |
 
 For an entry in `proxy_listen`, the error names `proxy_listen`.
 
-Each entry is compared in the form it binds: a path cleaned, so `unix:/run//gw.sock` is `/run/gw.sock`, and an address with its IPv4-mapped form unmapped and its zone dropped, so `[::ffff:127.0.0.1]:18120` is `127.0.0.1:18120`.
+An address is compared, and bound, with its IPv4-mapped form unmapped and its zone dropped, so `[::ffff:127.0.0.1]:18120` is `127.0.0.1:18120`.
+A path is bound as written, and compared with `//` and `/./` read as `/`, so `unix:/run//./gw.sock` is `/run/gw.sock`.
+`..` is not folded: the kernel follows a symlink before it applies `..`, so `/opt/bin/../run/gw.sock` is `/opt/run/gw.sock` only if `/opt/bin` is not a symlink.
 Port 0, which takes a free port, is never a repeat: each such listener gets a port of its own.
-Two names of one file through a symlink are not compared. The second bind then stops `serve` with `is in use`.
+Two names of one file are not compared when a symlink or a `..` makes them one, or when they differ only in case on a file system that ignores case, as macOS's does by default (`/run/gw.sock` and `/run/GW.sock`). The second bind then stops `serve` with `is in use`.
 
 At `serve`:
 

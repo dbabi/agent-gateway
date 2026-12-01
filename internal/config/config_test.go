@@ -126,8 +126,11 @@ func TestParseRefuses(t *testing.T) {
 
 // TestDuplicateListeners: a listener used twice, in one list or across both, is refused (#65). check said "config ok",
 // and serve then stopped at bind: a Unix path's second bind found the first listener live ("is in use"), and a TCP
-// address's failed with "address already in use". A path is compared cleaned, and an address with its IPv4-mapped form
-// unmapped and its zone dropped. Port 0 is never a repeat: each such listener gets a port of its own.
+// address's failed with "address already in use". A path is compared with "//" and "/./" read as "/", and never with
+// ".." folded: after a symlink, /opt/bin/.. need not be /opt. An address is compared with its IPv4-mapped form unmapped
+// and its zone dropped. Port 0 is never a repeat: each such listener gets a port of its own. Each listener is kept in
+// the form serve binds: a path as written, which the kernel reads through its symlinks, and an address unmapped with no
+// zone, which listenLoopback takes. So the sun_path check (#66) measures the path that binds.
 func TestDuplicateListeners(t *testing.T) {
 	proxy := `"proxy_listen":["127.0.0.1:18121"]`
 	for _, k := range []struct{ proxyListen, want string }{
@@ -135,10 +138,13 @@ func TestDuplicateListeners(t *testing.T) {
 		{`"127.0.0.1:18120"`, `"127.0.0.1:18120": 127.0.0.1:18120 is already a listener`},
 		{`"[::ffff:127.0.0.1]:18120"`, `"[::ffff:127.0.0.1]:18120": 127.0.0.1:18120 is already a listener`},
 		{`"unix:/tmp//./gw.sock"`, `"unix:/tmp//./gw.sock": /tmp/gw.sock is already a listener`},
+		{`"unix:/./tmp/././gw.sock"`, `"unix:/./tmp/././gw.sock": /tmp/gw.sock is already a listener`},
+		{`"unix:/tmp/gw.sock\u0000x"`, `"unix:/tmp/gw.sock\x00x": a Unix socket path holds no NUL byte`}, // a bind would cut it at the NUL
 		{`"[::1%lo0]:18120"`, `"[::1%lo0]:18120": [::1]:18120 is already a listener`},
 		{`"127.0.0.1:18121","127.0.0.1:18121"`, `"127.0.0.1:18121": 127.0.0.1:18121 is already a listener`},
 		{`"unix:/tmp/px:0","unix:/tmp/px:0"`, `"unix:/tmp/px:0": /tmp/px:0 is already a listener`}, // a path, not a port
 		{`"127.0.0.1:0","127.0.0.1:0","127.0.0.2:18120"`, ""},                                      // two ephemeral ports, and another address
+		{`"unix:/opt/bin/../run/gw.sock","unix:/opt/run/gw.sock"`, ""},                             // two files if /opt/bin is a symlink
 	} {
 		_, err := Parse([]byte(strings.Replace(base(), proxy, `"proxy_listen":[`+k.proxyListen+`]`, 1)), env)
 		t.Logf("proxy_listen [%s]: %v", k.proxyListen, err)
@@ -152,13 +158,24 @@ func TestDuplicateListeners(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `config: listen: "127.0.0.1:18120": 127.0.0.1:18120 is already a listener`) {
 		t.Errorf("a repeat within listen: %v", err)
 	}
+	// the forms serve binds: each path as written, each address unmapped with no zone
+	c, err := Parse([]byte(strings.Replace(base(), `"listen":["unix:/tmp/gw.sock","127.0.0.1:18120","[::1]:18120"],`+proxy,
+		`"listen":["unix:/tmp/app/bin/../run/gw.sock","[::ffff:127.0.0.1]:18120"],"proxy_listen":["unix:/tmp//./px.sock","[::1%lo0]:18121"]`, 1)), env)
+	if err != nil {
+		t.Fatalf("the forms bound: %v", err)
+	}
+	got := fmt.Sprint(c.Listen, c.ProxyListen)
+	t.Logf("the forms bound: %s", got)
+	if got != "[{unix /tmp/app/bin/../run/gw.sock} {tcp 127.0.0.1:18120}] [{unix /tmp//./px.sock} {tcp [::1]:18121}]" {
+		t.Errorf("the forms bound: %s", got)
+	}
 }
 
 // TestCheckRejectsUnservable: a config that check passed but that cannot serve is refused (#66). A socket mode with no
 // owner write, or group bits with no group write, locks out the clients it names: a connect needs write permission. An
 // IP literal in base_url fails every request, since the dialer dials only names. A socket path as long as sun_path
-// (104 bytes on macOS, 108 on Linux) fails its bind, which needs a NUL after the path. A models list with no model in
-// it refuses every request.
+// (104 bytes on macOS, 108 on Linux), as written, fails its bind, which needs a NUL after the path. A models list with
+// no model in it refuses every request.
 func TestCheckRejectsUnservable(t *testing.T) {
 	most := len(syscall.RawSockaddrUnix{}.Path) - 1 // the longest path a bind takes, before its NUL
 	path := func(n int) string { return "/tmp/" + strings.Repeat("s", n-len("/tmp/")) }
@@ -173,6 +190,7 @@ func TestCheckRejectsUnservable(t *testing.T) {
 		{"base_url https://:443, no host name", `"key_env":"A_KEY"`, `"base_url":"https://:443","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://:443": want scheme://host[:port][/path]`},
 		{"an overlong socket path", `"unix:/tmp/gw.sock"`, `"unix:` + path(most+1) + `"`, fmt.Sprintf(`a Unix socket path is at most %d bytes`, most)},
 		{"the longest socket path", `"unix:/tmp/gw.sock"`, `"unix:` + path(most) + `"`, ""},
+		{"a socket path overlong as written", `"unix:/tmp/gw.sock"`, `"unix:/tmp` + strings.Repeat("/.", 60) + `/gw.sock"`, fmt.Sprintf(`a Unix socket path is at most %d bytes here, and this one is 132`, most)}, // 12 bytes as /tmp/gw.sock
 		{"models {}", `"policy":{`, `"policy":{"models":{},`, `policy.models: it names no model`},
 		{"models with an empty vendor only", `"policy":{`, `"policy":{"models":{"anthropic":{}},`, `policy.models: it names no model`},
 		{"models with one vendor shut out", `"policy":{`, `"policy":{"models":{"anthropic":{},"openai":{"gpt-5.5":128000}},`, ""},

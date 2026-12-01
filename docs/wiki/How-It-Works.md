@@ -128,10 +128,11 @@ The server has no write timeout, which would cut a long stream. `readBody` lifts
 
 A listener is a Unix socket, or a loopback IP literal with a port.
 `config.Parse` refuses any other address, even `localhost`, and `bind` checks again.
-`config.Parse` also refuses a listener named twice, in one list or across both. It compares each in the form it binds: a path cleaned, an address unmapped and with no zone. Port 0 is never a repeat.
+`config.Parse` also refuses a listener named twice, in one list or across both. It compares an address in the form it binds, unmapped and with no zone, and a path with `//` and `/./` read as `/`. Port 0 is never a repeat.
+A path binds as written: after a symlink, `..` leads where the kernel goes, not where the text says.
 `bind` creates a socket that only its owner can use, then sets `socket_mode` (default `0600`).
 `socket_mode` may open the socket to its group, never to others. It must give the owner write permission, and the group too if it has any group bit, since a connect needs it.
-`config.Parse` also refuses a socket path too long to bind: one that, with its NUL, does not fit the socket address (104 bytes on macOS, 108 on Linux).
+`config.Parse` also refuses a socket path too long to bind: one that, as written and with its NUL, does not fit the socket address (104 bytes on macOS, 108 on Linux). It refuses a path that holds a NUL too, since a bind would cut the path there.
 A socket file already at the path is replaced only if a dial to it is refused, so no process serves it. If a listener answers, `bind` fails with `is in use`, and the running gateway keeps its socket.
 `serve` binds every listener before it serves any, so a `serve` that fails to bind one serves nothing and removes only the sockets it made.
 

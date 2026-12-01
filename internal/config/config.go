@@ -10,7 +10,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -339,21 +338,29 @@ func loadKey(v string, u Upstream, getenv func(string) string) (string, error) {
 }
 
 // listeners parses listen addresses: "unix:<path>" or a loopback IP literal with a port. A host name (even
-// localhost) is refused: what it resolves to is not this file's to say. Each comes out canonical, a path cleaned and an
-// address unmapped with no zone, and one already in seen, from either list, is refused: it could not bind twice (#65).
+// localhost) is refused: what it resolves to is not this file's to say. Each comes out in the form serve binds: a path
+// as written, since the kernel follows a symlink before it applies "..", and an address unmapped with no zone. One
+// already in seen, from either list, is refused: it could not bind twice (#65). A path is compared with only "//" and
+// "/./" read as "/", which name the same file whatever the links.
 func listeners(field string, as []string, seen map[Listener]bool) ([]Listener, error) {
 	var out []Listener
 	for _, a := range as {
-		var l Listener
+		var l, key Listener
 		ephemeral := false // port 0: each such listener gets a port of its own, so it is never a repeat
 		if p, ok := strings.CutPrefix(a, "unix:"); ok {
 			if p == "" || !strings.HasPrefix(p, "/") {
 				return nil, fmt.Errorf("config: %s: %q: a Unix socket needs an absolute path", field, a)
 			}
-			l = Listener{"unix", filepath.Clean(p)}
+			if strings.IndexByte(p, 0) >= 0 { // a bind reads the path only up to a NUL, so it would bind another file
+				return nil, fmt.Errorf("config: %s: %q: a Unix socket path holds no NUL byte", field, a)
+			}
 			// a bind puts the path and a NUL in sun_path: 104 bytes on macOS, 108 on Linux
-			if most := len(syscall.RawSockaddrUnix{}.Path) - 1; len(l.Addr) > most {
-				return nil, fmt.Errorf("config: %s: %q: a Unix socket path is at most %d bytes here, and this one is %d", field, a, most, len(l.Addr))
+			if most := len(syscall.RawSockaddrUnix{}.Path) - 1; len(p) > most {
+				return nil, fmt.Errorf("config: %s: %q: a Unix socket path is at most %d bytes here, and this one is %d", field, a, most, len(p))
+			}
+			l, key = Listener{"unix", p}, Listener{"unix", p}
+			for strings.Contains(key.Addr, "//") || strings.Contains(key.Addr, "/./") {
+				key.Addr = strings.ReplaceAll(strings.ReplaceAll(key.Addr, "//", "/"), "/./", "/")
 			}
 		} else {
 			ap, err := netip.ParseAddrPort(a)
@@ -361,11 +368,12 @@ func listeners(field string, as []string, seen map[Listener]bool) ([]Listener, e
 				return nil, fmt.Errorf("config: %s: %q: want unix:/path or a loopback address:port such as 127.0.0.1:18120", field, a)
 			}
 			l, ephemeral = Listener{"tcp", netip.AddrPortFrom(ap.Addr().Unmap().WithZone(""), ap.Port()).String()}, ap.Port() == 0
+			key = l
 		}
-		if seen[l] && !ephemeral {
-			return nil, fmt.Errorf("config: %s: %q: %s is already a listener", field, a, l.Addr)
+		if seen[key] && !ephemeral {
+			return nil, fmt.Errorf("config: %s: %q: %s is already a listener", field, a, key.Addr)
 		}
-		seen[l] = true
+		seen[key] = true
 		out = append(out, l)
 	}
 	return out, nil
