@@ -209,7 +209,7 @@ The idle timeout, `caps.proxy_idle_s` (default 300), closes a tunnel in which no
 | Unix sockets are made under umask `0177`, then set to `socket_mode` (default `0600`). Group bits are allowed, other bits never. A socket file already at the path is replaced only if a dial to it is refused. | Other users connecting. A second `serve` taking a running gateway's socket. | [#66] |
 | At most `caps.max_conns` (default 64) connections at once on each model-API listener. Request headers must come within 30 s, at most 64 KiB, and a body within `caps.body_timeout_s` after them. A refusal sent before the body is read closes the connection, without waiting for the body. | One client holding a connection for good | With no key, a client can still hold every connection, 30 s at a time, with request headers it never finishes. |
 | Unknown config fields are refused. Real keys come only from `key_env` or `key_file`. A cap below 0 or past its most is refused before it is used. | A misspelled field that is silently ignored. A real key in the config file. A cap so large that it overflows and turns itself off. | [#66], [#70] |
-| The audit log is one JSON-lines file, mode `0600`, opened for append. Records hold names, codes, sizes and SHA-256 hashes. A line that holds a real key, session key or canary, raw or JSON-escaped, is written as `audit_redacted` instead, and so is one that holds a session key or canary split by other bytes, in base64 or in hex. Past 10 a second, refusals made before a session is known are only counted. | Secret values in the audit log, and a client with no key filling its disk | [#20] |
+| The audit log is one JSON-lines file, mode `0600`, opened for append. Records hold names, codes, sizes and SHA-256 hashes. A line that holds a real key, session key or canary, raw or JSON-escaped, is written as `audit_redacted` instead, and so is one that holds a session key or canary split by other bytes, in base64 or in hex. Past 10 a second, refusals made before a session is known are only counted. With `audit_max_bytes` and `audit_keep` set, the log rotates, so its files hold at most (`audit_keep` + 1) × `audit_max_bytes`. | Secret values in the audit log, and a client with no key filling its disk | [#20] |
 
 ## What was measured
 
@@ -261,7 +261,7 @@ These limits come from [DECISIONS.md](../../DECISIONS.md), [STATUS.md](../../STA
 | Decoding a JSON escape split across two `partial_json` deltas. Today the joined view misses it. | [#12] |
 | Metrics. Today the audit log is the only signal. | [#18] |
 | A hash chain over the audit log. Today anyone who can write the file can edit or truncate it, and nothing shows. | [#20] |
-| Audit log rotation: reopen the log on `SIGHUP`. Today the log grows without limit. | [#19] |
+| A reopen of the audit log on `SIGHUP`, so that logrotate can rotate it. Today the gateway rotates the log itself, by size, if `audit_max_bytes` is set ([#85]). Without it, the log grows without limit. | [#19] |
 | The end-to-end runs and the Docker quickstart in CI, and a nightly fuzz job. Today the runs are by hand, and the fuzz tests run only their seed inputs. | [#13], [#14], [#11] |
 | Signed release binaries and a container image. Today you build from source. | [#22] |
 
@@ -311,7 +311,7 @@ Before you start:
 While it runs:
 
 8. Run `agent-gateway check -config gw.json` after every config change. It does not catch every bad config yet ([#65], [#66]).
-9. Watch the audit log's size. Nothing rotates it, so it grows without limit ([#19]).
+9. Set `audit_max_bytes` and `audit_keep`, or watch the audit log's size. Without them, nothing rotates it, and it grows without limit ([#85], [#19]).
 10. Read the refusals and alerts. This counts the audit records by type, decision, `what` or `code`, and outcome. Replace `audit.jsonl` with the path that `audit_log` names:
 
     ```sh
@@ -420,3 +420,4 @@ The problems listed on this page are already known.
 [#69]: https://github.com/dbabi/agent-gateway/issues/69
 [#70]: https://github.com/dbabi/agent-gateway/issues/70
 [#71]: https://github.com/dbabi/agent-gateway/issues/71
+[#85]: https://github.com/dbabi/agent-gateway/issues/85

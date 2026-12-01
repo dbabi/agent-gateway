@@ -82,6 +82,8 @@ Open bug: this check misses a stray `}` or `]` after the object, and anything th
 | `proxy_listen` | list of strings | `[]`: no proxy | Where the CONNECT proxy listens |
 | `socket_mode` | string | `"0600"` | The file mode of each Unix socket |
 | `audit_log` | string | none: required | The path of the audit log |
+| `audit_max_bytes` | integer | `0`: the log never rotates | The most bytes one audit file holds before the log rotates |
+| `audit_keep` | integer | `0`, and 1 to 1000 with `audit_max_bytes` | How many old audit files the log keeps |
 | `upstreams` | object | `{}` | Each vendor's base URL, and where its real key is |
 | `sessions` | list of objects | none: at least one is required | Each agent session's key and canaries |
 | `policy` | object | everything closed | What a request may use beyond the closed schemas |
@@ -156,7 +158,31 @@ The path of the audit log. It is required: `config: audit_log is required`.
 - If the gateway cannot write the record of a request it would forward, it refuses the request with 503 `audit_unavailable`. The proxy does the same for a tunnel.
 - A refusal made before a session is known, 404 `endpoint` or 401 `session`, closes its connection. The first 10 each second get a record each. Past that, one record a second counts the rest: `{"decision":"deny","suppressed":n,"type":"llm"}`. A refusal of a known session always gets its own record.
 - Keep the log where agents cannot read or write it. The README's Docker quickstart keeps it in a volume that only the gateway mounts.
-- The gateway does not rotate the log. Reopening it on `SIGHUP`, for rotation, is planned ([#19](https://github.com/dbabi/agent-gateway/issues/19)).
+- With `audit_max_bytes` and `audit_keep` set, the gateway rotates the log itself: see below. Without them, the log grows without limit. Reopening it on `SIGHUP`, so that another tool such as logrotate can rotate it, is planned ([#19](https://github.com/dbabi/agent-gateway/issues/19)).
+
+### `audit_max_bytes` and `audit_keep`
+
+The log rotates by size ([#85](https://github.com/dbabi/agent-gateway/issues/85)).
+Set both fields, or neither.
+
+- Before a record that would take the file past `audit_max_bytes`, the gateway moves the files aside. `<audit_log>.<audit_keep>`, the oldest, is dropped. Each other old file moves up one number, and `<audit_log>` itself becomes `<audit_log>.1`. The record then goes into a new `<audit_log>`.
+- So the files hold at most (`audit_keep` + 1) × `audit_max_bytes` bytes. A record longer than `audit_max_bytes` goes alone into a file of its own, which can be that much longer. With `"audit_max_bytes": 67108864, "audit_keep": 8`, the log takes at most 576 MiB.
+- Each record goes whole into one file. To read the records in order, read `<audit_log>.<audit_keep>` down to `<audit_log>.1`, then `<audit_log>`.
+- Every file has mode 0600.
+- If a rename or the new file's open fails, the record goes into no file, and the request it was for gets 503 `audit_unavailable`, as on a full disk. The next record tries the rotation again.
+- At start, the gateway counts the bytes already in `<audit_log>`, so a restart does not reset the cap.
+- `check` checks both values. It does not open the log.
+
+| Rule | Error |
+|---|---|
+| `audit_max_bytes` is 0, or 1048576 (1 MiB) to 1073741824 (1 GiB). Below 1 MiB, the log would rotate every few records, and each rotation renames every old file while every request waits. | `config: audit_max_bytes: 100: want 0 (no rotation) or 1048576 to 1073741824` |
+| `audit_keep` is 1 to 1000 with `audit_max_bytes`, and 0 without it. 0 with a size could mean "keep no old file", and a count with no size bounds nothing. | `config: audit_keep: 0: want 1 to 1000 with audit_max_bytes, and 0 without` |
+
+Limits:
+
+- The log rotates by size only. It does not compress old files, sync them to disk, or rotate by age.
+- Lowering `audit_keep` leaves the old files past the new count where they are. Remove them by hand.
+- Do not let logrotate or another tool rotate the same file. The gateway keeps writing to the file it opened, and only its own rotation opens a new one. A reopen on `SIGHUP` is [#19](https://github.com/dbabi/agent-gateway/issues/19).
 
 ## `upstreams`
 

@@ -625,7 +625,8 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 
 `audit.Log` in [internal/audit/audit.go](../../internal/audit/audit.go) appends one JSON line per decision to the file that `audit_log` names.
 
-- `audit.Open` opens the file for append, and creates it with mode `0600`.
+- `audit.Open` opens the file for append, and creates it with mode `0600`. It counts the bytes already in the file.
+- With `audit_max_bytes` and `audit_keep` set, `Write` rotates the file before a line that would take it past `audit_max_bytes`, under the same lock. It renames `<audit_log>.<audit_keep-1>` onto `.<audit_keep>`, which drops the oldest, and so on down to `<audit_log>`, which becomes `.1`, then opens a new `<audit_log>`. A rename or open that fails fails the `Write`, and the line goes into no file. The next `Write` tries again, and moves no file if `<audit_log>` is already gone. [Configuration](Configuration.md#audit_max_bytes-and-audit_keep) has the bound.
 - `Write` adds `ts`, the time in UTC to the millisecond, and writes the line under a lock.
 - At start, `serve` passes every real key, session key and decoy to `Forbid`. A record that holds one, raw or JSON-escaped, becomes an `audit_redacted` line, and `Write` returns an error. For a value that is a valid canary (every session key and decoy), the check also runs its canary scanner over the line, so a value split by other bytes, such as the `/` between `ptr` segments, or in base64 or hex, is found too.
 - `Holds` runs the same check on any text. `Server.deny` uses it to leave out a `ptr`, name or wording that holds a value, before it writes the record and the `DENY` line.
@@ -662,7 +663,7 @@ It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway (
 
 | Known limit | Issue |
 |---|---|
-| The file grows with no end. Reopening it on SIGHUP, for log rotation, is planned. | [#19](https://github.com/dbabi/agent-gateway/issues/19) |
+| With no `audit_max_bytes`, the file grows with no end. The gateway's own rotation is by size only ([#85](https://github.com/dbabi/agent-gateway/issues/85)). Reopening the file on SIGHUP, so that logrotate can rotate it, is planned. | [#19](https://github.com/dbabi/agent-gateway/issues/19) |
 | Nothing shows an edited or truncated log. A hash chain over the records is planned. | [#20](https://github.com/dbabi/agent-gateway/issues/20) |
 | A body read error that is not a cap gets an empty 200 and no record. A vendor call that fails after the agent left leaves an allow record with no outcome. | [#60](https://github.com/dbabi/agent-gateway/issues/60) |
 

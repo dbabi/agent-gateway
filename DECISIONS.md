@@ -288,3 +288,23 @@ Each decision, and why. Newest last.
     log copies, such as the query, the line has `<placeholder>`. The script fails on a request so flagged, or with no
     flag at all, on the key in a recorded request, and on an Anthropic request with `Authorization` or an OpenAI one with
     `x-api-key`. Limit: only the raw key counts, and a header name is not read (net/http changes its case).
+
+## 2026-11-30: what warmpool's egress needs
+
+43. **The audit log rotates under `audit_max_bytes` and `audit_keep`** (#85). The log only grew. Once its disk filled,
+    every write failed, so every model request and tunnel the gateway allows got `503 audit_unavailable`. #28 bounds
+    the refusal records a client with no key can make, not the log. Now, with both fields set, a line that would take
+    the file past `audit_max_bytes` first moves the files aside, under the log's lock: `<audit_log>.<keep-1>` is
+    renamed onto `.<keep>`, which drops the oldest, and so on down to `<audit_log>`, which becomes `.1`, and a new file
+    is opened. So each line goes whole into one file, and the files hold at most (`audit_keep`+1) × `audit_max_bytes`,
+    unless one line alone is longer. A rename or open that fails fails the write: the line goes nowhere, an allow
+    record's caller refuses with the 503 as on a full disk, and the next write tries again. A path already gone, after
+    a rotation whose open failed or a removal by hand, moves no file, so a retry drops no old one. A restart counts the
+    bytes already in the file. Both fields default to 0, no rotation, as before. `audit_max_bytes` is 1 MiB to 1 GiB,
+    the byte caps' most: below 1 MiB, a rotation every few records would rename up to 1000 old files under the lock
+    that every request waits on. `audit_keep` is 1 to 1000 with it and 0 without: a keep of 0 could mean "keep none",
+    and a keep alone bounds nothing. warmpool's 64 MiB and 8 take at most 576 MiB of its 1 GiB audit filesystem
+    (`results/audit/rotation/`). Limits: by size only, with no compression and no fsync. Files past a lowered
+    `audit_keep` stay. No outside rotator, such as logrotate, may rotate the same file, since a reopen on `SIGHUP` (#19)
+    is still open. warmpool's `deny_bounds` also needs a denial bound per session socket, which needs per-session
+    sockets first, so `hello` (#15) lists it only with both.
