@@ -6,7 +6,7 @@ The last sections show what a refusal looks like, and what to do when a step fai
 
 > **Early alpha (v0). Do not use it to protect anything that matters yet.**
 > It has run only with fake keys and stand-in upstreams. The steps below with real keys have not run yet. That run is planned ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
-> Every problem found by the first code audit is fixed ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)).
+> Every problem found by the first code audit is fixed ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)). Two gaps of that milestone's last gate clause are still open: clients with no key can hold every model API connection slot, and two sessions can fill the proxy's slots ([#116](https://github.com/dbabi/agent-gateway/issues/116), [#117](https://github.com/dbabi/agent-gateway/issues/117)). [PLAN.md](../design/PLAN.md) has the state of each milestone's gate.
 
 [Home](README.md#words-used-in-this-wiki) explains the words this page uses: session key, real key, canary, closed schema, policy, stand-in upstream and refusal.
 
@@ -32,7 +32,7 @@ the registries in proxy.allow
 
 - A Mac or a Linux machine. agent-gateway does not build on Windows.
 - Go 1.26.11 or later, and git. There is no release yet, so you build it yourself.
-- Claude Code, Codex, or both. The measured runs used Claude Code 2.1.332 and Codex 0.172.0.
+- Claude Code, Codex, or both. [scripts/e2e-cli.sh](../../scripts/e2e-cli.sh) pins Claude Code 2.1.333 and Codex 0.172.0, and the measured runs since [#89](https://github.com/dbabi/agent-gateway/issues/89) used Claude Code 2.1.333.
 - An Anthropic API key, an OpenAI API key, or both. Use keys with a low spend limit: nothing in the gateway caps spend. With no keys, use the [stand-in upstream](#no-real-keys-use-the-stand-in-upstream).
 - For Part 2: Docker. For Part 3: npm or pip.
 
@@ -93,14 +93,16 @@ The shell fills in `$PWD` and the session key. The file then holds the session k
 | `proxy_listen` | `127.0.0.1:18121` | Where tools open proxy tunnels. Leave it out to run no proxy. |
 | `audit_log` | `.run/audit.jsonl`, as a full path | One JSON line per decision. The directory must exist. The gateway creates the file with mode 0600. |
 | `upstreams` | `key_env` for each vendor | Where the gateway reads each real key: `key_env` names an environment variable, and `key_file` names a file. A real key never goes in the config. Only `anthropic` and `openai` are allowed. |
-| `sessions` | one session, `agent-1` | A unique `name` and a session key for each agent session. `canaries` adds decoys, such as a fake `GITHUB_TOKEN`. |
+| `sessions` | one session, `agent-1` | A unique `name` and a session key for each agent session. `canaries` adds decoys, such as a fake `GITHUB_TOKEN`. `policy` may name one of `policies`, which that session gets instead of `policy`. |
 | `proxy.allow` | the npm and PyPI hosts | The `host:port` entries the proxy may reach. The vendors' API hosts are refused here. |
 
-- The other fields keep their defaults: `socket_mode`, `policy`, `caps`, `proxy.require_session`, `unsafe_test_hosts` (none) and `upstreams.<vendor>.base_url` (`https://api.anthropic.com` and `https://api.openai.com`). The default policy refuses server tools (tools the vendor runs, such as web search), URL images, URL PDFs and MCP servers. It allows only the models on the built-in model allowlist.
+- The other fields keep their defaults: `socket_mode` (`0600`), `policy`, `policies` (none), `caps`, `deny_prefixes` (none), `unsafe_test_hosts` (none), `proxy.require_session` (`true`), `proxy.nat64_prefixes` (none) and `upstreams.<vendor>.base_url` (`https://api.anthropic.com` and `https://api.openai.com`).
+- With no `audit_max_bytes` and `audit_keep`, the audit log does not rotate. With no `metrics_listen`, `admin_listen` or `session_dir`, there are no metrics, no admin socket and no session sockets, so `admin_uids` and `relay_uids` stay unset.
+- The default policy refuses server tools (tools the vendor runs, such as web search), URL images, URL PDFs and MCP servers. It allows only the models on the built-in model allowlist.
 - An unknown field is refused. [Configuration](Configuration.md) has every field.
 - To add a session, edit the file, run `check`, and send `serve` a `SIGHUP` (`kill -HUP <pid>`): it reads the file again and applies its sessions, policy, proxy allowlist and most caps, with no live stream or tunnel cut ([#17](https://github.com/dbabi/agent-gateway/issues/17)). A file that fails a check, or that changes a field only a restart applies, such as a listener, is refused whole, and the old config stays ([Reload on `SIGHUP`](Configuration.md#reload-on-sighup)). On Linux, the [admin socket](Configuration.md#the-admin-socket) also adds and revokes sessions while the gateway runs ([#15](https://github.com/dbabi/agent-gateway/issues/15)).
 
-Any process on this machine can connect to a loopback port, including another user's. Without the session key it gets only refusals, but it can still hold the gateway's connections, 30 seconds at a time, with request headers it never finishes. On a shared machine, use [Part 2](#part-2-the-docker-quickstart).
+Any process on this machine can connect to a loopback port, including another user's. Without the session key it gets only refusals, but it can still hold the gateway's connections, 30 seconds at a time, with request headers it never finishes. One session's idle keep-alive connections can also hold them all, for 2 minutes. Both are open bug [#116](https://github.com/dbabi/agent-gateway/issues/116), which milestone 5 fixes ([ARCHITECTURE.md, failure modes](../design/ARCHITECTURE.md#13-failure-modes)). On a shared machine, use [Part 2](#part-2-the-docker-quickstart).
 
 ### Step 4: check the config
 
@@ -132,16 +134,20 @@ In the same terminal:
 bin/agent-gateway serve -config .run/gw.json
 ```
 
-It runs in the foreground and logs to stderr, with times in UTC:
+It runs in the foreground and logs to stderr, with times in UTC. A first start logs:
 
 ```
-2026/11/30 06:06:35 gateway on tcp:127.0.0.1:18120
-2026/11/30 06:06:35 proxy on tcp:127.0.0.1:18121, 3 entries
+2026/12/01 20:24:04 audit: opened /tmp/agw-wiki-run/agent-gateway/.run/audit.jsonl at seq 0, sha256 0000000000000000000000000000000000000000000000000000000000000000
+2026/12/01 20:24:04 gateway on tcp:127.0.0.1:18120
+2026/12/01 20:24:04 proxy on tcp:127.0.0.1:18121, 3 entries
 ```
+
+- The first line names the audit log, and the place in its hash chain that this start goes on from: seq 0 and 64 zeros for a new log ([#20](https://github.com/dbabi/agent-gateway/issues/20)). At each stop, `serve` logs `audit: closed <audit_log> at seq <n>, sha256 <hash>`, and the next start's `opened` line repeats it ([Configuration](Configuration.md#the-hash-chain-and-audit-verify)).
+- These lines come from a run of the [stand-in config](#no-real-keys-use-the-stand-in-upstream) below, which logs a `WARNING` line for `unsafe_test_hosts` first ([results/docs/wiki-v1/samples.txt](../../results/docs/wiki-v1/samples.txt)). Your path to the audit log differs.
 
 - Each refused model request adds a `DENY` line. Past 10 at once and then 10 a second, refusals with no known session key share one `DENY suppressed=` line a second. The proxy's refusals with no key share one `proxy: DENY suppressed=` line a second.
 - Ctrl-C, or SIGTERM, stops the gateway within 10 s. It closes every listener and the idle model-API connections at once, gives model requests in flight up to 10 s, then cuts what is left, tunnels included. It writes a `stop` record to the audit log.
-- Run one `serve` per socket path. A second `serve` on a Unix socket path that a running gateway serves stops with `<path> is in use: another listener serves it`, and leaves that socket alone.
+- Run one `serve` per socket path. A second `serve` on a Unix socket path that a running gateway serves stops with `<path> is in use: another listener serves it`, and leaves that socket alone. Two cases still get past this check. Two `serve`s that start at once on one stale socket can both replace it. On macOS, a running gateway whose connection backlog is full looks stale, so a second `serve` takes its socket. Both are open bug [#119](https://github.com/dbabi/agent-gateway/issues/119), which milestone 5 fixes.
 
 These are the base URLs for any client:
 
@@ -211,7 +217,7 @@ env -i HOME="$PWD/.run/home" PATH="$PATH" TERM="$TERM" \
 | `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_UPDATES` | Claude Code skips its update checks and other calls outside the model API. On the host, those calls would not go through the gateway. |
 | `--model claude-opus-5-5` | A model on the built-in model allowlist. A model that is not on it gets 403 `model`. `policy.models` replaces the allowlist ([Configuration](Configuration.md#models)). |
 
-- On its first request, Claude Code sends betas that are not on the gateway's list. Each gets 400 `beta_header`, and Claude Code sends the request again without it. The `DENY ... what=beta_header` lines in the gateway's log are expected ([FAQ](FAQ.md#why-does-claude-code-get-400-for-betas-then-retry)).
+- On its first request, Claude Code sends betas that are not on the gateway's list. Claude Code 2.1.333 sends 4: `per-turn-control-2026-07-01`, `mid-conversation-tool-changes-2026-07-01`, `thinking-token-count-2026-05-13` and `advanced-tool-use-2025-11-20`. Each gets 400 `beta_header`, and Claude Code sends the request again without it. The `DENY ... what=beta_header` lines in the gateway's log are expected ([FAQ](FAQ.md#why-does-claude-code-get-400-for-betas-then-retry)). In milestone 6, [#126](https://github.com/dbabi/agent-gateway/issues/126) admits each of the 4 with its fields, or refuses it with a written reason.
 - Leave out `-p "Say hi"` for an interactive session.
 - To work in a project, run the same command from the project's directory, with full paths for `HOME` and the key file.
 
@@ -272,11 +278,11 @@ Codex prints a header when it starts. Its `provider:` line must say `gw`. Any ot
 tail -n 2 .run/audit.jsonl
 ```
 
-After step 7, the last two records are Codex's last request, which passed, and its end:
+After step 7, the last two records are Codex's last request, which passed, and its end. These two are from the saved end-to-end run [results/e2e-cli/20261201T084123Z/](../../results/e2e-cli/20261201T084123Z/), whose session is named `e2e`:
 
 ```json
-{"body":{"len":40032,"sha256":"0a450c0d28588bfe2e655b2c9130279d22eee086869a7a586c51bed3b3b9e034"},"decision":"allow","endpoint":"/v1/responses","id":"gw_5a01d9b13eeccfe0","model":"gpt-5.5","server_tools":null,"session":"agent-1","stream":true,"ts":"2026-11-30T06:31:56.797Z","type":"llm","vendor":"openai"}
-{"bytes":1869,"id":"gw_5a01d9b13eeccfe0","ms":3,"outcome":"ok","session":"agent-1","status":200,"ts":"2026-11-30T06:31:56.799Z","type":"llm_end"}
+{"body":{"len":46502,"sha256":"d8967d563950aadf84a838f763940c8e2ca520fbc116f73745e5a26251fcaaa5"},"decision":"allow","endpoint":"/v1/responses","id":"gw_e86f106d1dc79079","model":"gpt-5.5","prev":"a5331d47be9f64cc961397e901e14944ab6f260347fd773b0ea3507a3fc4768c","seq":14,"server_tools":null,"session":"e2e","stream":true,"ts":"2026-12-01T08:41:23.555Z","type":"llm","vendor":"openai"}
+{"bytes":1869,"id":"gw_e86f106d1dc79079","ms":3,"outcome":"ok","prev":"8ba5c6ca65e17ea7d24596400e162fa96d9b203fa17a821fdc2c8837f07843e1","seq":15,"session":"e2e","status":200,"ts":"2026-12-01T08:41:23.557Z","type":"llm_end"}
 ```
 
 - The records of one request share its `id`.
@@ -290,7 +296,7 @@ After step 7, the last two records are Codex's last request, which passed, and i
 The agent runs in a container with `--network none`. Its only ways out are two Unix sockets in a shared volume: the gateway's and the proxy's.
 A forwarder inside the container puts both sockets on the container's loopback, where the CLIs expect them.
 
-[scripts/docker-quickstart.sh](../../scripts/docker-quickstart.sh) runs these steps with fake keys and the stand-in upstream. It ran in a Lima VM (a Linux VM on the Mac) with Ubuntu 24.04 and Docker 29.1.3. [Testing](Testing.md#docker-quickstart-run-scriptsdocker-quickstartsh) has the results. With real keys, these steps have not run yet ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
+[scripts/docker-quickstart.sh](../../scripts/docker-quickstart.sh) runs these steps with fake keys and the stand-in upstream. The saved run is from a Lima VM (a Linux VM on the Mac) with Ubuntu 24.04 and its `docker.io` package. CI's `docker` job also runs the script on `ubuntu-26.04`, on each push to `main`, with the stand-in's own image and Claude Code 2.1.333. Its outputs stay CI artifacts until [#111](https://github.com/dbabi/agent-gateway/issues/111) copies them under `results/ci/`. [Testing](Testing.md#docker-quickstart-run-scriptsdocker-quickstartsh) has the results. With real keys, these steps have not run yet ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
 
 What you need:
 
@@ -309,7 +315,7 @@ docker build -t agent-gateway-agent -f examples/docker/Dockerfile.agent examples
 | Image | What is in it |
 |---|---|
 | `agent-gateway` | The static `agent-gateway` binary and CA roots, `FROM scratch`, run as uid 10001. |
-| `agent-gateway-agent` | Claude Code 2.1.332 and curl on `node:22-slim`, and the `agent-gateway` binary for its `forward` command. It runs as uid 10002. |
+| `agent-gateway-agent` | Claude Code 2.1.333 and curl on `node:22-slim`, and the `agent-gateway` binary for its `forward` command. It runs as uid 10002. |
 
 ### Step 2: mint a session key and write the config
 
@@ -370,7 +376,7 @@ docker run --rm --network none --group-add 10001 \
 ```
 
 This is the measured command. `--dangerously-skip-permissions` lets Claude Code run `echo hi` without asking, inside a container that is thrown away afterwards.
-For an interactive session, use `docker run --rm -it`, and end the command with `claude`, as in the [README](../../README.md#quickstart-next-to-docker).
+For an interactive session, use `docker run --rm -it`, and end the command with `claude`, as in the [README](../../README.md#next-to-docker-an-agent-with-no-network).
 
 | Flag | What it does |
 |---|---|
@@ -468,7 +474,7 @@ pip install <package>
 - The proxy checks the TLS server name (SNI) that the tool sends first in the tunnel. A tool that sends none, or another name, gets 403 `sni_mismatch` inside the tunnel.
 - A tunnel closes when no byte has moved either way for `caps.proxy_idle_s`, 300 seconds by default ([Configuration](Configuration.md#caps)). A long download is not idle, even when the tool sends nothing while it runs.
 
-The measured probes used curl, through the proxy to the stand-in upstream in place of a registry ([Testing](Testing.md#probes)). npm and pip have not run through the proxy against the real registries yet. They take the session key from `HTTPS_PROXY` in the same way ([DECISIONS.md](../../DECISIONS.md), decision 8).
+The measured probes used curl, through the proxy to the stand-in upstream in place of a registry ([Testing](Testing.md#probes)). npm and pip have not run through the proxy against the real registries yet. That run is step 7 of the owner's run with real keys ([#21](https://github.com/dbabi/agent-gateway/issues/21), [PLAN.md, Needs you](../design/PLAN.md#needs-you), item 1), which adds Go modules, and expects 403 `not_allowlisted` for `github.com:443`. The tools take the session key from `HTTPS_PROXY` in the same way ([DECISIONS.md](../../DECISIONS.md), decision 8).
 
 ## What a refusal looks like
 
@@ -484,17 +490,17 @@ curl -si http://127.0.0.1:18120/anthropic/v1/messages \
   -d '{"model":"claude-opus-5-5","max_tokens":10,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://example.com/a.png"}}]}]}'
 ```
 
-The answer:
+The answer, from a run with the [stand-in config](#no-real-keys-use-the-stand-in-upstream) ([results/docs/wiki-v1/samples.txt](../../results/docs/wiki-v1/samples.txt)):
 
 ```
 HTTP/1.1 403 Forbidden
-Agent-Gateway-Denial: what=url_field id=gw_4e3789b0d8df19e8
+Agent-Gateway-Denial: what=url_field id=gw_922d3749386fa2a6
 Content-Length: 229
 Content-Type: application/json
 X-Should-Retry: false
-Date: Mon, 30 Nov 2026 06:07:04 GMT
+Date: Tue, 01 Dec 2026 20:24:06 GMT
 
-{"agent_gateway":{"id":"gw_4e3789b0d8df19e8","ptr":"/messages/0/content/0/source/url","what":"url_field"},"error":{"message":"agent-gateway url_field at /messages/0/content/0/source/url","type":"permission_error"},"type":"error"}
+{"agent_gateway":{"id":"gw_922d3749386fa2a6","ptr":"/messages/0/content/0/source/url","what":"url_field"},"error":{"message":"agent-gateway url_field at /messages/0/content/0/source/url","type":"permission_error"},"type":"error"}
 ```
 
 | Part | What it tells you |
@@ -508,14 +514,14 @@ Date: Mon, 30 Nov 2026 06:07:04 GMT
 The gateway's log gets one line, and the audit log one record, with the same `id`:
 
 ```
-2026/11/30 06:07:04 DENY gw_4e3789b0d8df19e8 status=403 what=url_field ptr=/messages/0/content/0/source/url
+2026/12/01 20:24:06 DENY gw_922d3749386fa2a6 status=403 what=url_field ptr=/messages/0/content/0/source/url
 ```
 
 ```json
-{"decision":"deny","endpoint":"/v1/messages","id":"gw_4e3789b0d8df19e8","ptr":"/messages/0/content/0/source/url","session":"agent-1","status":403,"ts":"2026-11-30T06:07:04.808Z","type":"llm","vendor":"anthropic","what":"url_field"}
+{"decision":"deny","endpoint":"/v1/messages","id":"gw_922d3749386fa2a6","prev":"18501f4c8787f113d96072b919288ea581dc6f512690704d9c07d5685e0c8cb7","ptr":"/messages/0/content/0/source/url","seq":4,"session":"agent-1","status":403,"ts":"2026-12-01T20:24:06.043Z","type":"llm","vendor":"anthropic","what":"url_field"}
 ```
 
-To find the record of a refusal, search the audit log for its id: `grep gw_4e3789b0d8df19e8 .run/audit.jsonl`.
+To find the record of a refusal, search the audit log for its id: `grep gw_922d3749386fa2a6 .run/audit.jsonl`.
 
 ### In the CLIs
 
@@ -528,22 +534,16 @@ ERROR: unexpected status 403 Forbidden: agent-gateway server_tool at /tools/8/ty
 
 The full output is in [results/e2e-cli/20261130T014252Z-codex-tool_search-refused/](../../results/e2e-cli/20261130T014252Z-codex-tool_search-refused/).
 
-Claude Code 2.1.332 shows a 403 as a failed login, then the message. Here the model is not on the model allowlist:
-
-```
-Failed to authenticate. API Error: 403 agent-gateway model at /model
-```
-
-The text after `API Error:` names what was refused.
+No saved run holds Claude Code's output for a refusal. In the end-to-end runs it retries past each `beta_header` refusal, and prints only its reply ([results/e2e-cli/20261201T084123Z/claude.out](../../results/e2e-cli/20261201T084123Z/claude.out)).
 
 ### Refusals you may meet first
 
 | `what` | Status | Cause | What to do |
 |---|---|---|---|
-| `session` | 401 | No session key, or one that is not in the config. | Send the session key as the API key. After you edit the config, restart `serve`. |
+| `session` | 401 | No session key, or one that matches no live session. | Send the session key as the API key. To add a session to the config file, edit it, run `check`, and send `serve` a `SIGHUP`, as in [step 3](#step-3-write-a-config). Do not restart `serve` for it: a restart drops every session the admin socket added. |
 | `beta_header` | 400 | A beta that is not on the gateway's list. | Nothing: Claude Code retries without it. `policy.extra_betas` forwards one more. |
 | `model` | 403 | A model that is not on the model allowlist. | Pick a model on it, or set `policy.models`. |
-| `server_tool` | 403 | A tool the vendor runs, such as web search. | Turn the tool off in the agent, or add its family to `policy.server_tools`. MCP opens only through `policy.mcp_servers`, for Anthropic. OpenAI's `mcp` tool stays refused. |
+| `server_tool` | 403 | A tool the vendor runs, such as web search. | Turn the tool off in the agent, or add its family to `policy.server_tools`. To open it for one session only, add it to a policy in [`policies`](Configuration.md#policies) that the session names ([#16](https://github.com/dbabi/agent-gateway/issues/16)). MCP opens only through `policy.mcp_servers`, for Anthropic. OpenAI's `mcp` tool stays refused. |
 | `url_field` | 403 | An image or a PDF named by URL, or a file id. The vendor would fetch it. | Send the bytes in the request. `policy.url_images` and `policy.url_documents` open URL images and URL PDFs. File ids stay refused. |
 | `canary` | 403 | The request's body or forwarded headers carry the session key or a decoy. A tool's output that printed the agent's environment is enough. | Find out where the agent read it. |
 | `upstream_key` | 502 | The gateway has no real key for that vendor. | Set the key in the gateway's environment, and restart `serve`. |
@@ -575,10 +575,19 @@ Connection: close
 | `plain_http` | 405 | A request that is not `CONNECT`. |
 | `session_conns` | 429 | The session already has 32 tunnels open, the default `caps.session_conns`. |
 | `sni_mismatch` | 403 | The tunnel's first record is not a TLS ClientHello whose server name is the CONNECT host, or the second ClientHello after a HelloRetryRequest is not. |
+| `wrong_session` | 403 | On a session's own `proxy.sock`, another session's key or canary ([#82](https://github.com/dbabi/agent-gateway/issues/82)). |
+| `resolve_failed` | 502 | The name does not resolve (`what=no_such_name`), or the resolver failed (`what=unavailable`). |
+| `dial_failed` | 502 | No checked address took the connection within 10 s (`what=timeout`), the last one refused it (`what=refused`), or the dial failed otherwise (`what=blocked`). |
+| `too_many_conns` | 503 | The proxy's `caps.max_conns` slots are full. Two sessions at 32 tunnels each fill the default 64: open bug [#117](https://github.com/dbabi/agent-gateway/issues/117), which milestone 5 fixes. Until then, set `caps.max_conns` to at least the number of sessions times `session_conns`. |
+| `audit_unavailable` | 503 | The audit log could not take the tunnel's record, so no tunnel opens. |
 
-Most tools show only the status. curl prints `CONNECT tunnel failed, response 403`, and npm prints `npm error code E403`. An `sni_mismatch` comes inside the tunnel, after its 200, so a TLS tool shows only a failed handshake: curl exits 35 with a TLS error. The proxy writes each refusal to the audit log, as a `connect` record with `"decision":"deny"`.
+[How It Works](How-It-Works.md#the-connect-proxy) gives the step that sends each code, and [ARCHITECTURE.md, section 2.4](../design/ARCHITECTURE.md#24-connect-proxy) lists them all.
+
+With `-w '%{http_connect}'`, curl prints the status, as the probes in [Part 2](#step-5-optional-check-that-the-agent-has-no-other-way-out) do. An `sni_mismatch` comes inside the tunnel, after its 200, so a TLS tool shows only a failed handshake: curl exits 35 with a TLS error ([results/egress/sni/probes.txt](../../results/egress/sni/probes.txt)). npm and pip have not run through the proxy yet ([#21](https://github.com/dbabi/agent-gateway/issues/21)). The proxy writes each refusal to the audit log, as a `connect` record with `"decision":"deny"`.
 
 ## If a step fails
+
+[ARCHITECTURE.md, failure modes](../design/ARCHITECTURE.md#13-failure-modes) lists each failure of the gateway, what users see, and how to recover. These are the messages you may meet first:
 
 | Message | What to do |
 |---|---|
@@ -597,3 +606,6 @@ Most tools show only the status. curl prints `CONNECT tunnel failed, response 40
 - [Security Model](Security-Model.md): what the gateway protects, its known limits, and [advice for testers](Security-Model.md#advice-for-testers). Read it before you rely on the gateway.
 - [How It Works](How-It-Works.md): each step of a request, a reply and a tunnel.
 - [Testing](Testing.md): how the end-to-end and Docker runs were measured, and how to run them yourself.
+- [Roadmap](Roadmap.md): the milestones to v1.0.0, and what each one adds.
+- [docs/design/ARCHITECTURE.md](../design/ARCHITECTURE.md): the v1 design, with its security model (section 12) and failure modes (section 13). [docs/design/PLAN.md](../design/PLAN.md) has the milestones' gates and the steps that need the repo owner.
+- [docs/THREAT-MODEL.md](../THREAT-MODEL.md): what the gateway protects, from whom, and the test behind each check.

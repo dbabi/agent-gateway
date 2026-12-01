@@ -1,0 +1,18 @@
+# bash scripts/check.sh > out 2>&1; echo $?   (exit 0, no pipe, so the exit status is the script's; 38 s from start to end)
+# branch issue-145-wiki-v1 on origin/main 7a08f4a, with this change's docs/wiki and results/docs/wiki-v1 files, as committed,
+# after the review's fixes to Roadmap, FAQ, How It Works and Security Model
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages { 22.02 21.36 19.11 } before and { 28.87 23.29 19.91 } after
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	20.624s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.681s
+ok  	github.com/dbabi/agent-gateway/docs	2.726s
+ok  	github.com/dbabi/agent-gateway/internal/audit	7.502s
+ok  	github.com/dbabi/agent-gateway/internal/canary	9.072s
+ok  	github.com/dbabi/agent-gateway/internal/config	2.290s
+ok  	github.com/dbabi/agent-gateway/internal/egress	16.985s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	34.332s
+ok  	github.com/dbabi/agent-gateway/internal/metrics	4.175s
+ok  	github.com/dbabi/agent-gateway/internal/schema	10.278s
+ok  	github.com/dbabi/agent-gateway/internal/session	4.718s
+shellcheck: ok

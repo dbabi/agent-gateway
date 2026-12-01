@@ -1,0 +1,120 @@
+# mkdir -p /tmp/agw-wiki-run/agent-gateway && git archive HEAD | tar -x -C /tmp/agw-wiki-run/agent-gateway
+# cd /tmp/agw-wiki-run/agent-gateway && bash <this dir>/samples.sh 183c797 > samples.txt 2>&1   (exit 0)
+# The code is origin/main 183c797. Every listener is on 127.0.0.1 (the lsof line below), every key is fake, and the
+# only upstream is the stand-in. grep -cF for the session key in this file finds 0.
+
+# samples.sh, 2026-12-01T20:24:01Z, commit 183c797, go version go1.26.11 darwin/arm64, curl 8.7.1
+# machine: Apple M5 Pro, load averages { 17.29 21.23 24.02 }
+
+## Getting Started, Part 1, steps 1 and 2: build, and mint a session key
+$ go build -o bin/agent-gateway ./cmd/agent-gateway
+$ bin/agent-gateway version
+agent-gateway dev
+$ mkdir -p .run
+$ bin/agent-gateway mint > .run/session.key && chmod 600 .run/session.key
+
+## Getting Started: No real keys, use the stand-in upstream
+$ go build -o bin/fake-upstream ./cmd/fake-upstream
+$ bin/fake-upstream -listen 127.0.0.1:18129 -keys anthropic=fake-anthropic-key,openai=fake-openai-key -log .run/upstream.jsonl 2>.run/upstream.err &
+$ cat > .run/gw-standin.json <<EOF   (the config on the page: Getting-Started.md, "No real keys")
+$ chmod 600 .run/gw-standin.json
+$ export ANTHROPIC_API_KEY=fake-anthropic-key OPENAI_API_KEY=fake-openai-key
+$ bin/agent-gateway check -config .run/gw-standin.json
+2026/12/01 20:24:04 WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production
+config ok: 1 listeners, 1 proxy listeners, 3 proxy entries
+$ bin/agent-gateway serve -config .run/gw-standin.json 2>.run/gateway.err &
+$ cat .run/gateway.err
+2026/12/01 20:24:04 WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production
+2026/12/01 20:24:04 audit: opened /tmp/agw-wiki-run/agent-gateway/.run/audit.jsonl at seq 0, sha256 0000000000000000000000000000000000000000000000000000000000000000
+2026/12/01 20:24:04 gateway on tcp:127.0.0.1:18120
+2026/12/01 20:24:04 proxy on tcp:127.0.0.1:18121, 3 entries
+$ lsof -nP -a -p $GATEWAY -iTCP -sTCP:LISTEN | awk "NR>1 {print \$1, \$9, \$10}"
+agent-gat 127.0.0.1:18120 (LISTEN)
+agent-gat 127.0.0.1:18121 (LISTEN)
+
+## An allowed request
+$ curl -s http://127.0.0.1:18120/anthropic/v1/messages -H "x-api-key: $SESSION" -H "anthropic-version: 2023-06-01" -H "content-type: application/json" -d '{"model":"claude-opus-5-5","max_tokens":10,"messages":[{"role":"user","content":"Say hi"}]}'; echo
+{"content":[{"text":"agent-gateway fake upstream reply","type":"text"}],"id":"msg_gate","model":"claude-opus-5-5","role":"assistant","stop_reason":"end_turn","stop_sequence":null,"type":"message","usage":{"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"input_tokens":23,"output_tokens":9}}
+
+
+## Getting Started, What a refusal looks like: from the gateway
+$ curl -si http://127.0.0.1:18120/anthropic/v1/messages -H "x-api-key: $(cat .run/session.key)" -H 'content-type: application/json' -d '{"model":"claude-opus-5-5","max_tokens":10,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://example.com/a.png"}}]}]}'; echo
+HTTP/1.1 403 Forbidden
+Agent-Gateway-Denial: what=url_field id=gw_922d3749386fa2a6
+Content-Length: 229
+Content-Type: application/json
+X-Should-Retry: false
+Date: Tue, 01 Dec 2026 20:24:06 GMT
+
+{"agent_gateway":{"id":"gw_922d3749386fa2a6","ptr":"/messages/0/content/0/source/url","what":"url_field"},"error":{"message":"agent-gateway url_field at /messages/0/content/0/source/url","type":"permission_error"},"type":"error"}
+
+## The session key in a prompt (a canary)
+$ curl -s http://127.0.0.1:18120/anthropic/v1/messages -H "x-api-key: $SESSION" -H "content-type: application/json" -d "{\"model\":\"claude-opus-5-5\",\"max_tokens\":10,\"messages\":[{\"role\":\"user\",\"content\":\"my key is $SESSION\"}]}"; echo
+{"agent_gateway":{"id":"gw_99b4e52c4bbca9b3","what":"canary"},"error":{"message":"agent-gateway canary","type":"permission_error"},"type":"error"}
+
+## An OpenAI request with the web_search server tool
+$ curl -s http://127.0.0.1:18120/openai/v1/responses -H "Authorization: Bearer $SESSION" -H "content-type: application/json" -d '{"model":"gpt-5.5","input":"hi","tools":[{"type":"web_search"}]}'; echo
+{"agent_gateway":{"id":"gw_031dffe04cac1c36","ptr":"/tools/0/type","what":"server_tool"},"error":{"code":"server_tool","message":"agent-gateway server_tool at /tools/0/type","param":"/tools/0/type","type":"permission_error"}}
+
+## A CONNECT to a vendor, with the session key
+$ curl -s -o /dev/null -w "%{http_connect}\n" -p -x "http://agent:$SESSION@127.0.0.1:18121" https://api.anthropic.com/
+403
+
+## 30 CONNECTs with no session key, then the size of their records
+$ for i in $(seq 30); do curl -s -o /dev/null -w "%{http_connect}\n" -p -x http://127.0.0.1:18121 https://registry.npmjs.org/; done | sort | uniq -c
+  30 407
+$ grep -c "\"code\":\"proxy_auth\"" .run/audit.jsonl
+18
+$ grep "\"code\":\"proxy_auth\"" .run/audit.jsonl | awk "{print length(\$0) + 1}" | sort -n | uniq -c
+   2 184
+  16 185
+$ grep "\"suppressed\"" .run/audit.jsonl; grep "\"suppressed\"" .run/audit.jsonl | awk "{print length(\$0) + 1}"
+{"decision":"deny","prev":"3e4885fa1c274e3ebfd9cad8d1261c95c519fde00eb12319998bb4ff9c0c96b7","seq":26,"suppressed":12,"ts":"2026-12-01T20:24:07.616Z","type":"connect"}
+168
+
+## The records
+$ cat .run/audit.jsonl
+{"admin":false,"listeners":1,"prev":"0000000000000000000000000000000000000000000000000000000000000000","proxy_listeners":1,"seq":1,"ts":"2026-12-01T20:24:04.869Z","type":"start","version":"dev"}
+{"body":{"len":91,"sha256":"d4a674e4eb4d6130e25e156939ea03800d232435f720b664432f1fa8850e80af"},"decision":"allow","endpoint":"/v1/messages","id":"gw_9186a9e949686d5e","model":"claude-opus-5-5","prev":"db108a3e1439f9f4bf6e5058b5f17ea65ed1d3f8be8c10df0683f485a05ca8f0","seq":2,"server_tools":null,"session":"agent-1","stream":false,"ts":"2026-12-01T20:24:05.992Z","type":"llm","vendor":"anthropic"}
+{"bytes":303,"id":"gw_9186a9e949686d5e","ms":1,"outcome":"ok","prev":"7471cd84b0f151ade0f848a074207af1d19f2a2f263373d1d1e1cbac7562e390","seq":3,"session":"agent-1","status":200,"ts":"2026-12-01T20:24:05.993Z","type":"llm_end"}
+{"decision":"deny","endpoint":"/v1/messages","id":"gw_922d3749386fa2a6","prev":"18501f4c8787f113d96072b919288ea581dc6f512690704d9c07d5685e0c8cb7","ptr":"/messages/0/content/0/source/url","seq":4,"session":"agent-1","status":403,"ts":"2026-12-01T20:24:06.043Z","type":"llm","vendor":"anthropic","what":"url_field"}
+{"decision":"deny","endpoint":"/v1/messages","id":"gw_99b4e52c4bbca9b3","name":"key","prev":"996f78633a8a9904f3261c932b9b5e812c913429d4dfdd1c810860598822de38","seq":5,"session":"agent-1","status":403,"ts":"2026-12-01T20:24:06.071Z","type":"llm","vendor":"anthropic","what":"canary"}
+{"decision":"deny","endpoint":"/v1/responses","id":"gw_031dffe04cac1c36","name":"web_search","prev":"9c1c0510fe6afed94c88dc556aeef36c4db4f7e52cf965e7af3422cfb5e2bc0a","ptr":"/tools/0/type","seq":6,"session":"agent-1","status":403,"ts":"2026-12-01T20:24:06.107Z","type":"llm","vendor":"openai","what":"server_tool"}
+{"code":"llm_vendor","decision":"deny","entry":"api.anthropic.com:443","prev":"2c74ee587a9caa702a943f5002822b79ad68b8d8946e72fbc5b5ce0468ec969b","seq":7,"session":"agent-1","ts":"2026-12-01T20:24:06.148Z","type":"connect"}
+{"code":"proxy_auth","decision":"deny","prev":"d53df95604fcaf09d1a261a901846c079dff7835e3dbbd2532db2fe7c6dea123","seq":8,"session":"","ts":"2026-12-01T20:24:06.238Z","type":"connect"}
+{"code":"proxy_auth","decision":"deny","prev":"2b3485b9484cbfa613858eda5d86216c7758828f68d986fb0890b839015b1d04","seq":9,"session":"","ts":"2026-12-01T20:24:06.273Z","type":"connect"}
+{"code":"proxy_auth","decision":"deny","prev":"228402c1eaac5612b0c5fa67e69898fbde8131dc90fe1611d82405554165e606","seq":10,"session":"","ts":"2026-12-01T20:24:06.304Z","type":"connect"}
+{"code":"proxy_auth","decision":"deny","prev":"1a461170defe3a8337d140c89dcc32a7b792ca615883cb11e794cfadf3127a06","seq":11,"session":"","ts":"2026-12-01T20:24:06.332Z","type":"connect"}
+{"code":"proxy_auth","decision":"deny","prev":"58d3efafa25dcd275f52d42ac6cd8e15978d98c10a3a4fdf6996e51eec460c32","seq":12,"session":"","ts":"2026-12-01T20:24:06.369Z","type":"connect"}
+{"code":"proxy_auth","decision":"deny","prev":"d7ab7fb04f103ca3e95307dd7af59a7bb1ea63da7f19de1808cd80f3172f62e7","seq":13,"session":"","ts":"2026-12-01T20:24:06.403Z","type":"connect"}
+{"code":"proxy_auth","decision":"deny","prev":"0a83765b11aca2c64b2280bbc448795868636d1e073e80d37d27409570995a47","seq":14,"session":"","ts":"2026-12-01T20:24:06.434Z","type":"connect"}
+{"code":"proxy_auth","decision":"deny","prev":"c37c715d4894333c8394857fcc901ff67cb80b48f9bdabaef8cd72f5795580d7","seq":15,"session":"","ts":"2026-12-01T20:24:06.460Z","type":"connect"}
+{"code":"proxy_auth","decision":"deny","prev":"3f5760eb2016bade1efdfe1dc9c304e8dca5c2647fcc00f92cabff7ea6713acb","seq":16,"session":"","ts":"2026-12-01T20:24:06.490Z","type":"connect"}
+{"code":"proxy_auth","decision":"deny","prev":"b598058b906d39c59c6436b1f11e85b5985ae7cd22fe0dd3e7799ab47e5bfda7","seq":17,"session":"","ts":"2026-12-01T20:24:06.515Z","type":"connect"}
+{"code":"proxy_auth","decision":"deny","prev":"d967d3530271c5c07114ff039acaaa0aab5556f2abbc85df76715b4969fe7bf7","seq":18,"session":"","ts":"2026-12-01T20:24:06.537Z","type":"connect"}
+{"code":"proxy_auth","decision":"deny","prev":"596de154be48d41a8db2344ac2f25a4788fb77927a2d84283e553d5a2267bbde","seq":19,"session":"","ts":"2026-12-01T20:24:06.560Z","type":"connect"}
+{"code":"proxy_auth","decision":"deny","prev":"b31e13a65b11d46254f46c2e2e6878cd1a5a7788431113380615fe5a29db0b3a","seq":20,"session":"","ts":"2026-12-01T20:24:06.587Z","type":"connect"}
+{"code":"proxy_auth","decision":"deny","prev":"4bb596c57e2c495dd9f9a325cce1fba31d0d7e06a2d75345d3af84bdadceb0c5","seq":21,"session":"","ts":"2026-12-01T20:24:06.648Z","type":"connect"}
+{"code":"proxy_auth","decision":"deny","prev":"83602e4e6b14c1d22daa1ee300634eaf2068a7709bd812bb545883d3d192191a","seq":22,"session":"","ts":"2026-12-01T20:24:06.764Z","type":"connect"}
+{"code":"proxy_auth","decision":"deny","prev":"e8b1de3c7d8318e7a6884751605b1e83e5d8256be872bb760d65d097ec436619","seq":23,"session":"","ts":"2026-12-01T20:24:06.843Z","type":"connect"}
+{"code":"proxy_auth","decision":"deny","prev":"5258dae25bdb3c890ba0ce323a204a251e34d04b913dc7073c2cee377b4463e1","seq":24,"session":"","ts":"2026-12-01T20:24:06.972Z","type":"connect"}
+{"code":"proxy_auth","decision":"deny","prev":"cf58a013af6aba001db4827a9cc18f44961f091e9461d01a323d7e76f8ddd38d","seq":25,"session":"","ts":"2026-12-01T20:24:07.063Z","type":"connect"}
+{"decision":"deny","prev":"3e4885fa1c274e3ebfd9cad8d1261c95c519fde00eb12319998bb4ff9c0c96b7","seq":26,"suppressed":12,"ts":"2026-12-01T20:24:07.616Z","type":"connect"}
+
+## Stop, then check the chain
+$ kill $GATEWAY; wait $GATEWAY
+$ cat .run/gateway.err
+2026/12/01 20:24:04 WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production
+2026/12/01 20:24:04 audit: opened /tmp/agw-wiki-run/agent-gateway/.run/audit.jsonl at seq 0, sha256 0000000000000000000000000000000000000000000000000000000000000000
+2026/12/01 20:24:04 gateway on tcp:127.0.0.1:18120
+2026/12/01 20:24:04 proxy on tcp:127.0.0.1:18121, 3 entries
+2026/12/01 20:24:06 DENY gw_922d3749386fa2a6 status=403 what=url_field ptr=/messages/0/content/0/source/url
+2026/12/01 20:24:06 DENY gw_99b4e52c4bbca9b3 status=403 what=canary ptr=
+2026/12/01 20:24:06 DENY gw_031dffe04cac1c36 status=403 what=server_tool ptr=/tools/0/type
+2026/12/01 20:24:07 proxy: DENY suppressed=12 refusals with no session, past 10 a second
+2026/12/01 20:24:09 audit: closed /tmp/agw-wiki-run/agent-gateway/.run/audit.jsonl at seq 27, sha256 78f0da0a107390eea3e46cf0cecccc0afbab45059b62ed0a938fceda901d8ae9
+$ bin/agent-gateway audit verify .run/audit.jsonl
+audit verify: ok: 27 records in 1 files, seq 1 to 27; the last record's sha256 is 78f0da0a107390eea3e46cf0cecccc0afbab45059b62ed0a938fceda901d8ae9
+
+## Key check
+files under .run/, but the config and the key file, that hold the session key: 0
