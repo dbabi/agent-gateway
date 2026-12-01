@@ -19,6 +19,7 @@ This page lists every field, with its type, its default and the check that refus
 | A policy per session | Built: [`policies`](#policies) names more policies, and a session in the config file, or one the admin socket adds, may name one of them ([#16](https://github.com/dbabi/agent-gateway/issues/16)). Every other session gets `policy`. |
 | Sessions added while the gateway runs, with a time limit | Built, on Linux: the [admin socket](#the-admin-socket) adds, revokes and lists sessions, each with an optional TTL ([#15](https://github.com/dbabi/agent-gateway/issues/15)). Added sessions live in memory only. |
 | Sockets of each added session's own, which take only its key | Built, on Linux: with [`session_dir`](#session-sockets-session_dir-and-relay_uids), each session the admin socket adds gets its own `gw.sock` and `proxy.sock` ([#82](https://github.com/dbabi/agent-gateway/issues/82)). |
+| Prometheus metrics | Built: [`metrics_listen`](#metrics-metrics_listen) serves them on a Unix socket or a loopback port ([#18](https://github.com/dbabi/agent-gateway/issues/18)). |
 
 ## Write and check a config
 
@@ -59,7 +60,7 @@ Run the steps below in that directory, on the machine that will run the gateway.
    ```
 
 [Getting Started](Getting-Started.md) then points Claude Code and Codex at the gateway, and adds the proxy.
-The [README](../../README.md#config) shows a config with every top-level field except `deny_prefixes`, `unsafe_test_hosts` and the four of the admin socket and the session sockets (`admin_listen`, `admin_uids`, `session_dir` and `relay_uids`), which a paragraph under it names. It shows only some of the fields inside them.
+The [README](../../README.md#config) shows a config with every top-level field except `deny_prefixes`, `unsafe_test_hosts`, `metrics_listen` and the four of the admin socket and the session sockets (`admin_listen`, `admin_uids`, `session_dir` and `relay_uids`), which a paragraph under it names. It shows only some of the fields inside them.
 [examples/docker/gw.json](../../examples/docker/gw.json) is the config the Docker quickstart uses.
 
 ### What `check` tells you
@@ -86,7 +87,7 @@ Run `check` on the new file first: a reload that fails is refused.
 - The sessions the admin socket added stay, with their own sockets, and so do the tombs.
 - A config session that the file still holds, with the same key, canaries and policy, stays as it is. One whose canaries or policy change and whose key stays is served on: its key still works, under the policy the file names now, what it has in flight counts against its caps, and the canaries the file drops stay in a tomb.
 - One that the file drops, or gives a new key, ends, as a revoke ends an added session: its old key is refused at once, and its tomb keeps its values taken, and forbidden in the audit log, for an hour. A request of the old key whose body is still coming is refused once the body is in, with 401 `session`. On a shared listener, its streams and tunnels in flight run on: for a leaked key, restart `serve` too ([FAQ](FAQ.md#what-if-an-agent-leaks-its-session-key)).
-- Everything else needs a restart: `listen`, `proxy_listen`, `socket_mode`, `audit_log`, `audit_max_bytes`, `audit_keep`, `upstreams` (a new key in a `key_file` too), `unsafe_test_hosts`, `deny_prefixes`, `proxy.nat64_prefixes`, `proxy.require_session`, `admin_listen`, `admin_uids`, `session_dir`, `relay_uids`, `caps.max_conns`, `caps.session_sockets_conns` and `policies`. A session the admin socket added keeps the policy it was added with, so a reload that changed a named policy would leave it the old one under the same name.
+- Everything else needs a restart: `listen`, `proxy_listen`, `metrics_listen`, `socket_mode`, `audit_log`, `audit_max_bytes`, `audit_keep`, `upstreams` (a new key in a `key_file` too), `unsafe_test_hosts`, `deny_prefixes`, `proxy.nat64_prefixes`, `proxy.require_session`, `admin_listen`, `admin_uids`, `session_dir`, `relay_uids`, `caps.max_conns`, `caps.session_sockets_conns` and `policies`. A session the admin socket added keeps the policy it was added with, so a reload that changed a named policy would leave it the old one under the same name.
 
 A reload is all or nothing.
 A file that fails a check, that changes a field only a restart applies, or whose sessions use a name the admin socket added, or a value of an added session or a tomb, is refused whole, and the config before it stays.
@@ -104,6 +105,7 @@ Limits:
 |---|---|---|---|
 | `listen` | list of strings | none: at least one is required, unless `admin_listen` is set | Where the model API listens. The model API is the set of HTTP endpoints for model requests, under `/anthropic` and `/openai`. |
 | `proxy_listen` | list of strings | `[]`: no proxy | Where the CONNECT proxy listens |
+| `metrics_listen` | list of strings | `[]`: no metrics | Where the [Prometheus metrics](#metrics-metrics_listen) are served |
 | `socket_mode` | string | `"0600"` | The file mode of each Unix socket |
 | `audit_log` | string | none: required | The path of the audit log |
 | `audit_max_bytes` | integer | `0`: the log never rotates | The most bytes one audit file holds before the log rotates |
@@ -147,7 +149,7 @@ The check refuses every other entry:
 | `unix:/run/agent-gateway/gw.sock\u0000x` | A NUL in the path. A bind reads the path only up to the NUL, so it would bind `/run/agent-gateway/gw.sock`. | `config: listen: "unix:/run/agent-gateway/gw.sock\x00x": a Unix socket path holds no NUL byte` |
 | `127.0.0.1:18120` in `listen`, and `[::ffff:127.0.0.1]:18120` in `proxy_listen` | One listener named twice, in one list or across both. Two listeners can't bind one socket. | `config: proxy_listen: "[::ffff:127.0.0.1]:18120": 127.0.0.1:18120 is already a listener` |
 
-For an entry in `proxy_listen`, the error names `proxy_listen`.
+For an entry in `proxy_listen`, the error names `proxy_listen`, and so on for [`metrics_listen`](#metrics-metrics_listen), which takes the same forms and is compared with both.
 
 An address is compared, and bound, with its IPv4-mapped form unmapped and its zone dropped, so `[::ffff:127.0.0.1]:18120` is `127.0.0.1:18120`.
 A path is bound as written, and compared with `//` and `/./` read as `/`, so `unix:/run//./gw.sock` is `/run/gw.sock`.
@@ -494,6 +496,58 @@ A session's two sockets share two quotas on the records they write ([#97](https:
 - The refusals still go out in full: only their records are counted.
 - A revoke, the sweep after a TTL and the stop write the last counts. The stop writes them before its stop record.
 - Ten seconds of flood on one session's sockets, about 75,000 refusals, wrote 20 deny records, 15 alerts and 17 suppressed records, about 35 KB, while the session's own key was served within 43 ms ([results/session/deny-bounds/after.txt](../../results/session/deny-bounds/after.txt)).
+
+## Metrics: `metrics_listen`
+
+`metrics_listen` lists where the gateway serves its metrics on `GET /metrics`, in Prometheus's text format, version 0.0.4 ([#18](https://github.com/dbabi/agent-gateway/issues/18)).
+It takes the forms of [`listen`](#listeners-listen-and-proxy_listen), with the same errors, and a Unix socket gets `socket_mode`.
+With none, the default, there are no metrics.
+
+```json
+"metrics_listen": ["127.0.0.1:9464"]
+```
+
+Any other path or method gets 404. Each listener has its own cap of `caps.max_conns` connections at once.
+
+| Metric | Type | Labels | What it counts |
+|---|---|---|---|
+| `agent_gateway_requests_total` | counter | `vendor`, `endpoint` | Model API requests to one of its endpoints, such as `endpoint="/v1/messages"`. A request to any other path is a refusal, `what="endpoint"`, and no request. Claude Code's `HEAD` probe is neither. |
+| `agent_gateway_denials_total` | counter | `vendor`, `what` | Model API refusals, by the `what` of their `Agent-Gateway-Denial` header. Every refusal counts, also one whose audit record a quota left out. So does a stream cut after its 200, which no header names, by the `reason` of its alert record: `reflect` (the real key; a reply refused for it before the head counts as `upstream`, its header's `what`), `canary_reply`, `reply_bytes`, `event_lines` or `event_bytes`. |
+| `agent_gateway_upstream_seconds` | histogram | `vendor`, `status` | The seconds from a request's send to the head of the upstream's answer, by its status, in buckets from 5 ms to 5 minutes. An upstream that never answers is a refusal, `what="upstream"`. |
+| `agent_gateway_reply_bytes_total` | counter | `vendor` | Bytes of upstream replies passed on to agents, those of a cut stream too |
+| `agent_gateway_slot_wait_seconds` | histogram | `slot` | Each wait of a request that found a body slot taken, and its seconds: one of its session's share (`share`), or one of all (`body`). A wait that runs out, for 503 `body_slots`, counts too. |
+| `agent_gateway_proxy_denials_total` | counter | `code` | Proxy refusals, by the `code` of their `Agent-Gateway-Denial` header, every one, on the shared listeners and the session sockets |
+| `agent_gateway_tunnels_open` | gauge | none | Tunnels open now: CONNECTs answered 200 and not yet closed |
+| `agent_gateway_session_requests_total` | counter | `session` | Each live session's model API requests |
+| `agent_gateway_session_denials_total` | counter | `session` | The refusals of those requests, their cut streams too |
+| `agent_gateway_session_tunnels_total` | counter | `session` | Each live session's CONNECTs answered 200 |
+
+`vendor` is `anthropic` or `openai`. For a refusal of an unknown path it is the one whose error envelope the refusal uses: `openai` under `/openai/`, `anthropic` otherwise.
+Every label holds a word of a closed vocabulary, a status code or a session's name: never a key, a canary or a value a request chose, such as its model, a beta, its path or its query. A refusal's `name`, such as the model it refused, stays in its audit record.
+
+The session metrics list only the sessions live at the scrape: a session's counts end with it, so a revoke, a TTL or a [reload](#reload-on-sighup) that drops it or gives it a new key drops its series. One that a reload serves on, with other canaries or another policy, keeps its counts. Every count starts at 0 at each start, and a reload keeps them.
+A session whose name holds a key or canary that the audit log forbids, as it is or as the text writes it (a line feed escaped is a backslash and an `n`), is left out, and each scrape then logs `metrics: sessions left out, since each one's name holds a secret value: 1`.
+That check takes the audit log's lock, which every request's records wait on, so a name is checked at its first scrape and again only after the forbidden values change, as an added session's values come or a tomb's go. A loop of scrapes holds up no request.
+
+Over a Unix socket:
+
+```sh
+curl --unix-socket /var/lib/agent-gateway/metrics.sock http://gw/metrics
+```
+
+```
+# HELP agent_gateway_requests_total Model API requests to one of its endpoints.
+# TYPE agent_gateway_requests_total counter
+agent_gateway_requests_total{vendor="anthropic",endpoint="/v1/messages"} 1
+...
+# TYPE agent_gateway_session_requests_total counter
+agent_gateway_session_requests_total{session="agent-1"} 1
+```
+
+There is no authentication.
+On a loopback port, any process on the box can read every live session's name and its counts.
+On a Unix socket, `socket_mode` decides, as for the model API's sockets, and a mode with group bits lets the gateway's group read them too.
+So keep a metrics socket out of the agents' reach: in the Docker quickstart, the agents' group shares the sockets' volume, `/run/agent-gateway`.
 
 ## `policy`
 

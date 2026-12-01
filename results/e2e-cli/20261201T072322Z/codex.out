@@ -1,0 +1,24 @@
+Reading additional input from stdin...
+OpenAI Codex v0.172.0
+--------
+workdir: /private/tmp/agent-gateway-e2e.ErZJnU/home/work
+model: gpt-5.5
+provider: gw
+approval: never
+sandbox: read-only
+reasoning effort: none
+reasoning summaries: none
+session id: 01a2307c-9908-78f3-ae2b-55ca5c7535f1
+--------
+user
+Say hi, then run: echo hi
+exec
+/bin/zsh -lc 'echo hi' in /private/tmp/agent-gateway-e2e.ErZJnU/home/work
+ succeeded in 16ms:
+hi
+
+codex
+agent-gateway fake upstream reply
+tokens used
+32,695
+agent-gateway fake upstream reply

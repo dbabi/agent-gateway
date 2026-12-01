@@ -491,6 +491,7 @@ func TestReloadable(t *testing.T) {
 		{`"max_body_bytes":1024,"session_requests":2,"proxy_idle_s":9`, `"max_reply_bytes":4096,"session_conns":1,"body_timeout_s":5`, ""},
 		{`,"PyPI.org:443"`, "", ""},
 		{`"127.0.0.1:18120"`, `"127.0.0.1:18122"`, "Listen"},
+		{`"audit_log"`, `"metrics_listen":["127.0.0.1:9464"],"audit_log"`, "MetricsListen"}, // a listener too (#18)
 		{`"session_requests":2`, `"session_requests":2,"max_conns":3`, "MaxConns"},
 		{`"session_requests":2`, `"session_requests":2,"session_sockets_conns":3`, "SocketsConns"},
 		{`"audit_keep":1000`, `"audit_keep":999`, "AuditKeep"},
@@ -525,5 +526,37 @@ func TestReloadable(t *testing.T) {
 	}
 	if err := c.Reloadable(n); err != nil {
 		t.Errorf("a session that names a policy of policies now: %v, want it reloadable", err)
+	}
+}
+
+// TestParseMetrics: metrics_listen takes what listen takes, a Unix socket or a loopback address and port, and nothing
+// else, and none is the default: no metrics (#18). A listener named twice across it and the others is refused, as one
+// in listen and proxy_listen is (#65).
+func TestParseMetrics(t *testing.T) {
+	c, err := Parse([]byte(base()), env)
+	if err != nil || len(c.MetricsListen) != 0 {
+		t.Fatalf("by default: %v", err)
+	}
+	with := func(v string) []byte {
+		return []byte(strings.Replace(base(), `"audit_log"`, `"metrics_listen":[`+v+`],"audit_log"`, 1))
+	}
+	c, err = Parse(with(`"unix:/tmp/metrics.sock","[::ffff:127.0.0.1]:9464"`), env)
+	if err != nil || fmt.Sprint(c.MetricsListen) != "[{unix /tmp/metrics.sock} {tcp 127.0.0.1:9464}]" {
+		t.Fatalf("metrics_listen: %v", err)
+	}
+	for _, k := range []struct{ v, want string }{
+		{`"0.0.0.0:9464"`, `"0.0.0.0:9464": want unix:/path or a loopback address:port`},
+		{`"[::]:9464"`, `"[::]:9464": want unix:/path or a loopback address:port`},
+		{`"192.168.1.5:9464"`, `"192.168.1.5:9464": want unix:/path or a loopback address:port`},
+		{`"localhost:9464"`, `"localhost:9464": want unix:/path or a loopback address:port`},
+		{`"unix:metrics.sock"`, `"unix:metrics.sock": a Unix socket needs an absolute path`},
+		{`"127.0.0.1:18121"`, `"127.0.0.1:18121": 127.0.0.1:18121 is already a listener`},    // the proxy's
+		{`"unix:/tmp//gw.sock"`, `"unix:/tmp//gw.sock": /tmp/gw.sock is already a listener`}, // the gateway's
+	} {
+		_, err := Parse(with(k.v), env)
+		t.Logf("metrics_listen [%s]: %v", k.v, err)
+		if err == nil || !strings.Contains(err.Error(), "config: metrics_listen: "+k.want) {
+			t.Errorf("metrics_listen [%s]: %v, want %q", k.v, err, k.want)
+		}
 	}
 }

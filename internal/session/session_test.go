@@ -290,11 +290,12 @@ func TestStoreTTL(t *testing.T) {
 
 // Reload (#17) puts a config file's sessions in place of the store's own, and its caps on every session. A config
 // session the file holds unchanged stays as it is, what it has in flight included. One whose canaries changed is a new
-// session with its key, which counts what the old one has in flight against its caps and shares its body slots, and
-// the canary it dropped stays in a tomb; one the file drops ends, as a revoke ends one, with a tomb, and so does one
-// the file gives a new key, whose new session counts nothing the old key has in flight. An added session stays. held
-// names each value the old config sessions held that the file holds too. A name an added session holds, and a value
-// an added session or a tomb holds, refuse the whole reload, with no value quoted.
+// session with its key, which counts what the old one has in flight against its caps, shares its body slots and goes
+// on with its metrics' counts (#18), and the canary it dropped stays in a tomb; one the file drops ends, as a revoke
+// ends one, with a tomb, and so does one the file gives a new key, whose new session counts nothing the old key has in
+// flight, nor its requests. An added session stays. held names each value the old config sessions held that the file
+// holds too. A name an added session holds, and a value an added session or a tomb holds, refuse the whole reload,
+// with no value quoted.
 func TestStoreReload(t *testing.T) {
 	keep, chg, drop, decoy, added, old := canary.Mint(), canary.Mint(), canary.Mint(), canary.Mint(), canary.Mint(), canary.Mint()
 	st, err := NewStore([]Session{{Name: "keep", Key: keep}, {Name: "chg", Key: chg, Canaries: []string{decoy}},
@@ -312,8 +313,10 @@ func TestStoreReload(t *testing.T) {
 	r2, _ := kept.TryLLM()
 	r3, _ := changed.TryLLM() // in flight across the reload that changes its canaries
 	changed.TryConn()
+	changed.Counts().Requests.Add(1) // the metrics' count of it (#18)
 	share := changed.Share(2)
 	st.Find(old).TryLLM() // the old key's request, in flight across the reload that gives its session a new key
+	st.Find(old).Counts().Requests.Add(1)
 	for what, f := range map[string][]Session{
 		"an added session's name":  {{Name: "wp-1", Key: canary.Mint()}},
 		"an added session's value": {{Name: "x", Key: added}},
@@ -373,9 +376,16 @@ func TestStoreReload(t *testing.T) {
 			t.Errorf("the session whose canaries changed: %d tunnel slots, want 2 of the 3 besides the old one's; the same "+
 				"share of the body slots: %v", n, c.Share(2) == share)
 		}
+		// its metrics go on: the counts the old one's requests in flight still add to
+		if c.Counts() != changed.Counts() || c.Counts().Requests.Load() != 1 {
+			t.Error("the session whose canaries changed: its counts start again, want the old one's")
+		}
 	}
 	if _, ok := st.Find(rekey).TryLLM(); !ok {
 		t.Error("the session given a new key: no request slot, while only its old key has one in flight")
+	}
+	if n := st.Find(rekey).Counts().Requests.Load(); n != 0 {
+		t.Errorf("the session given a new key: %d requests counted, want 0: the old key's are not its own", n)
 	}
 	// the caps are the file's now, for every session: keep holds 2 of a cap now 1, so it takes none until both end
 	if _, ok := kept.TryLLM(); ok {

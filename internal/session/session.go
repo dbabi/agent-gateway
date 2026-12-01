@@ -39,7 +39,15 @@ type Session struct {
 	fixed    bool           // from the config file: never revoked, never expires
 	expires  time.Time      // zero: no TTL
 	share    chan struct{}
+	counts   *Counts
 }
+
+// Counts are a session's own counts, for the metrics (#18): its model API requests, their refusals, and its proxy
+// tunnels. They live and end with the session, so the metrics list only live sessions.
+type Counts struct{ Requests, Denials, Tunnels atomic.Int64 }
+
+// Counts are s's counts, made when the Store took s, or the old session's when a reload made s in its place (Reload).
+func (s *Session) Counts() *Counts { return s.counts }
 
 // Scanner is a fresh scanner for every canary of s: Hit names "key" or "canaries[i]", never a value.
 func (s *Session) Scanner() *canary.Set {
@@ -156,9 +164,9 @@ func (st *Store) check(s *Session) error {
 	return nil
 }
 
-// insert makes s's slots, sets its expiry (ttl 0: none) and makes it findable.
+// insert makes s's slots and counts, sets its expiry (ttl 0: none) and makes it findable.
 func (st *Store) insert(s *Session, ttl time.Duration) {
-	s.llm, s.conns = &slots{most: &st.llm}, &slots{most: &st.conns}
+	s.llm, s.conns, s.counts = &slots{most: &st.llm}, &slots{most: &st.conns}, &Counts{}
 	if ttl > 0 {
 		s.expires = st.now().Add(ttl)
 	}
@@ -267,12 +275,12 @@ func (st *Store) Revoke(name string) (revoked bool, err error) {
 // session that from holds unchanged, by its name, key, canaries and policy (#16), stays as it is, with what it has in
 // flight: a policy is told by its fields here, since each reading of the file makes its own. One whose canaries or
 // policy alone changed is a new session with its key and from's policy, which counts what the old one has in flight
-// against its caps, as if it stayed. Any other ends, as a revoke ends a session, and each leaves a tomb for the values
-// from no longer holds. A name an added session holds, or a value an added session or a tomb holds, refuses the whole
-// reload, and nothing changes. held are the values of from that the store's config sessions held too: the caller
-// forbade every value of from in the audit log before the call, so a session's values are forbidden before it can be
-// found, and undoes that once for each of held, so each value stays forbidden once for each session, live or in its
-// tomb, that holds it.
+// against its caps, as if it stayed, and goes on with its Counts. Any other ends, as a revoke ends a session, and each
+// leaves a tomb for the values from no longer holds. A name an added session holds, or a value an added session or a
+// tomb holds, refuses the whole reload, and nothing changes. held are the values of from that the store's config
+// sessions held too: the caller forbade every value of from in the audit log before the call, so a session's values
+// are forbidden before it can be found, and undoes that once for each of held, so each value stays forbidden once for
+// each session, live or in its tomb, that holds it.
 func (st *Store) Reload(from *Store) (held []string, err error) {
 	from.mu.RLock()
 	defer from.mu.RUnlock()
@@ -324,6 +332,7 @@ func (st *Store) Reload(from *Store) (held []string, err error) {
 				shareMu.Lock()
 				ns.llm, ns.conns, ns.share = old.llm, old.conns, old.share
 				shareMu.Unlock()
+				ns.counts = old.counts // its metrics go on (#18): its requests in flight count there too
 			}
 		}
 	}

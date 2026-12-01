@@ -42,6 +42,8 @@ names, the default policy, caps and proxy allowlist, while live streams and tunn
 sessions stay (`results/config/reload/`), and it first reopens the audit log, so logrotate can rotate it with no lost
 line (`results/audit/reopen/`); and the audit records are hash-chained, across rotation and reopen, and
 `agent-gateway audit verify` reports the first break (`results/audit/chain/`).
+Of milestone 5, #18 is done too: with `metrics_listen`, a Unix socket or loopback, the gateway serves Prometheus metrics,
+and no label holds a key, a canary or a request value (`results/metrics/`).
 Work is tracked in issues and on the project board; the wiki is synced from `docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)
@@ -144,6 +146,17 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   mutants each caught, `review-fixes.txt`). Limits: the chain has no key, so whoever can write the files can write a
   new one. A start goes on from the files as it finds them, so a change made while the gateway is stopped shows only
   on stderr, where its `audit: opened` line does not repeat the `audit: closed` line of the stop before.
+- **Prometheus metrics** (#18): with `metrics_listen`, a Unix socket or loopback, `GET /metrics` gives Prometheus's text
+  format: requests, refusals by `what` (every one, also those a quota keeps out of the audit log, and each stream cut
+  after its 200, by its alert's reason), upstream answers by status with a histogram of the time to their head, reply
+  bytes, open tunnels, waits for a body slot, and each live session's requests, refusals and tunnels by its name. A test
+  puts the session key, a decoy and a marker in a request's path, query, key, beta, model and body, and in a CONNECT's
+  key, host and TLS server name, and no label may hold one or leave its closed set. A scrape checks a session's name
+  against the audit log only after the forbidden values change, so scrapes in a loop take no lock that requests wait on:
+  with 64 live sessions and 128 tombs, one scrape took 5.3 to 7.1 ms before and takes 78 to 120 µs now. Evidence:
+  `results/metrics/` (the tests on the base, where four packages don't build and the binary refuses `metrics_listen`;
+  after the fix; the review's fixes before and after in `review/`; 23 mutants each caught) and the e2e run
+  `results/e2e-cli/20261201T072322Z/`, whose scrape counts the session's requests and refusals as its audit records do.
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks of a
   16 MiB body that still holds an escape after one JSON decode, so gets a third scan
   ([#32](https://github.com/dbabi/agent-gateway/issues/32)), run at 330 to 366 MB/s on a host at load average 14 to
@@ -153,8 +166,7 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
 
 ## Next (in priority order)
 
-1. **Prometheus metrics**: requests, denials by `what`, upstream latency, open tunnels (brief: later).
-2. **Run against the real vendors**, once the owner provides keys. Everything so far used fake keys and stand-ins.
+1. **Run against the real vendors**, once the owner provides keys. Everything so far used fake keys and stand-ins.
 
 ## Blocked / for the owner
 

@@ -142,6 +142,11 @@ uid is listed adds, revokes and lists sessions, one JSON line each way, and an a
 `<session_dir>/<name>/gw.sock` and `proxy.sock`, which take only that session's key, from those uids
 ([Configuration](docs/wiki/Configuration.md#session-sockets-session_dir-and-relay_uids)).
 
+`"metrics_listen": ["127.0.0.1:9464"]`, or a `unix:/path`, serves Prometheus metrics on `GET /metrics`: requests,
+refusals by `what`, upstream status and latency, reply bytes, open tunnels, waits for a body slot, and each live
+session's counts by its name. No label holds a key, a canary or a request value, and there is no authentication: keep
+a socket out of the agents' reach ([Configuration](docs/wiki/Configuration.md#metrics-metrics_listen)).
+
 Endpoints: `POST /anthropic/v1/messages[?beta=true]`, `POST /anthropic/v1/messages/count_tokens`,
 `HEAD /anthropic/api/hello`, `POST /openai/v1/responses`, `POST /openai/v1/chat/completions`, `GET /openai/v1/models`.
 A refusal uses the vendor's error envelope with an `agent_gateway` member and an `Agent-Gateway-Denial` header.
@@ -186,6 +191,7 @@ internal/egress     address checks, pinned dialing, the CONNECT proxy
 internal/canary     the canary scanner (raw, split, numbered lines, hex dumps, base64, hex)
 internal/session    sessions by placeholder key, per-session caps
 internal/audit      the JSON-lines audit log that refuses secrets, and its hash chain
+internal/metrics    Prometheus metrics, in the text format written by hand
 internal/config     the config file
 scripts/            check.sh, e2e-cli.sh, docker-quickstart.sh, the Lima VM
 ```

@@ -1,0 +1,30 @@
+# #18 before the fix: this branch's new tests on origin/main 66ba12b's code, through go test -overlay
+# (/tmp/agent-gateway-fix-18/base.json maps internal/gateway/gateway.go, internal/egress/proxy.go,
+# internal/session/session.go, internal/config/config.go and cmd/agent-gateway/main.go to git show 66ba12b:<file>,
+# and deletes internal/metrics/metrics.go). The tests of four packages do not build: there is no metrics package,
+# no session.Counts and no Config.MetricsListen. TestServeMetrics, which uses only the base's API, builds and fails:
+# the base's config refuses metrics_listen as an unknown field.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 28.44 36.06 28.22, run 2026-12-01T06:31Z
+# fake keys only
+
+# go test -race -count=1 -v -overlay /tmp/agent-gateway-fix-18/base.json -run 'TestText|TestServeHTTP|TestMetrics|TestProxyMetrics|TestParseMetrics|TestServeMetrics' ./internal/metrics/ ./internal/gateway/ ./internal/egress/ ./internal/config/ ./cmd/agent-gateway/
+github.com/dbabi/agent-gateway/internal/metrics: no non-test Go files in /Volumes/workplace/agent-gateway/.claude/worktrees/wf_e496e39f-b4d-6/internal/metrics
+# github.com/dbabi/agent-gateway/internal/metrics [github.com/dbabi/agent-gateway/internal/metrics.test]
+internal/metrics/metrics_test.go:43:7: undefined: New
+internal/metrics/metrics_test.go:49:13: undefined: upstream
+internal/metrics/metrics_test.go:59:19: st.Find(k1).Counts undefined (type *session.Session has no field or method Counts)
+internal/metrics/metrics_test.go:135:12: undefined: Set
+internal/metrics/metrics_test.go:151:7: undefined: New
+FAIL	github.com/dbabi/agent-gateway/internal/metrics [build failed]
+FAIL	github.com/dbabi/agent-gateway/internal/gateway [build failed]
+FAIL	github.com/dbabi/agent-gateway/internal/egress [build failed]
+# github.com/dbabi/agent-gateway/internal/config [github.com/dbabi/agent-gateway/internal/config.test]
+internal/config/config_test.go:417:25: c.MetricsListen undefined (type *Config has no field or method MetricsListen)
+internal/config/config_test.go:424:32: c.MetricsListen undefined (type *Config has no field or method MetricsListen)
+FAIL	github.com/dbabi/agent-gateway/internal/config [build failed]
+=== RUN   TestServeMetrics
+    metrics_test.go:43: config: json: unknown field "metrics_listen"
+--- FAIL: TestServeMetrics (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.438s
+FAIL

@@ -34,6 +34,7 @@ import (
 	"github.com/dbabi/agent-gateway/internal/config"
 	"github.com/dbabi/agent-gateway/internal/egress"
 	"github.com/dbabi/agent-gateway/internal/gateway"
+	"github.com/dbabi/agent-gateway/internal/metrics"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -166,7 +167,12 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 		al.Forbid(s.Secrets()...)
 	}
 	d := &egress.Dialer{Fixed: c.TestHosts, NAT64: c.NAT64, Deny: c.Deny}
-	gw := &gateway.Server{Policy: c.Policy, Sessions: c.Sessions, Upstreams: c.Upstreams, Transport: d.Transport(), Audit: al, Caps: c.Caps}
+	var m *metrics.Set // nil: none, and each count is a no-op
+	if len(c.MetricsListen) > 0 {
+		m = metrics.New(c.Sessions, al)
+	}
+	gw := &gateway.Server{Policy: c.Policy, Sessions: c.Sessions, Upstreams: c.Upstreams, Transport: d.Transport(), Audit: al, Caps: c.Caps,
+		Metrics: m}
 	h := gw.Handler()
 	var lns []net.Listener
 	closeAll := func() {
@@ -175,7 +181,7 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 		}
 	}
 	// every listener binds before any serves, so a serve that can't bind them all serves nothing
-	for _, l := range slices.Concat(c.Listen, c.ProxyListen) {
+	for _, l := range slices.Concat(c.Listen, c.ProxyListen, c.MetricsListen) {
 		ln, err := bind(l, c.SocketMode)
 		if err != nil {
 			closeAll()
@@ -212,7 +218,7 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 		}
 		// a proxy of their own, so one session's tunnels never take the shared proxy's max_conns slots
 		sp := &egress.Proxy{Allow: c.ProxyAllow, Dialer: d, Sessions: c.Sessions, RequireSession: true, Audit: al,
-			MaxConns: c.SocketsConns, Idle: c.ProxyIdle, Vendors: config.VendorHosts}
+			MaxConns: c.SocketsConns, Idle: c.ProxyIdle, Vendors: config.VendorHosts, Metrics: m}
 		// no bind changes the umask while another does: every bind above ends before the admin socket serves, and each
 		// later one runs under socks.mu
 		socks = &sockets{dir: c.SessionDir, uids: c.RelayUIDs, n: c.MaxConns, all: make(chan struct{}, c.SocketsConns),
@@ -236,13 +242,20 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 	}
 	if len(c.ProxyListen) > 0 {
 		p = &egress.Proxy{Allow: c.ProxyAllow, Dialer: d, Sessions: c.Sessions, RequireSession: c.RequireSession, Audit: al,
-			MaxConns: c.MaxConns, Idle: c.ProxyIdle, Vendors: config.VendorHosts}
+			MaxConns: c.MaxConns, Idle: c.ProxyIdle, Vendors: config.VendorHosts, Metrics: m}
 		proxies = append(proxies, p)
 		for i, l := range c.ProxyListen {
 			ln := lns[len(c.Listen)+i]
 			go func() { errs <- p.Serve(ln) }()
 			log.Printf("proxy on %s:%s, %d entries", l.Network, ln.Addr(), len(c.ProxyAllow))
 		}
+	}
+	for i, l := range c.MetricsListen { // capped as the model API's are: a local process holds at most max_conns fds through it
+		ln := lns[len(c.Listen)+len(c.ProxyListen)+i]
+		srv := httpServer(m, c)
+		srvs = append(srvs, srv)
+		go func() { errs <- srv.Serve(limit(ln, c.MaxConns)) }()
+		log.Printf("metrics on %s:%s", l.Network, ln.Addr())
 	}
 	if adm != nil {
 		ln := lns[len(lns)-1]
