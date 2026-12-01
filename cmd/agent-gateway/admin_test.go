@@ -192,8 +192,9 @@ func (a *adminClient) call(t *testing.T, req string) string {
 type rec struct {
 	Type, Decision, Session, What, Code, Ptr string
 	Reason, Where, Socket, Owner             string // an alert's
-	Status, UID                              int
+	Status, UID, N, Suppressed               int
 	Admin, Live                              bool
+	TS                                       string
 }
 
 func records(t *testing.T, dir string) ([]rec, []byte) {

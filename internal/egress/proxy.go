@@ -75,24 +75,36 @@ func Accept(ln net.Listener) (net.Conn, error) {
 }
 
 // Serve accepts on ln, a shared listener, until it is closed: the key of any live session is taken.
-func (p *Proxy) Serve(ln net.Listener) error { return p.ServeSession(ln, nil) }
+func (p *Proxy) Serve(ln net.Listener) error { return p.serve(ln, nil) }
 
 // ServeSession accepts on ln, ss's own socket (#82), until it is closed: only ss's key is taken, and only while ss is
 // live. Another session's key or canary, live or in its tomb, gets 403 wrong_session and an alert record. Any other
-// key, or none, gets 407 proxy_auth, whatever RequireSession says. With ss nil it is Serve.
-func (p *Proxy) ServeSession(ln net.Listener, ss *session.Session) error {
+// key, or none, gets 407 proxy_auth, whatever RequireSession says. deny bounds the records of every refusal there, and
+// alerts the wrong_session alerts and their ALERT lines, apart, so the refusals can't use up a key replay's (#97). A
+// nil quota bounds nothing.
+func (p *Proxy) ServeSession(ln net.Listener, ss *session.Session, deny, alerts *audit.Quota) error {
+	return p.serve(ln, &own{ss, deny, alerts})
+}
+
+// own is a session's own socket: the session, and the quotas on the records made there.
+type own struct {
+	ss           *session.Session
+	deny, alerts *audit.Quota
+}
+
+func (p *Proxy) serve(ln net.Listener, o *own) error {
 	for {
 		c, err := Accept(ln)
 		if err != nil {
 			return err
 		}
-		go p.ServeConn(c, ss)
+		go p.serveConn(c, o)
 	}
 }
 
-// ServeConn answers one connection: one request, then a tunnel or a refusal. bound is the session whose own socket c
-// came on, or nil.
-func (p *Proxy) ServeConn(c net.Conn, bound *session.Session) {
+// serveConn answers one connection: one request, then a tunnel or a refusal. o is the session's own socket c came on,
+// or nil.
+func (p *Proxy) serveConn(c net.Conn, o *own) {
 	defer c.Close()
 	p.once.Do(func() {
 		n := max(p.MaxConns, 1)
@@ -109,20 +121,22 @@ func (p *Proxy) ServeConn(c net.Conn, bound *session.Session) {
 	c.SetReadDeadline(time.Time{})
 	k := proxyKey(req.Header.Get("Proxy-Authorization"))
 	s := p.Sessions.Find(k)
-	if bound != nil && s != bound {
-		if owner, live, ok := p.Sessions.Owner(k); ok && owner != bound.Name {
+	if o != nil && s != o.ss {
+		if owner, live, ok := p.Sessions.Owner(k); ok && owner != o.ss.Name {
 			// as from a template saved with another session's key; the 403 never names that session
-			log.Printf("ALERT proxy: wrong_session: a key or canary of session %s (live %v) on session %s's proxy.sock", owner, live, bound.Name)
-			p.Audit.Write(map[string]any{"type": "alert", "reason": "wrong_session", "where": "proxy.sock", "socket": bound.Name,
-				"owner": owner, "live": live})
-			p.refuseSocket(c, bound, 403, "wrong_session")
+			if o.alerts.Allow() {
+				log.Printf("ALERT proxy: wrong_session: a key or canary of session %s (live %v) on session %s's proxy.sock", owner, live, o.ss.Name)
+				p.Audit.Write(map[string]any{"type": "alert", "reason": "wrong_session", "where": "proxy.sock", "socket": o.ss.Name,
+					"owner": owner, "live": live})
+			}
+			p.refuse(c, nil, o, "", 403, "wrong_session", "")
 			return
 		}
-		p.refuseSocket(c, bound, 407, "proxy_auth")
+		p.refuse(c, nil, o, "", 407, "proxy_auth", "")
 		return
 	}
 	if s == nil && p.RequireSession {
-		p.refuse(c, nil, "", 407, "proxy_auth", "")
+		p.refuse(c, nil, o, "", 407, "proxy_auth", "")
 		return
 	}
 	slots := p.slots // a slot only now: a connection that sent no head never holds one
@@ -133,30 +147,30 @@ func (p *Proxy) ServeConn(c net.Conn, bound *session.Session) {
 	case slots <- struct{}{}:
 		defer func() { <-slots }()
 	default:
-		p.refuse(c, s, "", 503, "too_many_conns", "")
+		p.refuse(c, s, o, "", 503, "too_many_conns", "")
 		return
 	}
 	if req.Method != http.MethodConnect {
-		p.refuse(c, s, "", 405, "plain_http", "")
+		p.refuse(c, s, o, "", 405, "plain_http", "")
 		return
 	}
 	e, err := ParseEntry(req.RequestURI)
 	if err != nil {
-		p.refuse(c, s, "", 403, "not_allowlisted", "")
+		p.refuse(c, s, o, "", 403, "not_allowlisted", "")
 		return
 	}
 	if slices.Contains(p.Vendors, e.Host) {
-		p.refuse(c, s, e.String(), 403, "llm_vendor", "")
+		p.refuse(c, s, o, e.String(), 403, "llm_vendor", "")
 		return
 	}
 	if !slices.Contains(p.Allow, e) {
-		p.refuse(c, s, e.String(), 403, "not_allowlisted", "")
+		p.refuse(c, s, o, e.String(), 403, "not_allowlisted", "")
 		return
 	}
 	if s != nil {
 		release, ok := s.TryConn()
 		if !ok {
-			p.refuse(c, s, e.String(), 429, "session_conns", "")
+			p.refuse(c, s, o, e.String(), 429, "session_conns", "")
 			return
 		}
 		defer release()
@@ -167,17 +181,20 @@ func (p *Proxy) ServeConn(c net.Conn, bound *session.Session) {
 	if err != nil {
 		var rf *Refused
 		var de *DialError
+		var logged bool // the log line takes its record's bound
 		switch {
 		case errors.As(err, &rf) && rf.Reason == NonPublic:
-			p.refuse(c, s, e.String(), 403, "non_public", "")
+			logged = p.refuse(c, s, o, e.String(), 403, "non_public", "")
 		case errors.As(err, &rf):
-			p.refuse(c, s, e.String(), 502, "resolve_failed", rf.Reason)
+			logged = p.refuse(c, s, o, e.String(), 502, "resolve_failed", rf.Reason)
 		case errors.As(err, &de):
-			p.refuse(c, s, e.String(), 502, "dial_failed", de.What)
+			logged = p.refuse(c, s, o, e.String(), 502, "dial_failed", de.What)
 		default:
-			p.refuse(c, s, e.String(), 502, "dial_failed", Blocked)
+			logged = p.refuse(c, s, o, e.String(), 502, "dial_failed", Blocked)
 		}
-		log.Printf("proxy: CONNECT %s: %v", e, err)
+		if logged {
+			log.Printf("proxy: CONNECT %s: %v", e, err)
+		}
 		return
 	}
 	defer up.Close()
@@ -185,7 +202,7 @@ func (p *Proxy) ServeConn(c net.Conn, bound *session.Session) {
 	if err := p.Audit.Write(map[string]any{"type": "connect", "decision": "allow", "session": name(s), "entry": e.String(),
 		"addr": up.RemoteAddr().String()}); err != nil {
 		log.Printf("proxy: CONNECT %s: audit: %v", e, err)
-		p.refuse(c, s, e.String(), 503, "audit_unavailable", "")
+		p.refuse(c, s, o, e.String(), 503, "audit_unavailable", "")
 		return
 	}
 	if _, err := io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
@@ -216,7 +233,7 @@ func (p *Proxy) ServeConn(c net.Conn, bound *session.Session) {
 		sni, what := helloSNI(rec)
 		// ASCII case folding only: at equal lengths, no Unicode fold (K, ſ) can match the ASCII host
 		if what != "" || len(sni) != len(e.Host) || !strings.EqualFold(sni, e.Host) {
-			p.refuse(c, s, e.String(), 403, "sni_mismatch", what) // in the tunnel: an HTTP client can read it, TLS fails
+			p.refuse(c, s, o, e.String(), 403, "sni_mismatch", what) // in the tunnel: an HTTP client can read it, TLS fails
 			return
 		}
 		k, err := io.CopyN(up, br, int64(len(rec)))
@@ -228,7 +245,7 @@ func (p *Proxy) ServeConn(c net.Conn, bound *session.Session) {
 		up.SetReadDeadline(time.Time{})
 		hrr, ok := helloRetry(answer)
 		if !ok { // the answer did not come in time, or is cut short: whether it asks for a retry is unknown
-			p.refuse(c, s, e.String(), 403, "sni_mismatch", "not_tls")
+			p.refuse(c, s, o, e.String(), 403, "sni_mismatch", "not_tls")
 			return
 		}
 		if !hrr {
@@ -298,9 +315,10 @@ func proxyKey(h string) string {
 	return ""
 }
 
-// refuse writes the refusal and audits it. entry is the canonical host:port, or "" when the target did not parse:
-// a refusal never echoes text the grammar did not check.
-func (p *Proxy) refuse(c net.Conn, s *session.Session, entry string, status int, code, what string) {
+// refuse writes the refusal and audits it. entry is the canonical host:port, or "" when the target did not parse: a
+// refusal never echoes text the grammar did not check. On a session's own socket (o), the record names the socket and
+// is under its quota. refuse reports whether the record was written.
+func (p *Proxy) refuse(c net.Conn, s *session.Session, o *own, entry string, status int, code, what string) bool {
 	rec := map[string]any{"type": "connect", "decision": "deny", "session": name(s), "code": code}
 	if entry != "" {
 		rec["entry"] = entry
@@ -308,15 +326,16 @@ func (p *Proxy) refuse(c net.Conn, s *session.Session, entry string, status int,
 	if what != "" {
 		rec["what"] = what
 	}
-	p.Audit.Write(rec)
+	var quota *audit.Quota // none on a shared listener
+	if o != nil {
+		rec["socket"], quota = o.ss.Name, o.deny
+	}
+	ok := quota.Allow()
+	if ok {
+		p.Audit.Write(rec)
+	}
 	answer(c, status, code, what)
-}
-
-// refuseSocket refuses a CONNECT on bound's own socket that does not carry bound's key, and audits it with the socket's
-// name and no session.
-func (p *Proxy) refuseSocket(c net.Conn, bound *session.Session, status int, code string) {
-	p.Audit.Write(map[string]any{"type": "connect", "decision": "deny", "session": "", "socket": bound.Name, "code": code})
-	answer(c, status, code, "")
+	return ok
 }
 
 // answer writes a refusal: an Agent-Gateway-Denial header, Proxy-Authenticate on a 407, and a JSON body.
