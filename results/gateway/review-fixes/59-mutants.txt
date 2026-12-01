@@ -1,0 +1,27 @@
+# #59: each review fix reverted alone (or, for a test-only finding, the bug it names planted), against
+# its regression test. code: b6d9202 plus the review fixes for #59, #60 and #61 (the tree of the #61 commit),
+# mutated in a scratch copy, one mutant at a time. Mutants and runs: /tmp scratch mut.py, as listed here.
+# Apple M5 Pro, go1.26.11 darwin/arm64, 19:49  up 2 days,  8:11, 1 user, load averages: 322.62 234.08 137.54
+# fake keys only
+#
+# The review's finding here:
+#   2. No test checked that the canary scan reads the vendor's own beta header, which #59 moved into forwarded(vendor):
+#      a mutant that scans forwardHeaders passed, and a canary sent as Anthropic-Beta or Openai-Beta got 400 beta_header
+#      with no canary audited. TestRequestCanary now sends the decoy as each vendor's beta header and wants 403 canary.
+
+## finding 2: requestCanary scans forwardHeaders, not the vendor's beta (mutant), new test
+#   - for _, k := range forwarded(vendor) {\n		for _, v := range r.Header.Values(k) {\n			sc.Write
+#   + for _, k := range forwardHeaders {\n		for _, v := range r.Header.Values(k) {\n			sc.Write
+# go test -count=1 -run 'TestRequestCanary$' ./internal/gateway/, the review's tests
+--- FAIL: TestRequestCanary (0.01s)
+    gateway_test.go:1111: the decoy as Anthropic-Beta: 400 beta_header, upstream reached: false; want 403 canary
+    gateway_test.go:1111: the decoy as Openai-Beta: 400 beta_header, upstream reached: false; want 403 canary
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.643s
+FAIL
+
+## finding 2: the same mutant, HEAD's test
+#   - for _, k := range forwarded(vendor) {\n		for _, v := range r.Header.Values(k) {\n			sc.Write
+#   + for _, k := range forwardHeaders {\n		for _, v := range r.Header.Values(k) {\n			sc.Write
+# go test -count=1 -run 'TestRequestCanary$' ./internal/gateway/, the tests of b6d9202, before the review
+ok  	github.com/dbabi/agent-gateway/internal/gateway	0.671s

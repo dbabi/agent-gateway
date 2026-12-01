@@ -4,7 +4,7 @@
 
 > **Early alpha (v0). Do not use it to protect anything that matters yet.**
 > It has run only with fake keys and stand-in upstreams. A run with real keys is planned ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
-> Problems found by the first code audit are still open, some of them high priority ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)).
+> Every problem found by the first code audit is fixed ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)).
 
 agent-gateway is a gateway between AI agents and the Anthropic and OpenAI APIs, with a CONNECT proxy for package registries.
 Each agent holds only a placeholder session key, and the gateway adds the real key to each request it forwards.

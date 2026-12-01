@@ -1,0 +1,121 @@
+# #60: each review fix reverted alone (or, for a test-only finding, the bug it names planted), against
+# its regression test. code: b6d9202 plus the review fixes for #59, #60 and #61 (the tree of the #61 commit),
+# mutated in a scratch copy, one mutant at a time. Mutants and runs: /tmp scratch mut.py, as listed here.
+# Apple M5 Pro, go1.26.11 darwin/arm64, 19:49  up 2 days,  8:11, 1 user, load averages: 322.62 234.08 137.54
+# fake keys only
+#
+# The review's findings here:
+#   3. No test sent a secret in a chunked trailer line, whose read error quotes it: a mutant that logs the body read
+#      error passed. TestBadChunkDenied now sends the session key as that line; newEnv's cleanup fails on stderr.
+#   4. (major, also on main) send's error and a stream's read error were logged raw, and Go's HTTP client quotes an
+#      upstream's malformed status line, colon-less header line or chunked trailer line in them: an upstream that
+#      sent the injected key back there put the real key on stderr. errText now drops an error's text that
+#      audit.Log.Holds finds a secret in, read also with %q's escapes dropped. TestUpstreamErrorNotLogged covers all
+#      three, a status line with a control byte between each two of the key's bytes, and the stream read path.
+#   5. A canceled request context was taken for the agent gone, and nothing was written, so net/http answered 200
+#      with an empty body; net/http cancels it on a client half-close too. Now the connection is aborted, after send
+#      and in the body slot wait.
+#   6. An agent that left after the upstream's head, before a buffered body, got deny 502 upstream unreachable and a
+#      DENY line. Now it ends as client_gone, aborted.
+
+## finding 3: the body read error logged before its 400 (mutant), new test
+#   - s.deny(w, q, http.StatusBadRequest, "field", "/", "the request body could not be read", "")
+#   + log.Printf("%s: body: %v", q.id, err)\n		s.deny(w, q, http.StatusBadRequest, "field", "/", "the request body could not be read", "")
+# go test -count=1 -run 'TestBadChunkDenied' ./internal/gateway/, the review's tests
+--- FAIL: TestBadChunkDenied (0.50s)
+    gateway_test.go:133: stderr holds a secret value
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	1.253s
+FAIL
+
+## finding 3: the same mutant, HEAD's test
+#   - s.deny(w, q, http.StatusBadRequest, "field", "/", "the request body could not be read", "")
+#   + log.Printf("%s: body: %v", q.id, err)\n		s.deny(w, q, http.StatusBadRequest, "field", "/", "the request body could not be read", "")
+# go test -count=1 -run 'TestBadChunkDenied' ./internal/gateway/, the tests of b6d9202, before the review
+ok  	github.com/dbabi/agent-gateway/internal/gateway	1.189s
+
+## finding 4: errText reverted, both log lines print the raw error
+#   - if t := err.Error(); !s.Audit.Holds(t) && !s.Audit.Holds(reEscape.ReplaceAllString(t, "")) {
+#   + if t := err.Error(); true {
+# go test -count=1 -run 'TestUpstreamErrorNotLogged' ./internal/gateway/, the review's tests
+--- FAIL: TestUpstreamErrorNotLogged (0.01s)
+        gateway_test.go:2006: 502 upstream, cut false, and its log line says its error is left out: false; want 502 upstream, cut false, and it does
+        gateway_test.go:133: stderr holds a secret value
+        gateway_test.go:2006: 502 upstream, cut false, and its log line says its error is left out: false; want 502 upstream, cut false, and it does
+        gateway_test.go:2006: 502 upstream, cut false, and its log line says its error is left out: false; want 502 upstream, cut false, and it does
+        gateway_test.go:133: stderr holds a secret value
+        gateway_test.go:2006: 200 , cut true, and its log line says its error is left out: false; want 200 , cut true, and it does
+        gateway_test.go:133: stderr holds a secret value
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.657s
+FAIL
+
+## finding 4: errText reads the text only as Go quoted it, not with its escapes dropped
+#   - && !s.Audit.Holds(reEscape.ReplaceAllString(t, ""))
+#   + 
+# go test -count=1 -run 'TestUpstreamErrorNotLogged' ./internal/gateway/, the review's tests
+--- FAIL: TestUpstreamErrorNotLogged (0.01s)
+        gateway_test.go:2006: 502 upstream, cut false, and its log line says its error is left out: false; want 502 upstream, cut false, and it does
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.636s
+FAIL
+
+## finding 4: only send's log line reverted
+#   - log.Printf("%s: %s %s: %s", q.id, ep.Vendor, ep.Path, s.errText(err))
+#   + log.Printf("%s: %s %s: %v", q.id, ep.Vendor, ep.Path, err)
+# go test -count=1 -run 'TestUpstreamErrorNotLogged' ./internal/gateway/, the review's tests
+--- FAIL: TestUpstreamErrorNotLogged (0.01s)
+        gateway_test.go:2006: 502 upstream, cut false, and its log line says its error is left out: false; want 502 upstream, cut false, and it does
+        gateway_test.go:133: stderr holds a secret value
+        gateway_test.go:2006: 502 upstream, cut false, and its log line says its error is left out: false; want 502 upstream, cut false, and it does
+        gateway_test.go:2006: 502 upstream, cut false, and its log line says its error is left out: false; want 502 upstream, cut false, and it does
+        gateway_test.go:133: stderr holds a secret value
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.728s
+FAIL
+
+## finding 4: only the stream read's log line reverted
+#   - log.Printf("%s: stream: %s", q.id, s.errText(err))
+#   + log.Printf("%s: stream: %v", q.id, err)
+# go test -count=1 -run 'TestUpstreamErrorNotLogged' ./internal/gateway/, the review's tests
+--- FAIL: TestUpstreamErrorNotLogged (0.03s)
+        gateway_test.go:2006: 200 , cut true, and its log line says its error is left out: false; want 200 , cut true, and it does
+        gateway_test.go:133: stderr holds a secret value
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	1.037s
+FAIL
+
+## finding 5: client_gone after send returns, writing nothing (HEAD's code)
+#   - // still reading, with an empty 200\n		panic(http.ErrAbortHandler)
+#   + // still reading, with an empty 200\n		return
+# go test -count=1 -run 'TestUpstreamCutErrors' ./internal/gateway/, the review's tests
+--- FAIL: TestUpstreamCutErrors (0.63s)
+    gateway_test.go:1895: a whole POST, then a half-close: 200 with 0 bytes, outcome client_gone; want no reply, and client_gone
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	1.450s
+FAIL
+
+## finding 5: an agent gone during the body slot wait gets nothing written (HEAD's code)
+#   - panic(http.ErrAbortHandler) // the agent left: no reply at all, as for client_gone below
+#   + return // the agent left
+# go test -count=1 -run 'TestUpstreamCutErrors' ./internal/gateway/, the review's tests
+--- FAIL: TestUpstreamCutErrors (0.62s)
+    gateway_test.go:1916: a GET that waits for a body slot, then a half-close: 200 with 0 bytes, want no reply
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	1.317s
+FAIL
+
+## finding 6: no client_gone case for the buffered read (HEAD's code)
+#   - case err != nil && ctx.Err() != nil: // the agent's leaving ended the read: no refusal, and no log line\n			abort("client_gone")
+#   + 
+# go test -count=1 -run 'TestUpstreamCutErrors' ./internal/gateway/, the review's tests
+--- FAIL: TestUpstreamCutErrors (0.62s)
+    gateway_test.go:1866: the agent went away before the buffered body: outcome upstream_read, want client_gone, no deny record and no DENY line
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	1.244s
+FAIL
+
+## finding 4 on main: the two raw log lines, at origin/main (6e5aaa8)
+# git show origin/main:internal/gateway/gateway.go | grep -n log.Printf
+234:log.Printf("%s: %s %s: %v", q.id, ep.Vendor, ep.Path, err)
+731:log.Printf("%s: stream: %v", q.id, err)
