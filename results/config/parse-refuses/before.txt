@@ -1,0 +1,40 @@
+# go test -count=1 -run '^TestParseRefuses$' -v -coverprofile=cover.out ./internal/config/
+# grep 'config.go:207' cover.out
+# before the fix: TestParseRefuses as at 0cf0f28 (main, #64 to #66), with one t.Logf added to print each case's error
+# (so its line numbers are that copy's). The no-sessions case emptied the list and added a field "x", so Parse refused
+# it for the field, and the sessions check, config.go:207 here (194 at ab01d90), never ran: its block's count is 0.
+# No case checked its error text.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 17.46 28.19 33.17
+=== RUN   TestParseRefuses
+    config_test.go:102: an unknown field:        config: json: unknown field "audt_log"
+    config_test.go:102: no audit log:            config: audit_log is required
+    config_test.go:102: an IP on the proxy:      config: proxy.allow: "1.2.3.4:443": host is an IP address
+    config_test.go:102: trailing data:           config: trailing data after the JSON object
+    config_test.go:102: an IPv4 NAT64 prefix:    config: proxy.nat64_prefixes: "10.0.0.0/8" is no IPv6 prefix
+    config_test.go:102: a short session key:     config: sessions: session two: value 0 is not 24 to 512 URL-safe characters (mint one with agent-gateway mint)
+    config_test.go:102: a public listener:       config: listen: "0.0.0.0:18120": want unix:/path or a loopback address:port such as 127.0.0.1:18120
+    config_test.go:102: a socket open to others: config: socket_mode "0666": want octal like 0600 or 0660, never open to others
+    config_test.go:102: a missing key file:      config: upstreams.anthropic.key_file: open /nonexistent/key: no such file or directory
+    config_test.go:102: a duplicate session:     config: sessions: session 1: a unique name is required
+    config_test.go:102: mcp in server_tools:     config: policy.server_tools: "mcp": want one of web_search, web_fetch, code_execution, tool_search, advisor, file_search, code_interpreter, image_generation, computer_use
+    config_test.go:102: a NAT64 address, no /len: config: proxy.nat64_prefixes: netip.ParsePrefix("2a00:1:64::1"): no '/'
+    config_test.go:102: a LAN listener:          config: listen: "192.168.1.5:18120": want unix:/path or a loopback address:port such as 127.0.0.1:18120
+    config_test.go:102: localhost by name:       config: listen: "localhost:18120": want unix:/path or a loopback address:port such as 127.0.0.1:18120
+    config_test.go:102: no port:                 config: listen: "127.0.0.1": want unix:/path or a loopback address:port such as 127.0.0.1:18120
+    config_test.go:102: plain http upstream:     config: upstreams.anthropic.base_url: https only (plain http only for an unsafe_test_hosts name)
+    config_test.go:102: an unknown vendor:       config: upstreams: "gemini": only anthropic and openai
+    config_test.go:102: no key source:           config: upstreams.anthropic: key_env or key_file is required
+    config_test.go:102: two key sources:         config: upstreams.anthropic: key_env or key_file, not both
+    config_test.go:102: a vendor on the proxy:   config: proxy.allow: api.openai.com:443: the vendors' APIs go through the gateway, never the proxy
+    config_test.go:102: a relative socket:       config: listen: "unix:gw.sock": a Unix socket needs an absolute path
+    config_test.go:102: a test host off loopback: config: unsafe_test_hosts: stand-in.test: "10.0.0.1" is not a loopback address
+    config_test.go:102: an unknown server tool:  config: policy.server_tools: "web_crawl": want one of web_search, web_fetch, code_execution, tool_search, advisor, file_search, code_interpreter, image_generation, computer_use
+    config_test.go:102: a negative cap:          config: caps.max_body_bytes: -1: want 0 (the default) to 1073741824
+    config_test.go:102: a NAT64 prefix of /33:   config: proxy.nat64_prefixes: "2a00:1:64::/33": a NAT64 prefix is /32, /40, /48, /56, /64 or /96 (RFC 6052)
+    config_test.go:108: no sessions:             config: json: unknown field "x"
+--- PASS: TestParseRefuses (0.00s)
+PASS
+coverage: 81.0% of statements
+ok  	github.com/dbabi/agent-gateway/internal/config	0.494s	coverage: 81.0% of statements
+github.com/dbabi/agent-gateway/internal/config/config.go:207.2,207.26 1 1
+github.com/dbabi/agent-gateway/internal/config/config.go:207.26,209.3 1 0

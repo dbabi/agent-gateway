@@ -1,0 +1,20 @@
+# go test -count=1 -run '^TestCheckRejectsUnservable$' -v ./internal/config/
+# after the fix (#66): each config that cannot serve is refused with the reason. A mode with owner and group write
+# (0620), the longest path a bind takes (103 bytes here), and a models list that shuts out one vendor still pass.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 33.39 47.57 39.40
+=== RUN   TestCheckRejectsUnservable
+    config_test.go:175: socket_mode 0400: config: socket_mode "0400": a client needs write permission to connect: the owner's, and the group's with any group bit
+    config_test.go:175: socket_mode 0000: config: socket_mode "0000": a client needs write permission to connect: the owner's, and the group's with any group bit
+    config_test.go:175: socket_mode 0640: config: socket_mode "0640": a client needs write permission to connect: the owner's, and the group's with any group bit
+    config_test.go:175: socket_mode 0060: config: socket_mode "0060": a client needs write permission to connect: the owner's, and the group's with any group bit
+    config_test.go:175: socket_mode 0620: <nil>
+    config_test.go:175: base_url https://1.2.3.4: config: upstreams.anthropic.base_url "https://1.2.3.4": the host is an IP address; the gateway dials only names, whose every answer it checks
+    config_test.go:175: base_url https://[::1]:8443: config: upstreams.anthropic.base_url "https://[::1]:8443": the host is an IP address; the gateway dials only names, whose every answer it checks
+    config_test.go:175: an overlong socket path: config: listen: "unix:/tmp/sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss": a Unix socket path is at most 103 bytes here, and this one is 104
+    config_test.go:175: the longest socket path: <nil>
+    config_test.go:175: models {}: config: policy.models: it names no model, so every request would be refused; leave it out for the built-in list
+    config_test.go:175: models with an empty vendor only: config: policy.models: it names no model, so every request would be refused; leave it out for the built-in list
+    config_test.go:175: models with one vendor shut out: <nil>
+--- PASS: TestCheckRejectsUnservable (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/config	0.250s

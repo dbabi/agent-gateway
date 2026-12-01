@@ -1,0 +1,31 @@
+# go test -count=1 -run '^TestCheckRejectsUnservable$' -v ./internal/config/
+# before the fix: internal/config/config.go as at 73f52c8 (main, #64 and #65), with this branch's test. Parse accepts
+# all 9 configs that cannot serve: a socket mode with no owner write, or group bits with no group write; an IP literal
+# as base_url; a socket path of 104 bytes, as long as this platform's sun_path; a models list that names no model.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 33.39 47.57 39.40
+=== RUN   TestCheckRejectsUnservable
+    config_test.go:175: socket_mode 0400: <nil>
+    config_test.go:177: socket_mode 0400: <nil>, want "socket_mode \"0400\": a client needs write"
+    config_test.go:175: socket_mode 0000: <nil>
+    config_test.go:177: socket_mode 0000: <nil>, want "socket_mode \"0000\": a client needs write"
+    config_test.go:175: socket_mode 0640: <nil>
+    config_test.go:177: socket_mode 0640: <nil>, want "socket_mode \"0640\": a client needs write"
+    config_test.go:175: socket_mode 0060: <nil>
+    config_test.go:177: socket_mode 0060: <nil>, want "socket_mode \"0060\": a client needs write"
+    config_test.go:175: socket_mode 0620: <nil>
+    config_test.go:175: base_url https://1.2.3.4: <nil>
+    config_test.go:177: base_url https://1.2.3.4: <nil>, want "upstreams.anthropic.base_url \"https://1.2.3.4\": the host is an IP address"
+    config_test.go:175: base_url https://[::1]:8443: <nil>
+    config_test.go:177: base_url https://[::1]:8443: <nil>, want "upstreams.anthropic.base_url \"https://[::1]:8443\": the host is an IP address"
+    config_test.go:175: an overlong socket path: <nil>
+    config_test.go:177: an overlong socket path: <nil>, want "a Unix socket path is at most 103 bytes"
+    config_test.go:175: the longest socket path: <nil>
+    config_test.go:175: models {}: <nil>
+    config_test.go:177: models {}: <nil>, want "policy.models: it names no model"
+    config_test.go:175: models with an empty vendor only: <nil>
+    config_test.go:177: models with an empty vendor only: <nil>, want "policy.models: it names no model"
+    config_test.go:175: models with one vendor shut out: <nil>
+--- FAIL: TestCheckRejectsUnservable (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/config	0.236s
+FAIL

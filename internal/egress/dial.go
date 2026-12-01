@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -75,8 +76,8 @@ type Dialer struct {
 	own  func() ([]netip.Prefix, error)                                    // tests; nil is ownAddrs
 }
 
-// Addrs is the checked answers for host: Fixed's, or the resolver's when every one of them is public, not the box's
-// own and in no prefix of Deny.
+// Addrs is the checked answers for host: Fixed's, by host as written, or else the resolver's for host rooted (with a
+// final dot), when every one of them is public, not the box's own and in no prefix of Deny.
 func (d *Dialer) Addrs(ctx context.Context, host string) ([]netip.Addr, error) {
 	if a, ok := d.Fixed[host]; ok {
 		return a, nil
@@ -90,7 +91,8 @@ func (d *Dialer) Addrs(ctx context.Context, host string) ([]netip.Addr, error) {
 	}
 	rctx, cancel := context.WithTimeout(ctx, Budget)
 	defer cancel()
-	as, err := r.LookupNetIP(rctx, "ip", host)
+	// rooted: a resolver tries a name with a final dot alone, never under a resolv.conf search domain (#64)
+	as, err := r.LookupNetIP(rctx, "ip", strings.TrimSuffix(host, ".")+".")
 	var dnsErr *net.DNSError
 	switch {
 	case errors.As(err, &dnsErr) && dnsErr.IsNotFound:

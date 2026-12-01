@@ -1,0 +1,18 @@
+Reading additional input from stdin...
+OpenAI Codex v0.172.0
+--------
+workdir: /private/tmp/agent-gateway-e2e.chD7gx/home/work
+model: gpt-5.5
+provider: gw
+approval: never
+sandbox: read-only
+reasoning effort: none
+reasoning summaries: none
+session id: 01a22efe-012b-7153-afdf-a50c6ae08126
+--------
+user
+Say hi, then run: echo hi
+ERROR: {"agent_gateway":{"id":"gw_c457e336a8dea437","ptr":"/input/5/tools/0/tools/0/defer_loading","what":"field"},"error":{"code":"field","message":"agent-gateway field: input.5.tools.0.tools.0.defer_loading: Extra inputs are not permitted","param":"/input/5/tools/0/tools/0/defer_loading","type":"invalid_request_error"}}
+ERROR: {"agent_gateway":{"id":"gw_c457e336a8dea437","ptr":"/input/5/tools/0/tools/0/defer_loading","what":"field"},"error":{"code":"field","message":"agent-gateway field: input.5.tools.0.tools.0.defer_loading: Extra inputs are not permitted","param":"/input/5/tools/0/tools/0/defer_loading","type":"invalid_request_error"}}
+tokens used
+9,526
