@@ -1,0 +1,41 @@
+# The merge of origin/main 606aa4c (#104, #106, #108, #109 and #110) into issue-18-metrics 190e092, before its commit.
+# go1.26.11 darwin/arm64, load averages 9.19 10.99 18.08 at the start.
+
+# scripts/check.sh > out 2>&1; echo $?   (exit 0; no pipe, so the exit status is the script's)
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	20.138s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	2.765s
+ok  	github.com/dbabi/agent-gateway/internal/audit	6.294s
+ok  	github.com/dbabi/agent-gateway/internal/canary	4.791s
+ok  	github.com/dbabi/agent-gateway/internal/config	2.266s
+ok  	github.com/dbabi/agent-gateway/internal/egress	14.270s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	30.326s
+ok  	github.com/dbabi/agent-gateway/internal/metrics	3.661s
+ok  	github.com/dbabi/agent-gateway/internal/schema	7.586s
+ok  	github.com/dbabi/agent-gateway/internal/session	3.122s
+shellcheck: ok
+
+# GOPROXY=file://$(go env GOMODCACHE)/cache/download go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+# exit 0, no output
+# GOOS=linux staticcheck ./...   (the same v0.8.2, go installed from the module cache into a temp GOBIN; staticcheck 2026.2.2 (0.8.2))
+# exit 0, no output
+# GOOS=linux go vet ./..., and GOARCH=arm64
+# exit 0, no output, both
+
+# go test -list . ./...   (darwin)
+# 150 top-level tests, 10 fuzz tests and 9 benchmarks, in 10 packages; TestPeerUID (peer_linux_test.go) makes 151 on
+# Linux. The Test, Fuzz and Benchmark funcs are the union of both sides', and no more: the merge's checks are in
+# TestStoreReload and TestReloadable. The branch's own count, 129 and 128 with 8 benchmarks, missed the review's
+# TestTextChecksNamesOnce, TestServeMetricsCap and BenchmarkText.
+
+# What the code merge had to add, which no conflict marker showed: #17's Store.Reload makes a config session whose
+# canaries or policy alone changed a new session, which takes over the old one's slots in flight, and #18 gives each
+# session its own Counts, made at its insert. Merged as they were, such a reload would have started the session's
+# metrics again at 0 while its key is served on, and the counts of its requests in flight would have gone to the old
+# session, which no scrape lists. And a field added to Config is one a reload refuses until it is named reloadable,
+# which metrics_listen, a listener, must not be. Now:
+# - Store.Reload hands the new session the old one's Counts with its slots, so its series goes on, and a session the
+#   file gives a new key starts at 0, as it starts with nothing in flight (TestStoreReload's new checks).
+# - TestReloadable has a row for metrics_listen: a reload that changes it is refused, naming MetricsListen.
+# Each of the 3 mutants of those lines fails a named test: mutants.sh, mutants.txt.

@@ -1,0 +1,54 @@
+# go test -race -count=1 -run '^(TestChain|TestVerifyBreaks|TestWrite|TestRotate|TestReopen|TestAuditVerify|TestHangupReopensAuditLog)$' -v ./internal/audit/ ./cmd/agent-gateway/
+# after the fix, on this branch. Lines the gateway logs are left out; the temp dirs in the paths are go test's.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages  59.05 64.05 72.59 
+=== RUN   TestWrite
+--- PASS: TestWrite (0.00s)
+=== RUN   TestRotate
+    audit_test.go:248: 300 records written, the last 27 kept in 4 files of at most 1000 bytes: 3699 bytes, the cap 4000
+    audit_test.go:271: stderr: 42 rotations, 39 drops of 37183 bytes in all; with the 3699 bytes kept, the 40882 written
+--- PASS: TestRotate (0.11s)
+=== RUN   TestReopen
+=== RUN   TestReopen/alone
+    audit_test.go:369: 3029 records written, in 21 of 21 files, through 20 moves and reopens
+=== RUN   TestReopen/with_the_log's_own_rotation
+    audit_test.go:369: 1975 records written, in 35 of 35 files, through 20 moves and reopens
+--- PASS: TestReopen (1.96s)
+    --- PASS: TestReopen/alone (0.16s)
+    --- PASS: TestReopen/with_the_log's_own_rotation (1.79s)
+=== RUN   TestChain
+    chain_test.go:89: one chain of 48 records across 9 files: [audit.jsonl.5 audit.jsonl.4 audit.jsonl.3 audit.jsonl.2 audit.jsonl.1 audit.jsonl-20261201 audit.jsonl-20261202 audit.jsonl-20261203 audit.jsonl]
+--- PASS: TestChain (0.06s)
+=== RUN   TestVerifyBreaks
+=== RUN   TestVerifyBreaks/an_edit
+    chain_test.go:221: audit.jsonl:6: its prev is not the hash of the line before it: one of the two was changed
+=== RUN   TestVerifyBreaks/a_deletion
+    chain_test.go:221: audit.jsonl:5: seq 6 after seq 4: a record was removed, added or moved before it, or the file was cut there
+=== RUN   TestVerifyBreaks/a_truncation_at_a_line's_end,_then_a_record
+    chain_test.go:221: audit.jsonl:8: seq 11 after seq 7: a record was removed, added or moved before it, or the file was cut there
+=== RUN   TestVerifyBreaks/a_truncation_inside_a_line
+    chain_test.go:221: audit.jsonl:10: cut short: the file ends inside this line
+=== RUN   TestVerifyBreaks/two_records_swapped
+    chain_test.go:221: audit.jsonl:3: seq 4 after seq 2: a record was removed, added or moved before it, or the file was cut there
+=== RUN   TestVerifyBreaks/a_line_that_is_no_record
+    chain_test.go:221: audit.jsonl:4: not a record of the chain
+=== RUN   TestVerifyBreaks/a_new_chain_inside_a_file
+    chain_test.go:221: audit.jsonl:6: seq 1 after seq 5: a record was removed, added or moved before it, or the file was cut there
+--- PASS: TestVerifyBreaks (0.20s)
+    --- PASS: TestVerifyBreaks/an_edit (0.01s)
+    --- PASS: TestVerifyBreaks/a_deletion (0.00s)
+    --- PASS: TestVerifyBreaks/a_truncation_at_a_line's_end,_then_a_record (0.01s)
+    --- PASS: TestVerifyBreaks/a_truncation_inside_a_line (0.01s)
+    --- PASS: TestVerifyBreaks/two_records_swapped (0.00s)
+    --- PASS: TestVerifyBreaks/a_line_that_is_no_record (0.01s)
+    --- PASS: TestVerifyBreaks/a_new_chain_inside_a_file (0.01s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/audit	3.850s
+=== RUN   TestHangupReopensAuditLog
+--- PASS: TestHangupReopensAuditLog (0.04s)
+=== RUN   TestAuditVerify
+    verify_test.go:33: audit verify: ok: 30 records in 5 files, seq 1 to 30; the last record's sha256 is 16c84d65f1ee54c323c033b89fe70c4e5b4762564cb4ccbc6c723ddb37f2b60b
+    verify_test.go:48: audit verify: /var/folders/5n/fr97kgh11539tdl34hvd01g40000gq/T/TestAuditVerify968507546/001/audit.jsonl.3:2: its prev is not the hash of the line before it: one of the two was changed
+--- PASS: TestAuditVerify (0.03s)
+PASS
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	1.557s
+# exit 0

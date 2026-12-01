@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,7 +33,8 @@ type File struct {
 	AuditLog    string              `json:"audit_log"`
 	Upstreams   map[string]Upstream `json:"upstreams"`
 	Sessions    []Session           `json:"sessions"`
-	Policy      Policy              `json:"policy"`
+	Policy      Policy              `json:"policy"`   // the default policy
+	Policies    map[string]Policy   `json:"policies"` // more, by name: a session that names one gets it instead (#16)
 	Caps        Caps                `json:"caps"`
 	Proxy       Proxy               `json:"proxy"`
 	// DenyPrefixes are more networks no answer may be in, such as Azure's public 168.63.129.16/32. Every pinned dial
@@ -51,6 +54,8 @@ type File struct {
 	// AuditMaxBytes caps one audit file, and AuditKeep counts the old files kept (#85). Both 0: no rotation.
 	AuditMaxBytes int64 `json:"audit_max_bytes"`
 	AuditKeep     int   `json:"audit_keep"`
+	// MetricsListen serves Prometheus's text format on GET /metrics (#18), in listen's forms; none: no metrics.
+	MetricsListen []string `json:"metrics_listen"`
 }
 
 // Upstream is one vendor.
@@ -60,11 +65,13 @@ type Upstream struct {
 	KeyFile string `json:"key_file"`
 }
 
-// Session is one agent session: its name, its placeholder key, and more canaries.
+// Session is one agent session: its name, its placeholder key, more canaries, and the name of its policy, if not the
+// default.
 type Session struct {
 	Name     string   `json:"name"`
 	Key      string   `json:"key"`
 	Canaries []string `json:"canaries"`
+	Policy   string   `json:"policy"`
 }
 
 // Policy is schema.Policy as written.
@@ -109,13 +116,15 @@ type Listener struct {
 // Config is a checked File, with the keys loaded.
 type Config struct {
 	Listen, ProxyListen []Listener
+	MetricsListen       []Listener // none: no metrics
 	SocketMode          os.FileMode
 	AuditLog            string
 	AuditMaxBytes       int64 // 0: the log never rotates; hello lists deny_bounds only when it does, with session_dir
 	AuditKeep           int
 	Upstreams           map[string]gateway.Upstream
 	Sessions            *session.Store
-	Policy              *schema.Policy
+	Policy              *schema.Policy            // the default
+	Policies            map[string]*schema.Policy // by name, for the sessions that name one, and the admin socket's adds
 	Caps                gateway.Caps
 	MaxConns            int
 	ProxyAllow          []egress.Entry
@@ -130,6 +139,26 @@ type Config struct {
 	RelayUIDs           []uint32
 	SocketsConns        int // the cap across every session socket
 	Warnings            []string
+	Path                string // the file Load read, which a reload reads again (#17); "" from Parse
+}
+
+// reloads are the fields a reload applies (#17); every other field takes a restart, and a reload that changes one is
+// refused whole. A field added to Config is in the second group unless it is named here.
+var reloads = []string{"Sessions", "Policy", "Caps", "ProxyAllow", "ProxyIdle", "Warnings"}
+
+// Reloadable is nil if n, the config file read again, differs from c only in what a reload applies: the sessions, the
+// policy each names (#16), their caps, the default policy, the proxy allowlist, and the caps other than max_conns and
+// session_sockets_conns, which size the listeners' connection slots. policies takes a restart: a session the admin
+// socket added keeps the policy it was added with. Otherwise it names the first field n changes, never its value.
+func (c *Config) Reloadable(n *Config) error {
+	a, b := reflect.ValueOf(c).Elem(), reflect.ValueOf(n).Elem()
+	for i := range a.NumField() {
+		f := a.Type().Field(i)
+		if !slices.Contains(reloads, f.Name) && !reflect.DeepEqual(a.Field(i).Interface(), b.Field(i).Interface()) {
+			return fmt.Errorf("config: %s: a reload can't change it; restart instead", f.Name)
+		}
+	}
+	return nil
 }
 
 // maxSessionDir keeps <session_dir>/<name>/proxy.sock, with a name of 48 bytes, within a Unix socket's path on macOS:
@@ -148,7 +177,11 @@ func Load(path string, getenv func(string) string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Parse(b, getenv)
+	c, err := Parse(b, getenv)
+	if err == nil {
+		c.Path = path
+	}
+	return c, err
 }
 
 // Parse checks a config file's bytes.
@@ -200,6 +233,9 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 		return nil, err
 	}
 	if c.ProxyListen, err = listeners("proxy_listen", f.ProxyListen, seen); err != nil {
+		return nil, err
+	}
+	if c.MetricsListen, err = listeners("metrics_listen", f.MetricsListen, seen); err != nil {
 		return nil, err
 	}
 	if c.SessionDir != "" && len(c.Listen)+len(c.ProxyListen) > 0 {
@@ -315,9 +351,25 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 	reqs, conns := 8, 32
 	setInt(&reqs, cp.SessionRequests)
 	setInt(&conns, cp.SessionConns)
+	if c.Policy, err = policy("policy", f.Policy, c.Upstreams); err != nil {
+		return nil, err
+	}
+	c.Policies = map[string]*schema.Policy{}
+	for _, n := range slices.Sorted(maps.Keys(f.Policies)) {
+		if n == "" { // "" is the default's, for a session that names none
+			return nil, errors.New("config: policies: each policy needs a name")
+		}
+		if c.Policies[n], err = policy("policies."+n, f.Policies[n], c.Upstreams); err != nil {
+			return nil, err
+		}
+	}
 	var ss []session.Session
 	for _, s := range f.Sessions {
-		ss = append(ss, session.Session{Name: s.Name, Key: s.Key, Canaries: s.Canaries})
+		p := c.Policies[s.Policy]
+		if s.Policy != "" && p == nil {
+			return nil, fmt.Errorf("config: sessions: session %s: policy %q is not in policies", s.Name, s.Policy)
+		}
+		ss = append(ss, session.Session{Name: s.Name, Key: s.Key, Canaries: s.Canaries, Policy: p})
 	}
 	if c.Sessions, err = session.NewStore(ss, reqs, conns); err != nil {
 		return nil, fmt.Errorf("config: sessions: %w", err)
@@ -329,30 +381,6 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 			}
 		}
 	}
-	for _, t := range f.Policy.ServerTools {
-		if !slices.Contains(schema.Families, t) {
-			return nil, fmt.Errorf("config: policy.server_tools: %q: want one of %s", t, strings.Join(schema.Families, ", "))
-		}
-	}
-	named := 0
-	for v, ms := range f.Policy.Models {
-		if _, ok := DefaultBase[v]; !ok {
-			return nil, fmt.Errorf("config: policy.models: %q: only anthropic and openai", v)
-		}
-		for m, n := range ms {
-			if n < 1 {
-				return nil, fmt.Errorf("config: policy.models.%s.%s: max output tokens must be at least 1", v, m)
-			}
-		}
-		if _, ok := c.Upstreams[v]; ok { // a vendor with no upstream gets 502 upstream_key whatever its models
-			named += len(ms)
-		}
-	}
-	if f.Policy.Models != nil && named == 0 { // {} replaces the built-in list with nothing: every request is refused
-		return nil, errors.New("config: policy.models: it names no model of a vendor in upstreams, so every request would be refused; leave it out for the built-in list")
-	}
-	c.Policy = &schema.Policy{ServerTools: f.Policy.ServerTools, URLImages: f.Policy.URLImages, URLDocuments: f.Policy.URLDocuments,
-		MCPServers: f.Policy.MCPServers, Models: f.Policy.Models, ExtraBetas: f.Policy.ExtraBetas}
 	for _, a := range f.Proxy.Allow {
 		e, err := egress.ParseEntry(a)
 		if err != nil {
@@ -382,6 +410,35 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 		c.Warnings = append(c.Warnings, "proxy.require_session is false: any local process may use the proxy")
 	}
 	return c, nil
+}
+
+// policy checks one policy as written, the default or a named one: field is where it sits, for its errors. A policy
+// is whole: a named one takes nothing from the default.
+func policy(field string, p Policy, ups map[string]gateway.Upstream) (*schema.Policy, error) {
+	for _, t := range p.ServerTools {
+		if !slices.Contains(schema.Families, t) {
+			return nil, fmt.Errorf("config: %s.server_tools: %q: want one of %s", field, t, strings.Join(schema.Families, ", "))
+		}
+	}
+	named := 0
+	for v, ms := range p.Models {
+		if _, ok := DefaultBase[v]; !ok {
+			return nil, fmt.Errorf("config: %s.models: %q: only anthropic and openai", field, v)
+		}
+		for m, n := range ms {
+			if n < 1 {
+				return nil, fmt.Errorf("config: %s.models.%s.%s: max output tokens must be at least 1", field, v, m)
+			}
+		}
+		if _, ok := ups[v]; ok { // a vendor with no upstream gets 502 upstream_key whatever its models
+			named += len(ms)
+		}
+	}
+	if p.Models != nil && named == 0 { // {} replaces the built-in list with nothing: every request is refused
+		return nil, fmt.Errorf("config: %s.models: it names no model of a vendor in upstreams, so every request would be refused; leave it out for the built-in list", field)
+	}
+	return &schema.Policy{ServerTools: p.ServerTools, URLImages: p.URLImages, URLDocuments: p.URLDocuments,
+		MCPServers: p.MCPServers, Models: p.Models, ExtraBetas: p.ExtraBetas}, nil
 }
 
 func set64(dst *int64, v int64) {

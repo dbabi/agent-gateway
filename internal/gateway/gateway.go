@@ -34,6 +34,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dbabi/agent-gateway/internal/audit"
+	"github.com/dbabi/agent-gateway/internal/metrics"
 	"github.com/dbabi/agent-gateway/internal/schema"
 	"github.com/dbabi/agent-gateway/internal/session"
 )
@@ -61,15 +62,17 @@ var DefaultCaps = Caps{MaxBody: 32 << 20, MaxReply: 64 << 20, MaxBodies: 6, Body
 
 // Server is the model-API handler.
 type Server struct {
-	Policy    *schema.Policy
+	Policy    *schema.Policy // the default: a session's own policy (#16), if it has one, replaces it
 	Sessions  *session.Store
 	Upstreams map[string]Upstream // "anthropic", "openai"
 	Transport http.RoundTripper   // pinned dialing (egress.Dialer.Transport); tests use their own
 	Audit     *audit.Log
 	Caps      Caps
+	Metrics   *metrics.Set // nil: none
 
+	mu     sync.Mutex // Policy, Caps and bodies, which Reload changes while the Server serves
 	once   sync.Once
-	bodies chan struct{} // the body slots; each session's share of them is its own (share)
+	bodies chan struct{} // the body slots; each session's share of them is its own (Session.Share)
 	pre    *audit.Quota  // on the refusals made before a session is known, on a shared listener
 }
 
@@ -79,10 +82,11 @@ type Server struct {
 // proxy's refusals with no session have the same quota. A session's own socket has quotas of its own.
 const preAuthPerSec = audit.PreSessionPerSec
 
-// Handler serves every route on a shared listener, where the key of any live session is taken. Caps must not change
-// after it or SessionHandler is called; the sessions in Sessions may, since the Store is safe for concurrent use, and a
-// session added later gets its share of the body slots at its first request. It panics if Policy, Sessions, Audit or
-// Transport is nil, or an Upstream has no Base, each of which would panic in every request it reached.
+// Handler serves every route on a shared listener, where the key of any live session is taken. Policy and Caps change
+// after it or SessionHandler is called only through Reload; the sessions in Sessions may, since the Store is safe for
+// concurrent use, and a session added later gets its share of the body slots at its first request. It panics if
+// Policy, Sessions, Audit or Transport is nil, or an Upstream has no Base, each of which would panic in every request
+// it reached.
 func (s *Server) Handler() http.Handler {
 	s.setup()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, nil) })
@@ -109,6 +113,8 @@ type own struct {
 
 // setup refuses an incomplete Server, and makes the body slots once.
 func (s *Server) setup() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.Policy == nil || s.Sessions == nil || s.Audit == nil || s.Transport == nil {
 		panic("gateway: a Server needs its Policy, Sessions, Audit and Transport")
 	}
@@ -123,9 +129,28 @@ func (s *Server) setup() {
 	})
 }
 
-// share is ss's share of the body slots, half of them (at least 1), made at its first request.
+// share is ss's share of the body slots, half of them (at least 1), made at its first request, and again at its first
+// request after a Reload that changed their number.
 func (s *Server) share(ss *session.Session) chan struct{} {
-	return ss.Share(max(s.Caps.MaxBodies/2, 1))
+	s.mu.Lock()
+	n := s.Caps.MaxBodies
+	s.mu.Unlock()
+	return ss.Share(max(n/2, 1))
+}
+
+// Reload makes c the caps of each request that starts after it, and p the default policy of each request whose body
+// is in after it (#17), as a session's own (#16) is that of the session its key finds then: the policy plays no part
+// once a request is forwarded, and read at the start, it would hold for a body that trickles in for up to
+// body_timeout_s after a reload that tightened it. A request in flight keeps the caps it started with, its reply cap
+// too, and gives a body slot it holds back to the slots it took it from, so for as long as its body takes, a
+// max_bodies that the reload lowered can leave more bodies in flight than it allows.
+func (s *Server) Reload(p *schema.Policy, c Caps) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c.MaxBodies != s.Caps.MaxBodies {
+		s.bodies = make(chan struct{}, max(c.MaxBodies, 1))
+	}
+	s.Policy, s.Caps = p, c
 }
 
 // req is one request's state, for its refusal and its audit records.
@@ -134,7 +159,9 @@ type req struct {
 	vendor  string
 	path    string
 	session *session.Session
-	own     *own // the session's own socket the request came on, or nil on a shared listener
+	own     *own           // the session's own socket the request came on, or nil on a shared listener
+	policy  *schema.Policy // the policy once the body is in: the session's own (#16), or the default
+	caps    Caps           // the caps at the request's start, which it keeps to its end
 	start   time.Time
 	read    bool // the body was read whole: only then may the connection serve another request
 }
@@ -154,7 +181,10 @@ func vendorOf(p string) string {
 
 // serve answers one request. o is the session's own socket it came on, or nil on a shared listener.
 func (s *Server) serve(w http.ResponseWriter, r *http.Request, o *own) {
-	q := &req{id: newID(), vendor: vendorOf(r.URL.Path), path: r.URL.Path, own: o, start: time.Now()}
+	s.mu.Lock()
+	q := &req{id: newID(), vendor: vendorOf(r.URL.Path), path: r.URL.Path, own: o, caps: s.Caps, start: time.Now()}
+	bodies := s.bodies
+	s.mu.Unlock()
 	if r.Method == http.MethodHead && r.URL.Path == schema.Hello && r.URL.RawQuery == "" && r.ContentLength == 0 {
 		w.Header().Set("Content-Length", "0")
 		return // a probe with a body is no probe: it gets the 404 below, which closes the connection
@@ -166,6 +196,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, o *own) {
 		return
 	}
 	q.path = ep.Path
+	s.Metrics.Request(q.vendor, ep.Path)
 	k := clientKey(r.Header)
 	q.session = s.Sessions.Find(k)
 	if o != nil && q.session != o.ss {
@@ -180,6 +211,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, o *own) {
 		s.deny(w, q, http.StatusUnauthorized, "session", "", "", "")
 		return
 	}
+	q.session.Counts().Requests.Add(1)
 	release, ok := q.session.TryLLM()
 	if !ok {
 		s.deny(w, q, http.StatusTooManyRequests, "session_requests", "", "", "")
@@ -189,14 +221,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, o *own) {
 	// one of the session's share of the body slots, then a body slot: a session that stalls its bodies holds only
 	// its share
 	wait := slotWait
-	if s.Caps.BodyTimeout > 0 {
-		wait = min(wait, s.Caps.BodyTimeout/2)
+	if q.caps.BodyTimeout > 0 {
+		wait = min(wait, q.caps.BodyTimeout/2)
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	share := s.share(q.session)
-	ok = take(r.Context(), share, timer.C)
-	if ok && !take(r.Context(), s.bodies, timer.C) {
+	ok = s.take(r.Context(), share, timer.C, "share")
+	if ok && !s.take(r.Context(), bodies, timer.C, "body") {
 		<-share
 		ok = false
 	}
@@ -211,10 +243,18 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, o *own) {
 	var rj *schema.Rejection
 	var slot string
 	err := func() error {
-		defer func() { <-s.bodies; <-share }() // on a panic too: a slot not given back is lost for good
-		body, err := s.readBody(w, r, q.start)
+		defer func() { <-bodies; <-share }() // on a panic too: a slot not given back is lost for good
+		body, err := s.readBody(w, r, q)
 		if err == nil {
-			c, rj = schema.Validate(ep, body, s.Policy)
+			s.mu.Lock()
+			q.policy = s.Policy
+			s.mu.Unlock()
+			// a session's own policy replaces the default (#16), as the session its key finds now has it: a reload
+			// may have given it another
+			if ss := s.Sessions.Find(k); ss != nil && ss.Policy != nil {
+				q.policy = ss.Policy
+			}
+			c, rj = schema.Validate(ep, body, q.policy)
 			slot = s.requestCanary(r, q.session, ep.Vendor, c.Body) // the costliest check, so within the slot too
 		}
 		return err
@@ -237,7 +277,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, o *own) {
 		s.deny(w, q, http.StatusForbidden, "canary", "", "", slot)
 		return
 	}
-	if b := schema.CheckBetas(ep.Vendor, r.Header.Values(betaHeader(ep.Vendor)), s.Policy); b != nil {
+	if b := schema.CheckBetas(ep.Vendor, r.Header.Values(betaHeader(ep.Vendor)), q.policy); b != nil {
 		s.reject(w, q, b)
 		return
 	}
@@ -250,6 +290,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, o *own) {
 		s.deny(w, q, http.StatusBadGateway, "upstream_key", "", "", "")
 		return
 	}
+	// the key must still find a live session: a revoke, a TTL or a reload may have ended it while the body came, and a
+	// body held back would carry a dead key's request to the vendor
+	if s.Sessions.Find(k) == nil {
+		s.deny(w, q, http.StatusUnauthorized, "session", "", "", "")
+		return
+	}
 	sum := sha256.Sum256(c.Body)
 	if err := s.Audit.Write(map[string]any{"type": "llm", "id": q.id, "decision": "allow", "session": q.session.Name,
 		"vendor": ep.Vendor, "endpoint": ep.Path, "model": c.Model, "stream": c.Stream, "server_tools": c.Server,
@@ -258,6 +304,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, o *own) {
 		s.deny(w, q, http.StatusServiceUnavailable, "audit_unavailable", "", "", "")
 		return
 	}
+	sent := time.Now()
 	resp, err := s.send(r, ep, c, up)
 	if err != nil && r.Context().Err() != nil { // the agent's leaving canceled the upstream request
 		s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "outcome": "client_gone",
@@ -277,13 +324,22 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, o *own) {
 		return
 	}
 	defer resp.Body.Close()
+	s.Metrics.Upstream(ep.Vendor, resp.StatusCode, sent)
 	n, outcome := s.relay(r.Context(), w, q, c.Stream, up.Key, resp)
+	s.Metrics.ReplyBytes(ep.Vendor, n)
 	s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "status": resp.StatusCode,
 		"outcome": outcome, "bytes": n, "ms": time.Since(q.start).Milliseconds()})
 }
 
-// take takes a slot of sem, unless wait fires or ctx ends first.
-func take(ctx context.Context, sem chan struct{}, wait <-chan time.Time) bool {
+// take takes a slot of sem, unless wait fires or ctx ends first. A slot not free at once is a wait, which the metrics
+// count, as one for slot, as it ends.
+func (s *Server) take(ctx context.Context, sem chan struct{}, wait <-chan time.Time, slot string) bool {
+	select {
+	case sem <- struct{}{}:
+		return true
+	default:
+	}
+	defer s.Metrics.SlotWait(slot, time.Now())
 	select {
 	case sem <- struct{}{}:
 		return true
@@ -318,10 +374,19 @@ func (s *Server) requestCanary(r *http.Request, ss *session.Session, vendor stri
 		return h
 	}
 	// the body as the vendor's JSON parser reads it (escapes such as \n decoded), and as a tool reads the tool-call
-	// arguments in it (decoded again)
-	for _, v := range unescapedViews(body) {
-		sc.Reset()
-		sc.Write(v)
+	// arguments in it (decoded again), as unescapedViews has them. A form decoded with escapes that leave the hex digits
+	// as they were has the hex view of the form before, which was read already.
+	for range 2 {
+		if bytes.IndexByte(body, '\\') < 0 {
+			break
+		}
+		var sameHex bool
+		if body, sameHex = unescape(body); sameHex {
+			sc.ResetHex()
+		} else {
+			sc.Reset()
+		}
+		sc.Write(body)
 		if h := sc.Hit(); h != "" {
 			return h
 		}
@@ -339,17 +404,17 @@ func (e *capError) Error() string { return "cap " + e.what }
 
 var errEncoding = errors.New("unsupported Content-Encoding")
 
-// readBody reads r's body within the caps: at most MaxBody bytes as sent and, for a gzip body, at most MaxBody
-// decoded, so a zip bomb stops at the cap; all within BodyTimeout of start, when the request arrived. It then lifts
+// readBody reads r's body within q's caps: at most MaxBody bytes as sent and, for a gzip body, at most MaxBody
+// decoded, so a zip bomb stops at the cap; all within BodyTimeout of q's start, when the request arrived. It then lifts
 // the read deadline, so a long streamed answer is not cut off.
 //
 // From agentbox internal/broker.ReadBody (Apache-2.0, same owner), with a plain deadline for its pacing.
-func (s *Server) readBody(w http.ResponseWriter, r *http.Request, start time.Time) ([]byte, error) {
+func (s *Server) readBody(w http.ResponseWriter, r *http.Request, q *req) ([]byte, error) {
 	rc := http.NewResponseController(w)
-	if s.Caps.BodyTimeout > 0 {
-		rc.SetReadDeadline(start.Add(s.Caps.BodyTimeout))
+	if q.caps.BodyTimeout > 0 {
+		rc.SetReadDeadline(q.start.Add(q.caps.BodyTimeout))
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.Caps.MaxBody))
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, q.caps.MaxBody))
 	var mb *http.MaxBytesError
 	switch {
 	case errors.As(err, &mb):
@@ -373,11 +438,11 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request, start time.Tim
 		return nil, errEncoding
 	}
 	zr.Multistream(false)
-	out, err := io.ReadAll(io.LimitReader(zr, s.Caps.MaxBody+1))
+	out, err := io.ReadAll(io.LimitReader(zr, q.caps.MaxBody+1))
 	if err != nil {
 		return nil, errEncoding
 	}
-	if int64(len(out)) > s.Caps.MaxBody {
+	if int64(len(out)) > q.caps.MaxBody {
 		return nil, &capError{http.StatusRequestEntityTooLarge, "decoded_bytes"}
 	}
 	return out, nil
@@ -438,12 +503,14 @@ func (s *Server) deny(w http.ResponseWriter, q *req, status int, what, ptr, word
 			*p = ""
 		}
 	}
+	s.Metrics.Denial(q.vendor, what) // every one, under a quota or not
 	rec := map[string]any{"type": "llm", "id": q.id, "decision": "deny", "status": status, "what": what, "vendor": q.vendor}
 	if q.path != "" {
 		rec["endpoint"] = q.path
 	}
 	if q.session != nil {
 		rec["session"] = q.session.Name
+		q.session.Counts().Denials.Add(1)
 	}
 	if q.own != nil {
 		rec["socket"] = q.own.ss.Name
@@ -670,6 +737,7 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 	// abort ends the reply broken, as a break on the vendor's side would: the agent's read fails, so it can't take what
 	// it got for the whole reply. Before the head goes out, the agent gets no reply at all.
 	abort := func(outcome string) {
+		s.Metrics.ReplyBytes(q.vendor, n)
 		s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "status": resp.StatusCode,
 			"outcome": outcome, "bytes": n, "ms": time.Since(q.start).Milliseconds()})
 		panic(http.ErrAbortHandler)
@@ -677,7 +745,7 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 	// the request, not the reply's type, says how the agent reads a 2xx reply: an SDK that asked for a stream reads it
 	// as SSE whatever its type, and one that did not reads it as JSON
 	if !stream || resp.StatusCode/100 != 2 {
-		b, err := io.ReadAll(io.LimitReader(resp.Body, s.Caps.MaxReply+1))
+		b, err := io.ReadAll(io.LimitReader(resp.Body, q.caps.MaxReply+1))
 		switch {
 		case err != nil && ctx.Err() != nil: // the agent's leaving ended the read: no refusal, and no log line
 			abort("client_gone")
@@ -685,7 +753,7 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 			clear()
 			s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "unreachable")
 			return 0, "upstream_read"
-		case int64(len(b)) > s.Caps.MaxReply:
+		case int64(len(b)) > q.caps.MaxReply:
 			clear()
 			s.deny(w, q, http.StatusBadGateway, "reply_bytes", "", "", "")
 			return 0, "reply_bytes"
@@ -727,8 +795,10 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 	rc := http.NewResponseController(w)
 	rc.Flush()
 	// the joined text of the delta events, what the client reads once it joins them: as each event's JSON decodes it,
-	// for text, and decoded again (jm2, js2), as a tool reads partial_json and arguments, which are JSON
+	// for text, and decoded again (jm2, js2), as a tool reads partial_json and arguments, which are JSON. The tool
+	// decodes them joined, so an escape split between two deltas waits in unesc for the second (#12).
 	var joined sseText
+	var unesc unescaper
 	jm, js := newMatcher(key), q.session.Scanner()
 	jm2, js2 := newMatcher(key), q.session.Scanner()
 	us := q.session.Scanner() // the events that go out, JSON-unescaped
@@ -748,19 +818,19 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 			}
 			_, jfound := jm.feed(text)
 			js.Write(text)
-			txt := unescapeJSON(text)
+			txt := unesc.feed(text, end)
 			_, jfound2 := jm2.feed(txt)
 			js2.Write(txt)
-			// while the joined text ends in what could start the key, its events wait: the event that would
-			// complete it is cut, and the ones before it never reached the agent either. Only whole events go out,
-			// since the joined view reads an event only at its end: the rest of an event waits for it.
+			// while the joined text ends in what could start the key, or in an escape still open, its events wait: the
+			// event that would complete it is cut, and the ones before it never reached the agent either. Only whole
+			// events go out, since the joined view reads an event only at its end: the rest of an event waits for it.
 			pending = append(pending, out...)
 			e := min(joined.end-n, int64(len(pending)))
 			switch {
 			case end:
 				pending = append(pending, m.rest()...)
 				e = int64(len(pending)) // nothing can complete the key any more
-			case len(jm.tail) > 0 || len(jm2.tail) > 0:
+			case len(jm.tail) > 0 || len(jm2.tail) > 0 || len(unesc.open) > 0:
 				e = 0
 			}
 			// what goes out, as the client's JSON parser reads each event, delta or not (message_start, error), and
@@ -778,11 +848,14 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 				cut = "canary_reply"
 			case why != "": // an event the joined view can't read
 				cut = why
-			case seen > s.Caps.MaxReply:
+			case seen > q.caps.MaxReply:
 				cut = "reply_bytes"
 			}
 			if cut != "" {
 				s.alert(q, cut, "stream")
+				// a refusal too, though its 200 went out: no header names it, so it counts by its alert's reason
+				s.Metrics.Denial(q.vendor, cut)
+				q.session.Counts().Denials.Add(1)
 				abort(cut) // the agent sees a cut stream, never the bytes that held the match
 			}
 			if e > 0 {

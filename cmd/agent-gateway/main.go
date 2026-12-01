@@ -6,6 +6,8 @@
 //	agent-gateway mint                      print a fresh session key (also a canary)
 //	agent-gateway forward -listen 127.0.0.1:18120 -to unix:/run/agent-gateway/gw.sock
 //	                                        relay TCP on loopback to the gateway's socket, for a container with no network
+//	agent-gateway audit verify audit.jsonl  check the audit log's hash chain, its own old files first, and report the
+//	                                        first break; or name the files, oldest first
 //	agent-gateway version
 package main
 
@@ -32,6 +34,7 @@ import (
 	"github.com/dbabi/agent-gateway/internal/config"
 	"github.com/dbabi/agent-gateway/internal/egress"
 	"github.com/dbabi/agent-gateway/internal/gateway"
+	"github.com/dbabi/agent-gateway/internal/metrics"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -50,6 +53,7 @@ const usage = `usage:
   agent-gateway check -config gw.json
   agent-gateway mint
   agent-gateway forward -listen 127.0.0.1:18120 -to unix:/path/gw.sock
+  agent-gateway audit verify audit.jsonl | oldest.jsonl ... newest.jsonl
   agent-gateway version`
 
 func run(args []string, out io.Writer) error {
@@ -107,16 +111,50 @@ func run(args []string, out io.Writer) error {
 	case "version":
 		fmt.Fprintln(out, "agent-gateway", version)
 		return nil
+	case "audit":
+		if len(args) < 3 || args[1] != "verify" {
+			return errors.New(usage)
+		}
+		return verify(args[2:], out)
 	}
 	return errors.New(usage)
+}
+
+// verify checks the audit log's hash chain (#20): one path is the log and its own rotation's old files, read oldest
+// first, and more paths are exactly those files, oldest first, as an outside rotator names them.
+func verify(paths []string, out io.Writer) error {
+	files := paths
+	if len(paths) == 1 {
+		var err error
+		if files, err = audit.Files(paths[0]); err != nil {
+			return fmt.Errorf("audit verify: %w", err)
+		}
+	}
+	v, err := audit.Verify(files)
+	if err != nil {
+		return fmt.Errorf("audit verify: %w", err)
+	}
+	fmt.Fprintf(out, "audit verify: ok: %d records in %d files, seq %d to %d; the last record's sha256 is %s", v.Records, v.Files,
+		v.First, v.Last, v.LastHash)
+	if v.Unchained > 0 {
+		fmt.Fprintf(out, "; %d lines before the chain, unchecked", v.Unchained)
+	}
+	if v.Restarts > 0 {
+		fmt.Fprintf(out, "; the chain starts again %d times, at the first line of a file", v.Restarts)
+	}
+	fmt.Fprintln(out)
+	return nil
 }
 
 // listening reports each listener once it is bound: the serve test's hook.
 type listening func(network string, ln net.Listener)
 
 // serve runs the gateway, the proxy, the admin socket and the session sockets on c's listeners until ctx ends or they
-// have all stopped.
+// have all stopped. A SIGHUP reopens the audit log and reloads c's file (reload).
 func serve(ctx context.Context, c *config.Config, ready listening) error {
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
 	al, err := audit.Open(c.AuditLog, c.AuditMaxBytes, c.AuditKeep)
 	if err != nil {
 		return fmt.Errorf("audit log: %w", err)
@@ -129,7 +167,12 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 		al.Forbid(s.Secrets()...)
 	}
 	d := &egress.Dialer{Fixed: c.TestHosts, NAT64: c.NAT64, Deny: c.Deny}
-	gw := &gateway.Server{Policy: c.Policy, Sessions: c.Sessions, Upstreams: c.Upstreams, Transport: d.Transport(), Audit: al, Caps: c.Caps}
+	var m *metrics.Set // nil: none, and each count is a no-op
+	if len(c.MetricsListen) > 0 {
+		m = metrics.New(c.Sessions, al)
+	}
+	gw := &gateway.Server{Policy: c.Policy, Sessions: c.Sessions, Upstreams: c.Upstreams, Transport: d.Transport(), Audit: al, Caps: c.Caps,
+		Metrics: m}
 	h := gw.Handler()
 	var lns []net.Listener
 	closeAll := func() {
@@ -138,7 +181,7 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 		}
 	}
 	// every listener binds before any serves, so a serve that can't bind them all serves nothing
-	for _, l := range slices.Concat(c.Listen, c.ProxyListen) {
+	for _, l := range slices.Concat(c.Listen, c.ProxyListen, c.MetricsListen) {
 		ln, err := bind(l, c.SocketMode)
 		if err != nil {
 			closeAll()
@@ -175,7 +218,7 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 		}
 		// a proxy of their own, so one session's tunnels never take the shared proxy's max_conns slots
 		sp := &egress.Proxy{Allow: c.ProxyAllow, Dialer: d, Sessions: c.Sessions, RequireSession: true, Audit: al,
-			MaxConns: c.SocketsConns, Idle: c.ProxyIdle, Vendors: config.VendorHosts}
+			MaxConns: c.SocketsConns, Idle: c.ProxyIdle, Vendors: config.VendorHosts, Metrics: m}
 		// no bind changes the umask while another does: every bind above ends before the admin socket serves, and each
 		// later one runs under socks.mu
 		socks = &sockets{dir: c.SessionDir, uids: c.RelayUIDs, n: c.MaxConns, all: make(chan struct{}, c.SocketsConns),
@@ -193,45 +236,70 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 		log.Printf("gateway on %s:%s", l.Network, ln.Addr())
 	}
 	var p *egress.Proxy // the shared listeners' proxy, if any
+	var proxies []*egress.Proxy
+	if socks != nil {
+		proxies = append(proxies, socks.proxy)
+	}
 	if len(c.ProxyListen) > 0 {
 		p = &egress.Proxy{Allow: c.ProxyAllow, Dialer: d, Sessions: c.Sessions, RequireSession: c.RequireSession, Audit: al,
-			MaxConns: c.MaxConns, Idle: c.ProxyIdle, Vendors: config.VendorHosts}
+			MaxConns: c.MaxConns, Idle: c.ProxyIdle, Vendors: config.VendorHosts, Metrics: m}
+		proxies = append(proxies, p)
 		for i, l := range c.ProxyListen {
 			ln := lns[len(c.Listen)+i]
 			go func() { errs <- p.Serve(ln) }()
 			log.Printf("proxy on %s:%s, %d entries", l.Network, ln.Addr(), len(c.ProxyAllow))
 		}
 	}
+	for i, l := range c.MetricsListen { // capped as the model API's are: a local process holds at most max_conns fds through it
+		ln := lns[len(c.Listen)+len(c.ProxyListen)+i]
+		srv := httpServer(m, c)
+		srvs = append(srvs, srv)
+		go func() { errs <- srv.Serve(limit(ln, c.MaxConns)) }()
+		log.Printf("metrics on %s:%s", l.Network, ln.Addr())
+	}
 	if adm != nil {
 		ln := lns[len(lns)-1]
 		go func() { errs <- adm.serve(ln) }()
-		tctx, stopSweeps := context.WithCancel(ctx)
-		defer stopSweeps()
-		go func() {
-			t := time.NewTicker(time.Second)
-			defer t.Stop()
-			for {
-				select {
-				case <-tctx.Done():
-					return
-				case <-t.C:
-					adm.sweep()
-				}
-			}
-		}()
 		log.Printf("admin on unix:%s", c.AdminListen)
 	}
+	tctx, stopSweeps := context.WithCancel(ctx)
+	defer stopSweeps()
+	go func() { // the added sessions past their TTL, and the tombs past theirs, a reload's too
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-tctx.Done():
+				return
+			case <-t.C:
+				if adm != nil {
+					adm.sweep()
+				} else {
+					_, dropped := c.Sessions.Sweep()
+					al.Unforbid(dropped...)
+				}
+			}
+		}
+	}()
 	al.Write(map[string]any{"type": "start", "version": version, "listeners": len(c.Listen), "proxy_listeners": len(c.ProxyListen),
 		"admin": adm != nil})
 	// A listener that stops on its own takes no other with it. serve goes on until ctx ends or the last one stops, and
 	// then returns the error, so the process does not exit 0. An accept error such as EMFILE stops none: it is retried.
 	var failed error
+	cur := c // the config in force: c, or the last one a reload applied
 wait:
-	for range cap(errs) {
+	for left := cap(errs); left > 0; {
 		select {
 		case <-ctx.Done():
 			break wait
+		case <-hup:
+			// the audit log first, which an outside rotator may have moved (#19), so the reload's record is in the new file
+			if err := al.Reopen(); err != nil {
+				log.Printf("audit: reopen %s: %v; every record fails until it opens", c.AuditLog, err)
+			}
+			cur = reload(cur, al, gw, proxies)
 		case err := <-errs:
+			left--
 			err = fmt.Errorf("listener stopped: %w", err)
 			log.Print(err)
 			failed = errors.Join(failed, err)
@@ -266,6 +334,51 @@ wait:
 	}
 	al.Write(map[string]any{"type": "stop"})
 	return failed
+}
+
+// reload reads cur's file again, on SIGHUP (#17), and applies its sessions, their caps, its proxy allowlist and its
+// other caps to the requests, tunnels and sessions that start after it, while those in flight keep their own, and its
+// default policy, and the one each session names (#16), to every request whose body is in after it. The sessions the
+// admin socket added stay, with the policy each was added with. A file that fails a check, or that changes anything
+// else, which only a restart applies, policies too, is refused whole, and cur stays. It returns the config in force,
+// whose Sessions is still the store that serves.
+func reload(cur *config.Config, al *audit.Log, gw *gateway.Server, proxies []*egress.Proxy) *config.Config {
+	n, err := config.Load(cur.Path, os.Getenv)
+	if err == nil {
+		err = cur.Reloadable(n)
+	}
+	if err == nil {
+		var vals []string
+		for _, s := range n.Sessions.All() {
+			vals = append(vals, s.Secrets()...)
+		}
+		al.Forbid(vals...) // before the store can find them, as for an add; the counts keep the values held already
+		var held []string
+		if held, err = cur.Sessions.Reload(n.Sessions); err != nil {
+			al.Unforbid(vals...)
+		} else {
+			al.Unforbid(held...)
+		}
+	}
+	if err != nil {
+		log.Printf("reload refused, and the config before it stays: %v", err)
+		if err := al.Write(map[string]any{"type": "reload", "outcome": "refused"}); err != nil {
+			log.Printf("reload: audit: %v", err)
+		}
+		return cur
+	}
+	gw.Reload(n.Policy, n.Caps)
+	for _, p := range proxies {
+		p.Reload(n.ProxyAllow, n.ProxyIdle)
+	}
+	sessions := len(n.Sessions.All())
+	n.Sessions = cur.Sessions
+	log.Printf("reloaded %s: %d sessions in the file, %d proxy entries", n.Path, sessions, len(n.ProxyAllow))
+	if err := al.Write(map[string]any{"type": "reload", "outcome": "applied", "sessions": sessions,
+		"proxy_entries": len(n.ProxyAllow)}); err != nil {
+		log.Printf("reload: audit: %v", err)
+	}
+	return n
 }
 
 // httpServer serves h on one listener. ReadTimeout bounds a body no handler reads; readBody sets its own deadline and

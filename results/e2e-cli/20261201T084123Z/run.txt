@@ -1,0 +1,58 @@
+# how this run was made (stream ops: #17, #19, #20): scripts/e2e-cli.sh on branch issue-17-ops at 5fab72f, which changes
+# the request path (the policy is read once the body is in, and a key whose session ended while its body came gets
+# 401) and the proxy (the allowlist and idle timeout are read under a lock, for a reload). CLAUDE and CODEX pointed
+# at two wrappers, as #18's run did, so no request of either CLI could leave this machine: Claude Code ran in a
+# macOS sandbox that let it connect to loopback, the box's own addresses and Unix sockets only, and Codex, whose own
+# seatbelt sandbox for its command cannot nest in another, with every HTTP(S) request to a host other than loopback
+# sent to a dead proxy. The codex binary is the toolbox's 0.172.0.999 build, which reports codex-cli 0.172.0, the
+# corpus's pin. The paths under the home directory are written $HOME here.
+# Apple M5 Pro, macOS, load averages: 26.31 45.07 47.72 before and 25.41 44.57 47.52 after
+
+$ GW_PORT=18175 PROXY_PORT=18176 UP_PORT=18179 CLAUDE=/tmp/agent-gateway-fix-ops/sb/claude \
+    CODEX=/tmp/agent-gateway-fix-ops/sb/codex-noproxy bash scripts/e2e-cli.sh
+(exit 0; its output is summary.txt and the PASS line below)
+PASS: both CLIs ran through the gateway; every upstream request carried the injected key, none the session key (results/e2e-cli/20261201T084123Z)
+
+$ agent-gateway audit verify results/e2e-cli/20261201T084123Z/audit.jsonl
+audit verify: ok: 16 records in 1 files, seq 1 to 16; the last record's sha256 is c7c7926692a0a7248e2f1bbc56eb88060524edf91c333e0d42aa5778934bda04
+(exit 0; the last hash is the one the gateway's stderr names at its stop, gateway.err)
+
+# the sandbox, checked with a UDP connect(), which sends no packet: denied to a TEST-NET address, allowed to loopback
+$ cat /tmp/agent-gateway-fix-ops/sb/net.sb
+(version 1)
+(allow default)
+(deny network-outbound)
+(allow network-outbound (remote ip "localhost:*"))
+(allow network-outbound (remote unix-socket))
+(deny network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
+
+$ cat /tmp/agent-gateway-fix-ops/sb/claude
+#!/bin/bash
+# claude, sandboxed so that it reaches loopback and Unix sockets only (net.sb)
+PATH="$HOME/.local/share/mise/installs/node/24/bin:$PATH" exec /usr/bin/sandbox-exec -f /tmp/agent-gateway-fix-ops/sb/net.sb \
+  $HOME/.local/share/mise/installs/node/24/bin/claude "$@"
+
+$ cat /tmp/agent-gateway-fix-ops/sb/codex-noproxy
+#!/bin/bash
+# codex with its own seatbelt sandbox intact, and every HTTP(S) request that is not to loopback sent to a dead proxy on
+# 127.0.0.1:9, so none leaves this machine
+export HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9
+export http_proxy=$HTTP_PROXY https_proxy=$HTTPS_PROXY all_proxy=$ALL_PROXY NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
+exec $HOME/.toolbox/tools/codex/0.172.0.999/codex "$@"
+
+$ cat /tmp/agent-gateway-fix-ops/udpconnect.py
+import socket, sys
+# a UDP connect() sends no packet: it only asks the kernel (and the sandbox) whether this socket may talk to the address
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+try:
+    s.connect((sys.argv[1], 9))
+    print(sys.argv[2], "connect allowed")
+except OSError as e:
+    print(sys.argv[2], "connect refused:", e.strerror)
+
+$ python3 -I udpconnect.py 192.0.2.1 "TEST-NET, no sandbox:"
+TEST-NET, no sandbox: connect allowed
+$ sandbox-exec -f net.sb python3 -I udpconnect.py 192.0.2.1 "TEST-NET, sandbox:"
+TEST-NET, sandbox: connect refused: Operation not permitted
+$ sandbox-exec -f net.sb python3 -I udpconnect.py 127.0.0.1 "loopback, sandbox:"
+loopback, sandbox: connect allowed

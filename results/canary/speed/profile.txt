@@ -1,0 +1,109 @@
+# Issue #10, second pass: where BenchmarkRequestChecks/16384KiB spends its CPU, on a263dd2 and after this change. Each
+# side ran, from the tree's root:
+#
+#   go test -run '^$' -bench 'BenchmarkRequestChecks/16384KiB' -benchtime 3s -count 1 -cpuprofile cpu.out -o gateway.test ./internal/gateway/
+#   go tool pprof -top -nodecount=20 gateway.test cpu.out
+#   go tool pprof -top -cum -nodecount=80 gateway.test cpu.out | grep -E 'flat%|benchRequest|schema\.|requestCanary|canary\.\(\*Set\)\.write|gateway\.unescape|madvise'
+#
+# go1.26.11 darwin/arm64, Apple M5 Pro, a host shared with other agents' builds and VMs. Fake keys only.
+#
+# Before, at load average 14 (2026-12-01T05:59Z): 212 ms an op (81.8 MB/s). Half the time is schema.Validate, which
+# walks the JSON with encoding/json's tokens for the caps (walkJSON) and then decodes it again: each pass reads every
+# byte through encoding/json's scanner (stateInString, readValue) and unquotes the 16 MiB string (unquoteBytes). A
+# third is canary.(*Set).write, one loop that stores each byte into 4 views and adds to 4 counts. Then unescapeJSON,
+# a byte at a time, and the two forms it allocates (madvise).
+#
+# After, at load average 20 to 28 (2026-12-01T07:26Z): 54 ms an op (322 MB/s). schema.Validate is 12%: decodeLimited
+# reads the body once, and copies the string's text between its escapes. The rest is the canary scans: filter, the
+# loop with no branch that each view reads a piece with, and IndexByte, mostly in unescape (one call an escape, here
+# every 29 bytes) and in unnumbered (one a line, here every 27 bytes of the twice-decoded form).
+
+## before: a263dd2
+BenchmarkRequestChecks/16384KiB-18         	      15	 212420531 ns/op	  81.80 MB/s
+File: gateway-before.test
+Type: cpu
+Time: 2026-11-30 22:59:20 MST
+Duration: 3.33s, Total samples = 2.99s (89.83%)
+Showing nodes accounting for 2.90s, 96.99% of 2.99s total
+Dropped 33 nodes (cum <= 0.01s)
+Showing top 20 nodes out of 65
+      flat  flat%   sum%        cum   cum%
+     0.87s 29.10% 29.10%      0.99s 33.11%  github.com/dbabi/agent-gateway/internal/canary.(*Set).write
+     0.43s 14.38% 43.48%      0.44s 14.72%  encoding/json.unquoteBytes
+     0.40s 13.38% 56.86%      0.40s 13.38%  encoding/json.stateInString
+     0.32s 10.70% 67.56%      0.81s 27.09%  encoding/json.(*Decoder).readValue
+     0.27s  9.03% 76.59%      0.28s  9.36%  github.com/dbabi/agent-gateway/internal/gateway.unescapeJSON
+     0.20s  6.69% 83.28%      0.20s  6.69%  encoding/json.(*decodeState).rescanLiteral
+     0.12s  4.01% 87.29%      0.12s  4.01%  runtime.madvise
+     0.09s  3.01% 90.30%      0.09s  3.01%  github.com/dbabi/agent-gateway/internal/canary.(*finder).find
+     0.06s  2.01% 92.31%      0.06s  2.01%  runtime.memmove
+     0.06s  2.01% 94.31%      0.06s  2.01%  runtime.pthread_cond_signal
+     0.03s  1.00% 95.32%      0.03s  1.00%  runtime.usleep
+     0.02s  0.67% 95.99%      0.02s  0.67%  runtime.asyncPreempt
+     0.02s  0.67% 96.66%      0.02s  0.67%  runtime.kevent
+     0.01s  0.33% 96.99%      0.02s  0.67%  github.com/dbabi/agent-gateway/internal/canary.(*line).number
+         0     0% 96.99%      0.03s  1.00%  bytes.(*Reader).Read
+         0     0% 96.99%      1.45s 48.49%  encoding/json.(*Decoder).Decode
+         0     0% 96.99%      0.74s 24.75%  encoding/json.(*Decoder).Token
+         0     0% 96.99%      0.08s  2.68%  encoding/json.(*Decoder).refill
+         0     0% 96.99%      0.32s 10.70%  encoding/json.(*decodeState).arrayInterface
+         0     0% 96.99%      0.32s 10.70%  encoding/json.(*decodeState).literalInterface
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%      2.73s 91.30%  github.com/dbabi/agent-gateway/internal/gateway.benchRequest.func1
+         0     0%     0%      1.46s 48.83%  github.com/dbabi/agent-gateway/internal/schema.Validate
+         0     0%     0%      1.45s 48.49%  github.com/dbabi/agent-gateway/internal/schema.decodeLimited
+         0     0%     0%      1.27s 42.47%  github.com/dbabi/agent-gateway/internal/gateway.(*Server).requestCanary
+     0.87s 29.10% 29.10%      0.99s 33.11%  github.com/dbabi/agent-gateway/internal/canary.(*Set).write
+         0     0% 39.80%      0.74s 24.75%  github.com/dbabi/agent-gateway/internal/schema.walkJSON
+         0     0% 39.80%      0.74s 24.75%  github.com/dbabi/agent-gateway/internal/schema.walkJSON.func1
+     0.27s  9.03% 76.59%      0.28s  9.36%  github.com/dbabi/agent-gateway/internal/gateway.unescapeJSON
+         0     0% 76.59%      0.28s  9.36%  github.com/dbabi/agent-gateway/internal/gateway.unescapedViews
+     0.12s  4.01% 87.29%      0.12s  4.01%  runtime.madvise
+
+## after: a263dd2 with this change
+BenchmarkRequestChecks/16384KiB-18         	      64	  53925040 ns/op	 322.23 MB/s
+File: gateway-after.test
+Type: cpu
+Time: 2026-12-01 00:25:59 MST
+Duration: 3.64s, Total samples = 3.21s (88.25%)
+Showing nodes accounting for 3.13s, 97.51% of 3.21s total
+Dropped 39 nodes (cum <= 0.02s)
+Showing top 20 nodes out of 72
+      flat  flat%   sum%        cum   cum%
+     1.32s 41.12% 41.12%      1.35s 42.06%  github.com/dbabi/agent-gateway/internal/canary.filter
+     0.77s 23.99% 65.11%      0.77s 23.99%  internal/bytealg.IndexByteString
+     0.22s  6.85% 71.96%      0.23s  7.17%  github.com/dbabi/agent-gateway/internal/schema.plain
+     0.17s  5.30% 77.26%      0.68s 21.18%  github.com/dbabi/agent-gateway/internal/gateway.unescape
+     0.15s  4.67% 81.93%      0.18s  5.61%  github.com/dbabi/agent-gateway/internal/canary.(*finder).find
+     0.09s  2.80% 84.74%      0.09s  2.80%  runtime.memmove
+     0.07s  2.18% 86.92%      0.07s  2.18%  runtime.madvise
+     0.05s  1.56% 88.47%      0.05s  1.56%  github.com/dbabi/agent-gateway/internal/schema.unescape
+     0.04s  1.25% 89.72%      0.06s  1.87%  github.com/dbabi/agent-gateway/internal/canary.atStart
+     0.04s  1.25% 90.97%      0.04s  1.25%  runtime.asyncPreempt
+     0.04s  1.25% 92.21%      0.04s  1.25%  runtime.kevent
+     0.04s  1.25% 93.46%      0.04s  1.25%  runtime.pthread_cond_signal
+     0.03s  0.93% 94.39%      0.03s  0.93%  github.com/dbabi/agent-gateway/internal/canary.(*finder).bucket (inline)
+     0.02s  0.62% 95.02%      0.02s  0.62%  encoding/json.appendString[go.shape.string]
+     0.02s  0.62% 95.64%      0.02s  0.62%  github.com/dbabi/agent-gateway/internal/canary.inAlphabet (inline)
+     0.02s  0.62% 96.26%      0.34s 10.59%  github.com/dbabi/agent-gateway/internal/canary.unnumbered
+     0.02s  0.62% 96.88%      0.02s  0.62%  runtime.usleep
+     0.01s  0.31% 97.20%      0.35s 10.90%  github.com/dbabi/agent-gateway/internal/schema.(*decoder).str
+     0.01s  0.31% 97.51%      0.04s  1.25%  strings.(*Builder).Write (inline)
+         0     0% 97.51%      0.77s 23.99%  bytes.IndexByte (inline)
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%         3s 93.46%  github.com/dbabi/agent-gateway/internal/gateway.benchRequest.func1
+         0     0%     0%      2.63s 81.93%  github.com/dbabi/agent-gateway/internal/gateway.(*Server).requestCanary
+         0     0%     0%      1.95s 60.75%  github.com/dbabi/agent-gateway/internal/canary.(*Set).write
+     0.17s  5.30% 70.40%      0.68s 21.18%  github.com/dbabi/agent-gateway/internal/gateway.unescape
+         0     0% 70.40%      0.37s 11.53%  github.com/dbabi/agent-gateway/internal/schema.Validate
+         0     0% 70.40%      0.35s 10.90%  github.com/dbabi/agent-gateway/internal/schema.(*decoder).array
+         0     0% 70.40%      0.35s 10.90%  github.com/dbabi/agent-gateway/internal/schema.(*decoder).object
+         0     0% 70.40%      0.35s 10.90%  github.com/dbabi/agent-gateway/internal/schema.(*decoder).read
+     0.01s  0.31% 70.72%      0.35s 10.90%  github.com/dbabi/agent-gateway/internal/schema.(*decoder).str
+         0     0% 70.72%      0.35s 10.90%  github.com/dbabi/agent-gateway/internal/schema.(*decoder).value
+         0     0% 70.72%      0.35s 10.90%  github.com/dbabi/agent-gateway/internal/schema.decodeLimited
+     0.22s  6.85% 78.19%      0.23s  7.17%  github.com/dbabi/agent-gateway/internal/schema.plain
+     0.07s  2.18% 87.85%      0.07s  2.18%  runtime.madvise
+     0.05s  1.56% 90.65%      0.05s  1.56%  github.com/dbabi/agent-gateway/internal/schema.unescape
+         0     0% 96.88%      0.02s  0.62%  github.com/dbabi/agent-gateway/internal/gateway.benchRequest
+         0     0% 96.88%      0.02s  0.62%  github.com/dbabi/agent-gateway/internal/schema.closing

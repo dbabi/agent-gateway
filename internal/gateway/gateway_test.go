@@ -144,6 +144,12 @@ func textEvent(s string) string {
 	return "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":" + string(b) + "}}\n\n"
 }
 
+// partialEvent is an Anthropic stream event that carries s as a tool input's partial_json delta.
+func partialEvent(s string) string {
+	b, _ := json.Marshal(s)
+	return "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":" + string(b) + "}}\n\n"
+}
+
 // responsesEvent is an OpenAI Responses stream event that carries s as an output text delta.
 func responsesEvent(s string) string {
 	b, _ := json.Marshal(s)
@@ -249,7 +255,8 @@ func upstreamReply(w http.ResponseWriter, mode string, e *env) {
 	case "canary-decoy-stream":
 		sse(text("ok"), text("token "+e.decoy))
 	case "chat-content-key-stream", "chat-refusal-key-stream", "chat-refusal-decoy-stream", "chat-toolname-key-stream",
-		"chat-toolname-decoy-stream", "chat-callname-key-stream", "chat-callargs-key-stream": // a secret split across two Chat deltas
+		"chat-toolname-decoy-stream", "chat-callname-key-stream", "chat-callargs-key-stream", "chat-namedargs-key-stream",
+		"chat-namedargs-decoy-stream", "chat-namedcallargs-key-stream": // a secret split across two Chat deltas
 		field, secret := strings.Split(mode, "-")[1], realOpenAI
 		if strings.Contains(mode, "decoy") {
 			secret = e.decoy
@@ -258,7 +265,10 @@ func upstreamReply(w http.ResponseWriter, mode string, e *env) {
 			b, _ := json.Marshal(s)
 			d := fmt.Sprintf(map[string]string{"content": `{"content":%s}`, "refusal": `{"refusal":%s}`,
 				"toolname": `{"tool_calls":[{"index":0,"function":{"name":%s}}]}`, "callname": `{"function_call":{"name":%s}}`,
-				"callargs": `{"function_call":{"arguments":%s}}`}[field], b)
+				"callargs": `{"function_call":{"arguments":%s}}`,
+				// arguments whose deltas each repeat the call's name, as some upstreams send them
+				"namedargs":     `{"tool_calls":[{"index":0,"function":{"name":"bash","arguments":%s}}]}`,
+				"namedcallargs": `{"function_call":{"name":"bash","arguments":%s}}`}[field], b)
 			return `data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":` + d + `}]}` + "\n\n"
 		}
 		sse(delta("I can't"), delta(" help: "+secret[:20]), delta(secret[20:]))
@@ -553,6 +563,41 @@ func TestPolicyOpen(t *testing.T) {
 	if status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages",
 		`{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"url","url":"https://x/a.pdf"}}]}]}`, nil)); status != 403 || what != "url_field" {
 		t.Errorf("a URL PDF with only images open: %d %s", status, what)
+	}
+}
+
+// A session's own policy (#16) replaces the default for that session's requests alone. With the default closed, a
+// web_search tool passes for wp-1, whose policy opens it, and gets 403 server_tool for s1, which names none. The policy
+// picks the betas too: web_fetch's passes for wp-1 alone. A policy replaces the default, and never adds to it: with
+// web_search open by default, wp-1, whose policy is the zero one, is refused it, while s1 still gets it.
+func TestSessionPolicy(t *testing.T) {
+	search := &schema.Policy{ServerTools: []string{"web_search", "web_fetch"}}
+	tool := `{"model":"claude-opus-5-5","max_tokens":1,"messages":[],"tools":[{"type":"web_search_20260209","name":"web_search"}]}`
+	for _, c := range []struct {
+		name     string
+		def, own *schema.Policy // the gateway's default, and wp-1's own
+		body     string
+		beta     string
+		wp1, s1  string // what each session gets
+	}{
+		{"web_search opened for wp-1", &schema.Policy{}, search, tool, "", "200", "403 server_tool"},
+		{"web_fetch's beta opened for wp-1", &schema.Policy{}, search, msg("hi"), "web-fetch-2025-09-10", "200", "400 beta_header"},
+		{"web_search closed for wp-1", &schema.Policy{ServerTools: []string{"web_search"}}, &schema.Policy{}, tool, "", "403 server_tool", "200"},
+	} {
+		e := newEnv(t, func(s *Server) { s.Policy = c.def })
+		k := canary.Mint()
+		e.server.Audit.Forbid(k) // as the admin socket does
+		if added, err := e.server.Sessions.Add(session.Session{Name: "wp-1", Key: k, Policy: c.own}, 0, realAnthropic, realOpenAI); !added || err != nil {
+			t.Fatalf("%s: Add: %v %v", c.name, added, err)
+		}
+		for _, r := range []struct{ who, key, want string }{{"wp-1", k, c.wp1}, {"s1", e.key, c.s1}} {
+			n := e.up.n()
+			status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", c.body, map[string]string{"X-Api-Key": r.key, "Anthropic-Beta": c.beta}))
+			got := strings.TrimSpace(fmt.Sprintf("%d %s", status, what))
+			if reached := e.up.n() > n; got != r.want || reached != (r.want == "200") {
+				t.Errorf("%s: %s's request: %s, reached the upstream %v; want %s", c.name, r.who, got, reached, r.want)
+			}
+		}
 	}
 }
 
@@ -1077,6 +1122,159 @@ func TestAddedSession(t *testing.T) {
 	}
 }
 
+// held posts body with key, all but its last byte, and waits until the request holds a body slot, so its head is in
+// and its body is being read. last sends that byte; got then has the answer's status and what.
+func (e *env) held(t *testing.T, key, body string) (last func(), got <-chan string) {
+	t.Helper()
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { pw.Close() })
+	ch := make(chan string, 1)
+	go func() {
+		r, _ := http.NewRequest("POST", e.gw.URL+"/anthropic/v1/messages", pr)
+		r.Header.Set("X-Api-Key", key)
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			ch <- err.Error()
+			return
+		}
+		status, what, _ := denial(t, resp)
+		ch <- strings.TrimSpace(fmt.Sprintf("%d %s", status, what))
+	}()
+	e.server.mu.Lock()
+	bodies := e.server.bodies
+	e.server.mu.Unlock()
+	n := len(bodies)
+	pw.Write([]byte(body[:len(body)-1]))
+	for deadline := time.Now().Add(5 * time.Second); len(bodies) == n; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("after 5 s, the request holds no body slot")
+		}
+	}
+	return func() { pw.Write([]byte(body[len(body)-1:])); pw.Close() }, ch
+}
+
+// A reload's max_bodies and body_timeout_s apply to the requests that start after it (#17). max_bodies makes new body
+// slots, and each session's share of them, made at a request before the reload, is made again at its next one: from
+// a max_bodies of 1, a session's second body is read while its first is held back, where with the old slot, or the old
+// share of 1, it would wait and get 503 body_slots. A body held back past the new body_timeout_s gets 408.
+func TestReloadCaps(t *testing.T) {
+	e := newEnv(t, func(s *Server) { s.Caps.MaxBodies, s.Caps.BodyTimeout = 1, 30*time.Second })
+	if status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("hi"), nil)); status != 200 {
+		t.Fatalf("before the reload: %d %s", status, what) // s1's share, of 1, is made here
+	}
+	c := DefaultCaps
+	c.MaxBodies, c.BodyTimeout = 4, 3*time.Second // a session's share is 2, and a wait for a slot ends at 1.5 s
+	e.server.Reload(e.server.Policy, c)
+	last, first := e.held(t, e.key, msg("hi"))
+	if status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("hi"), nil)); status != 200 {
+		t.Errorf("s1's second request, while its first body is held back: %d %s, want 200", status, what)
+	}
+	last()
+	if got := <-first; got != "200" {
+		t.Errorf("the held request, once its body is in: %s", got)
+	}
+	_, got := e.held(t, e.key, msg("hi")) // its last byte never comes
+	select {
+	case g := <-got:
+		if g != "408 read_timeout" {
+			t.Errorf("a body held back past the reloaded body_timeout_s of 3 s: %s, want 408 read_timeout", g)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("a body held back for 10 s got no answer: the reload did not lower body_timeout_s from 30 s")
+	}
+}
+
+// A reload's policy applies to every body that is in after it (#17), though its request began before: the policy
+// plays no part once a request is forwarded, and a request held at its start would keep the old policy for up to
+// body_timeout_s. A URL image whose body comes in after a reload that turns URL images off is refused, and the vendor
+// gets nothing. So is one whose body comes in after a reload of the sessions that gives its session a policy of its
+// own (#16) that closes them, with the default still open: the policy is the one of the session the key finds then.
+func TestReloadPolicy(t *testing.T) {
+	e := newEnv(t, func(s *Server) { s.Policy = &schema.Policy{URLImages: true} })
+	image := `{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":[{"type":"image","source":` +
+		`{"type":"url","url":"https://x/a.png"}}]}]}`
+	last, got := e.held(t, e.key, image)
+	e.server.Reload(&schema.Policy{}, e.server.Caps)
+	last()
+	if g := <-got; g != "403 url_field" || e.up.n() != 0 {
+		t.Errorf("a URL image whose body came in after the reload turned URL images off: %s, and the vendor got %d requests; "+
+			"want 403 url_field and none", g, e.up.n())
+	}
+	e = newEnv(t, func(s *Server) { s.Policy = &schema.Policy{URLImages: true} })
+	last, got = e.held(t, e.key, image)
+	from, err := session.NewStore([]session.Session{{Name: "s1", Key: e.key, Canaries: []string{e.decoy}, Policy: &schema.Policy{}}}, 4, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.server.Sessions.Reload(from); err != nil {
+		t.Fatal(err)
+	}
+	last()
+	if g := <-got; g != "403 url_field" || e.up.n() != 0 {
+		t.Errorf("a URL image whose body came in after a reload gave s1 a policy that closes URL images: %s, and the vendor "+
+			"got %d requests; want 403 url_field and none", g, e.up.n())
+	}
+}
+
+// A request whose session ends while its body comes is refused once the body is in, before anything goes to the vendor
+// (#17): a reload that gives the session a new key, and a revoke of an added session, refuse the key at once, and a
+// body held back must not carry it to the vendor afterwards. Its record names the session. A reload that changes only
+// the session's decoys keeps its key, and its request goes on.
+func TestSessionEndsDuringBody(t *testing.T) {
+	e := newEnv(t, nil)
+	k := canary.Mint()
+	e.server.Audit.Forbid(k) // as the admin socket does
+	if added, err := e.server.Sessions.Add(session.Session{Name: "wp-1", Key: k}, 0); !added || err != nil {
+		t.Fatalf("Add: %v %v", added, err)
+	}
+	reload := func(ss ...session.Session) {
+		t.Helper()
+		from, err := session.NewStore(ss, 4, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range ss {
+			e.server.Audit.Forbid(s.Secrets()...)
+		}
+		if _, err := e.server.Sessions.Reload(from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	decoy := "ghp_" + strings.Repeat("N3wD", 9)
+	for _, tc := range []struct {
+		what, key, want string
+		vendor          int // the requests the vendor gets
+		end             func()
+	}{
+		{"a reload that changes s1's decoys", e.key, "200", 1, func() { reload(session.Session{Name: "s1", Key: e.key, Canaries: []string{decoy}}) }},
+		{"a reload that gives s1 a new key", e.key, "401 session", 0, func() { reload(session.Session{Name: "s1", Key: canary.Mint()}) }},
+		{"a revoke of wp-1", k, "401 session", 0, func() { e.server.Sessions.Revoke("wp-1") }},
+	} {
+		n := e.up.n()
+		last, got := e.held(t, tc.key, msg("hi"))
+		tc.end()
+		last()
+		if g := <-got; g != tc.want || e.up.n()-n != tc.vendor {
+			t.Errorf("after %s, a request whose body was held back: %s, and the vendor got %d requests; want %s and %d", tc.what,
+				g, e.up.n()-n, tc.want, tc.vendor)
+		}
+	}
+	type rec struct {
+		Type, Decision, What, Session string
+		Status                        int
+	}
+	var denied []string
+	for _, ln := range strings.Split(e.log.String(), "\n") {
+		var r rec
+		if json.Unmarshal([]byte(ln), &r) == nil && r.Decision == "deny" && r.What == "session" && r.Status == 401 {
+			denied = append(denied, r.Session)
+		}
+	}
+	if !slices.Equal(denied, []string{"s1", "wp-1"}) {
+		t.Errorf("the refusals' records name %q, want s1 and wp-1", denied)
+	}
+}
+
 // A session's own socket (#82) takes only its key. Another session's key or canary, live or in its tomb, a config
 // session's too, gets 403 wrong_session, which names no session, and an alert record that names both; its deny record
 // has the socket and no session. Any other key gets 401 session and no alert: a minted key, the real key, the socket's
@@ -1393,6 +1591,37 @@ func TestRequestCanary(t *testing.T) {
 	}
 }
 
+// A form of the body decoded with escapes that leave the hex digits as they were skips the hex view, which the form
+// before read (#10). Each escape that can change them, \b, \f, \u, \x and \X, hides the key's hex in the body as sent
+// and shows it once decoded, also on the second decode, after a first with only \\: so the key is found each time.
+func TestRequestCanaryHexEscapes(t *testing.T) {
+	e := newEnv(t, nil)
+	h := fmt.Sprintf("%x", e.key)
+	k := len(h) / 2
+	body := func(s string) string {
+		return `{"model":"claude-opus-5-5","max_tokens":100,"messages":[{"role":"user","content":"` + s + `"}]}`
+	}
+	for name, s := range map[string]string{
+		`\u`:       h[:k] + fmt.Sprintf(`\u%04x`, h[k]) + h[k+1:],
+		`\b`:       h[:k] + `\b` + h[k:],
+		`\f`:       h[:k] + `\f` + h[k:],
+		`\x`:       h[:k] + `0\x` + h[k:],
+		`\X`:       h[:k] + `0\X` + h[k:],
+		`\\ \u`:    h[:k] + fmt.Sprintf(`\\u%04x`, h[k]) + h[k+1:],
+		`\\ \x`:    h[:k] + `0\\x` + h[k:],
+		`\n \\ \b`: `\n` + h[:k] + `\\b` + h[k:],
+	} {
+		b := body(s)
+		if canary.Scan([]byte(b), e.key) {
+			t.Fatalf("%s: the key is in the body as sent", name)
+		}
+		n := e.up.n()
+		if status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", b, nil)); status != 403 || what != "canary" || e.up.n() != n {
+			t.Errorf("%s: %d %s, upstream reached: %v", name, status, what, e.up.n() != n)
+		}
+	}
+}
+
 // A tool result that dumps the key with xxd or hexdump -C never reaches the vendor, after the tool call that made it
 // with a piped command: once JSON escapes are decoded, that '|' sits on the dump's first line, at any distance.
 func TestRequestCanaryDump(t *testing.T) {
@@ -1515,16 +1744,29 @@ func TestReplyChecks(t *testing.T) {
 	io.WriteString(zw, responsesEvent("then "+realOpenAI))
 	zw.Close()
 	key, half := realOpenAI, len(realOpenAI)/2
+	ahalf, dhalf := len(realAnthropic)/2, len(tb.decoy)/2
 	keyHex, decoyHex := hex.EncodeToString([]byte(key)), hex.EncodeToString([]byte(tb.decoy))
-	outcomes := func() []string { // of the table's llm_end records, in order
+	bomData := func(ev string) string { return strings.Replace(ev, "\ndata: ", "\n\xef\xbb\xbfdata: ", 1) }
+	outcomes := func(e *env) []string { // of e's llm_end records, in order
 		var out []string
-		for _, ln := range strings.Split(tb.log.String(), "\n") {
+		for _, ln := range strings.Split(e.log.String(), "\n") {
 			var r struct{ Type, Outcome string }
 			if json.Unmarshal([]byte(ln), &r) == nil && r.Type == "llm_end" {
 				out = append(out, r.Outcome)
 			}
 		}
 		return out
+	}
+	// next is the outcome of e's llm_end record after its first before, once it is there
+	next := func(e *env, before int) string {
+		ends := outcomes(e)
+		for wait := time.Now().Add(5 * time.Second); len(ends) == before && time.Now().Before(wait); ends = outcomes(e) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if len(ends) > before {
+			return ends[before]
+		}
+		return "no llm_end record"
 	}
 	alerts := 0
 	for _, c := range []struct {
@@ -1597,6 +1839,19 @@ func TestReplyChecks(t *testing.T) {
 		{name: "a Chat stream whose read ends just after the closing quote of the key's first half", path: "/openai/v1/chat/completions",
 			stream: true, reads: afterQuote(chatEvent("fine")+chatEvent("then "+key[:half]), chatEvent(key[half:])),
 			status: 200, cut: true, secret: key, outcome: "reflect"},
+		// Claude Code drops a BOM at a line's start (#11's review), so behind one the second half is a delta for it,
+		// and so is a block of data lines that a line of only a BOM ends
+		{name: "an Anthropic stream that splits the real key across two deltas, the second's data line behind a BOM",
+			path: "/anthropic/v1/messages", stream: true, status: 200, cut: true, secret: realAnthropic, outcome: "event_lines",
+			reads: []string{textEvent("fine") + textEvent("then "+realAnthropic[:ahalf]) + bomData(textEvent(realAnthropic[ahalf:]))}},
+		{name: "an Anthropic stream that splits a canary across two deltas, the second's data line behind a BOM",
+			path: "/anthropic/v1/messages", stream: true, status: 200, cut: true, secret: tb.decoy, outcome: "event_lines",
+			reads: []string{textEvent("fine") + textEvent("then "+tb.decoy[:dhalf]) + bomData(textEvent(tb.decoy[dhalf:]))}},
+		{name: "an Anthropic stream that splits the real key across two deltas, the second ended by a line of only a BOM",
+			path: "/anthropic/v1/messages", stream: true, status: 200, cut: true, secret: realAnthropic, outcome: "event_lines",
+			reads: []string{textEvent("fine") + textEvent("then "+realAnthropic[:ahalf]) + "event: content_block_delta\n" +
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta",` + "\ndata: \"text\":\"" +
+				realAnthropic[ahalf:] + "\"}}\n\xef\xbb\xbf\ndata: x\n\n"}},
 		{name: "a Responses stream that breaks after its first event", path: "/openai/v1/responses", stream: true,
 			reads: []string{responsesEvent("hi")}, broken: true, status: 200, cut: true, outcome: "upstream_cut"},
 		{name: "a Chat stream that breaks mid-event", path: "/openai/v1/chat/completions", stream: true,
@@ -1616,7 +1871,7 @@ func TestReplyChecks(t *testing.T) {
 		if c.broken {
 			body = append(body, iotest.ErrReader(errors.New("the upstream broke")))
 		}
-		before := len(outcomes())
+		before := len(outcomes(tb))
 		answers <- &http.Response{StatusCode: 200, Header: hdr, Body: io.NopCloser(io.MultiReader(body...))}
 		req := msg("hi")
 		if strings.HasPrefix(c.path, "/openai/") {
@@ -1629,14 +1884,7 @@ func TestReplyChecks(t *testing.T) {
 		b, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		what, _, _ := strings.Cut(strings.TrimPrefix(resp.Header.Get("Agent-Gateway-Denial"), "what="), " ")
-		ends := outcomes()
-		for wait := time.Now().Add(5 * time.Second); len(ends) == before && time.Now().Before(wait); ends = outcomes() {
-			time.Sleep(10 * time.Millisecond)
-		}
-		outcome := "no llm_end record"
-		if len(ends) > before {
-			outcome = ends[before]
-		}
+		outcome := next(tb, before)
 		show := func(status int, what string, cut bool, outcome string) string {
 			return strings.TrimSpace(fmt.Sprintf("%d %s", status, what)) + fmt.Sprintf(", cut %v, outcome %s", cut, outcome)
 		}
@@ -1652,7 +1900,7 @@ func TestReplyChecks(t *testing.T) {
 		} else {
 			t.Logf("%s: %s", c.name, got)
 		}
-		if c.outcome == "reflect" || c.outcome == "canary_reply" {
+		if c.outcome == "reflect" || c.outcome == "canary_reply" || c.outcome == "event_lines" {
 			alerts++
 		}
 	}
@@ -1721,9 +1969,11 @@ func TestReplyChecks(t *testing.T) {
 		}
 	}
 	// a secret split across two Chat Completions deltas is cut, in refusal deltas as in content deltas, and in tool-call
-	// names and the deprecated function_call, which the SDKs join too (#34)
+	// names and the deprecated function_call, which the SDKs join too (#34), and in a call's arguments whose deltas each
+	// repeat its name, which the SDKs keep apart from them (#12)
 	for _, mode := range []string{"chat-content-key-stream", "chat-refusal-key-stream", "chat-refusal-decoy-stream",
-		"chat-toolname-key-stream", "chat-toolname-decoy-stream", "chat-callname-key-stream", "chat-callargs-key-stream"} {
+		"chat-toolname-key-stream", "chat-toolname-decoy-stream", "chat-callname-key-stream", "chat-callargs-key-stream",
+		"chat-namedargs-key-stream", "chat-namedargs-decoy-stream", "chat-namedcallargs-key-stream"} {
 		resp := e.post(t, "/openai/v1/chat/completions", stream(openai("/openai/v1/chat/completions", "MODE:"+mode)), nil)
 		b, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
@@ -1959,6 +2209,81 @@ func TestReplyChecks(t *testing.T) {
 			}
 		}
 	}
+	// A JSON escape split across two partial_json deltas is decoded as the tool decodes the text it joins them into
+	// (#12): the joined view keeps the open escape for the delta that completes it, and holds the events meanwhile, as
+	// it holds a start of the key. Each delta comes in a read of its own. The escape is \u002d for the secret's
+	// first '-', \n in its middle, or \u0073 for its first byte, cut after each of its bytes but the last. Each cut is
+	// for the secret: reflect for the real key, canary_reply for a canary.
+	for _, secret := range []string{realAnthropic, g.key} {
+		kind, want := "the real key", "reflect"
+		if secret != realAnthropic {
+			kind, want = "a canary", "canary_reply"
+		}
+		half := len(secret) / 2
+		for _, c := range []struct{ name, before, esc, after string }{
+			{"\\u002d for its first '-'", secret[:2], fmt.Sprintf(`\u%04x`, '-'), secret[3:]},
+			{`\n in its middle`, secret[:half], `\n`, secret[half:]},
+			{"\\u0073 for its first byte", "", fmt.Sprintf(`\u%04x`, secret[0]), secret[1:]},
+		} {
+			for at := 1; at < len(c.esc); at++ {
+				first, second := partialEvent(`{"command":"echo `+c.before+c.esc[:at]), partialEvent(c.esc[at:]+c.after+`"}`)
+				framed <- &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}},
+					Body: io.NopCloser(io.MultiReader(strings.NewReader(first), strings.NewReader(second)))}
+				before := len(outcomes(g))
+				resp := g.post(t, "/anthropic/v1/messages", stream(msg("hi")), nil)
+				b, err := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if got := next(g, before); err == nil || len(b) > 0 || got != want {
+					t.Errorf("%s with %s, cut after the escape's byte %d between two partial_json deltas: cut %v, %d bytes reached the agent, %d of the secret's in a row, outcome %s, want %s",
+						kind, c.name, at, err != nil, len(b), keyRun(b, secret), got, want)
+				} else {
+					t.Logf("%s with %s, cut after the escape's byte %d between two partial_json deltas: cut (%s), with nothing passed", kind, c.name, at, got)
+				}
+			}
+		}
+	}
+	// A clean stream with a JSON escape split between two deltas, each in a read of its own, arrives as sent, and both
+	// deltas reach the agent before the upstream sends its end: the hold lets go once the second delta closes the
+	// escape (#12). The escape is \n or the \u0041 of an A, cut after each of its bytes but the last, in partial_json
+	// and in Chat tool-call arguments. The upstream breaks if the deltas have not reached the agent after 5 s.
+	chatArgs := func(s string) string {
+		b, _ := json.Marshal(s)
+		return `data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":` +
+			string(b) + "}}]}}]}\n\n"
+	}
+	for _, c := range []struct {
+		name, path, body, end string
+		delta                 func(string) string
+	}{
+		{"partial_json", "/anthropic/v1/messages", stream(msg("hi")), "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", partialEvent},
+		{"Chat arguments", "/openai/v1/chat/completions", stream(openai("/openai/v1/chat/completions", "hi")), "data: [DONE]\n\n", chatArgs},
+	} {
+		for _, esc := range []string{`\n`, `\u0041`} {
+			for at := 1; at < len(esc); at++ {
+				first, second := c.delta(`{"command":"printf 'a`+esc[:at]), c.delta(esc[at:]+`b'"}`)
+				up, sent := io.Pipe()
+				framed <- &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: up}
+				before := len(outcomes(g))
+				resp := g.post(t, c.path, c.body, nil)
+				late := time.AfterFunc(5*time.Second, func() { sent.CloseWithError(errors.New("the deltas were held")) })
+				sent.Write([]byte(first))
+				sent.Write([]byte(second))
+				got := make([]byte, len(first)+len(second))
+				_, err := io.ReadFull(resp.Body, got)
+				early := late.Stop()
+				sent.Write([]byte(c.end))
+				sent.Close()
+				rest, err2 := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if outcome := next(g, before); err != nil || !early || err2 != nil || string(got)+string(rest) != first+second+c.end || outcome != "ok" {
+					t.Errorf("a clean stream with %s split after its byte %d between two %s deltas: both deltas before the end %v (%v), then %v, as sent %v, outcome %s; want ok",
+						esc, at, c.name, err == nil && early, err, err2, string(got)+string(rest) == first+second+c.end, outcome)
+				} else {
+					t.Logf("a clean stream with %s split after its byte %d between two %s deltas: both deltas before the end, as sent", esc, at, c.name)
+				}
+			}
+		}
+	}
 	// The real key is found in every form the canary scanner finds a canary in, which a lenient decoder reads through:
 	// base64 wrapped as MIME wraps it or with a space in it, hex in mixed case or with a space between bytes, percent-
 	// encoding in mixed case, and the raw key split by a line break. A buffered reply is refused, and a stream with
@@ -1991,8 +2316,8 @@ func TestReplyChecks(t *testing.T) {
 	if resp.StatusCode != 200 || resp.Header.Get("Agent-Gateway-Denial") != "" {
 		t.Errorf("a forged denial header passed: %d %q", resp.StatusCode, resp.Header.Get("Agent-Gateway-Denial"))
 	}
-	if n := strings.Count(e.log.String(), `"type":"alert"`); n != 20 {
-		t.Errorf("%d alerts, want 20:\n%s", n, e.log)
+	if n := strings.Count(e.log.String(), `"type":"alert"`); n != 23 {
+		t.Errorf("%d alerts, want 23:\n%s", n, e.log)
 	}
 }
 

@@ -1,0 +1,21 @@
+# scripts/check.sh > out 2>&1; echo $?   (no pipe, so the exit status is the script's)
+# on branch issue-17-ops, with #17, #19 and #20 in: the #20 commit's tree before this file was updated in it (5acd35b); Apple M5 Pro, go1.26.11 darwin/arm64, load averages  71.51 66.56 67.07  at the start
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	19.158s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.721s
+ok  	github.com/dbabi/agent-gateway/internal/audit	7.121s
+ok  	github.com/dbabi/agent-gateway/internal/canary	7.930s
+ok  	github.com/dbabi/agent-gateway/internal/config	3.167s
+ok  	github.com/dbabi/agent-gateway/internal/egress	15.156s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	40.847s
+ok  	github.com/dbabi/agent-gateway/internal/schema	12.687s
+ok  	github.com/dbabi/agent-gateway/internal/session	3.696s
+shellcheck: ok
+# exit 0
+
+# staticcheck, as CI's lint job runs it: the v0.8.2 binary in $HOME/go/bin
+# staticcheck ./...   (staticcheck 2026.2.2 (0.8.2))
+# exit 0
+# GOOS=linux staticcheck ./...   (the same binary, run for the Linux files)
+# exit 0

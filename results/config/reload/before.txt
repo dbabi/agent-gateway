@@ -1,0 +1,33 @@
+# go test  -count=1 -run '^TestReload$' -v -overlay /tmp/agent-gateway-fix-ops/before17/overlay.json ./cmd/agent-gateway/
+# before the fix: this branch's tests, with -overlay /tmp/agent-gateway-fix-ops/before17/overlay.json mapping
+# cmd/agent-gateway/main.go, internal/config/config.go, internal/egress/proxy.go, internal/gateway/gateway.go and
+# internal/session/session.go to their origin/main 66ba12b versions (git show 66ba12b:<path>). serve takes no SIGHUP,
+# so only the test's own signal.Notify keeps the binary alive, and the config file is never read again. Every check
+# before the first SIGHUP passes. Lines the gateway logs are left out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages  22.44 30.76 27.35 
+=== RUN   TestReload
+    reload_test.go:252: 5 s after SIGHUP, the audit log has 0 applied and 0 refused reloads, want 1 and 0: the config file was not read again
+--- FAIL: TestReload (5.03s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	5.677s
+FAIL
+# exit 1
+
+# go test  -count=1 -run '^(TestStoreReload|TestReloadable|TestLoad)$' -v -overlay /tmp/agent-gateway-fix-ops/before17/overlay.json ./internal/session/ ./internal/config/
+# the unit tests on the same base: neither package's tests build there, since the base has no Store.Reload, no
+# Config.Reloadable and no Config.Path
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages  19.19 29.65 27.01 
+# github.com/dbabi/agent-gateway/internal/session [github.com/dbabi/agent-gateway/internal/session.test]
+internal/session/session_test.go:91:43: s.llm.most undefined (type chan struct{} has no field or method most)
+internal/session/session_test.go:91:71: s.conns.most undefined (type chan struct{} has no field or method most)
+internal/session/session_test.go:313:22: st.Reload undefined (type *Store has no field or method Reload)
+internal/session/session_test.go:317:58: st.llm.Load undefined (type int has no field or method Load)
+internal/session/session_test.go:325:18: st.Reload undefined (type *Store has no field or method Reload)
+internal/session/session_test.go:369:19: st.Reload undefined (type *Store has no field or method Reload)
+FAIL	github.com/dbabi/agent-gateway/internal/session [build failed]
+# github.com/dbabi/agent-gateway/internal/config [github.com/dbabi/agent-gateway/internal/config.test]
+internal/config/config_test.go:399:82: c.Path undefined (type *Config has no field or method Path)
+internal/config/config_test.go:439:11: c.Reloadable undefined (type *Config has no field or method Reloadable)
+FAIL	github.com/dbabi/agent-gateway/internal/config [build failed]
+FAIL
+# exit 1

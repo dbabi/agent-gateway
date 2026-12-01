@@ -1,0 +1,41 @@
+# Issue #11: fuzz.yml's list and fuzz commands, as its steps run them (bash -eo pipefail), on a scratch module in
+# /tmp with a fuzz test that fails on any input that starts with "ab" and one that never fails, and on FuzzSSEText
+# in this repo. A crash exits 1 and leaves its input where the upload step's '**/testdata/fuzz/<target>/' looks; the
+# time running out with no crash exits 0. Lines of fuzz progress are left out. The fuzz step, with its env:
+#
+#   go test -run='^$' -fuzz="^$TARGET\$" -fuzztime="$FUZZTIME" "$PKG"
+#
+== the list step's command, on the scratch module
+example.com/crashdemo/internal/demo FuzzCrash
+example.com/crashdemo/internal/demo FuzzFine
+== FuzzCrash for 10s
+fuzz: elapsed: 0s, gathering baseline coverage: 0/1 completed
+fuzz: elapsed: 0s, gathering baseline coverage: 1/1 completed, now fuzzing with 18 workers
+fuzz: minimizing 52-byte failing input file
+fuzz: elapsed: 0s, minimizing
+--- FAIL: FuzzCrash (0.14s)
+    --- FAIL: FuzzCrash (0.00s)
+        demo_test.go:10: crash on "ab"
+    
+    Failing input written to testdata/fuzz/FuzzCrash/da8c875d2f5d5682
+    To re-run:
+    go test -run=FuzzCrash/da8c875d2f5d5682
+FAIL
+exit status 1
+FAIL	example.com/crashdemo/internal/demo	0.613s
+exit 1
+files the upload step's path '**/testdata/fuzz/FuzzCrash/' takes:
+./internal/demo/testdata/fuzz/FuzzCrash/da8c875d2f5d5682
+== FuzzFine for 10s
+fuzz: elapsed: 0s, gathering baseline coverage: 0/1 completed
+fuzz: elapsed: 0s, gathering baseline coverage: 1/1 completed, now fuzzing with 18 workers
+PASS
+ok  	example.com/crashdemo/internal/demo	10.281s
+exit 0
+files the upload step's path '**/testdata/fuzz/FuzzFine/' takes:
+== a real target with no crash, FuzzSSEText for 10s, from the repo
+fuzz: elapsed: 0s, gathering baseline coverage: 0/260 completed
+fuzz: elapsed: 0s, gathering baseline coverage: 260/260 completed, now fuzzing with 18 workers
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	11.334s
+exit 0

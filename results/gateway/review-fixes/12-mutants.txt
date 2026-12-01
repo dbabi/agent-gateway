@@ -1,0 +1,163 @@
+# #12: the review's two findings, each with a test that fails without its fix. code: d183c3e plus the review fixes
+# (the tree of the commit that adds this file). Each mutant replaces one file through go test -overlay, with copies
+# made by perl in /tmp; the working tree is never touched. The d183c3e runs overlay that commit's files.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 18 to 75 (a host shared with other agents' builds), file written
+# 2026-12-01T07:25Z. Fake keys only; the tests report counts and outcomes, never the bytes.
+#
+# The review's findings here:
+#   1. (minor) No test relayed a clean stream whose joined text ends in an open escape at a read's end, and the #12 cut
+#      cases took a cut for any reason (err != nil and no bytes). Two mutants passed the whole suite:
+#        mutA (gateway.go): an open escape cuts the stream as reflect
+#          +  if len(unesc.open) > 0 { why = cmp.Or(why, "reflect") }   (after the hold switch)
+#        mutB (gateway.go): once an escape was open, every event waits for the stream's end
+#          +  sticky := false   ...   case sticky || len(jm.tail) > 0 || ... : sticky = sticky || len(unesc.open) > 0
+#      TestReplyChecks now sends a clean stream with \n or \u0041 cut after each of its bytes but the last, between two
+#      partial_json or two Chat arguments deltas, each in a read of its own, through an io.Pipe: both deltas must reach
+#      the agent before the upstream sends its end (or the upstream breaks after 5 s), and the stream must arrive as
+#      sent, outcome ok. Each #12 cut case must end as reflect for the real key and canary_reply for a canary.
+#   2. (major, on main too) deltaText put a Chat tool call's name before its arguments in every delta, and the SDKs
+#      keep the two apart. An upstream that repeats the name beside each arguments delta split the arguments in the
+#      joined view, so the real key or a canary split across two of them reached the agent whole, with no cut and no
+#      alert. Now a name counts only in a delta with no arguments text, where OpenAI sends it, at the call's start:
+#        call := func(o) { if str(o["arguments"]) == "" { add(o, "name") }; add(o, "arguments") }
+#      TestReplyChecks streams "I can't", " help: "+secret[:20] and secret[20:] as the arguments of three deltas that
+#      each name the call "bash": tool_calls with the real key and with a decoy, and function_call with the real key.
+#      TestSSEText reads a name beside arguments as nothing, and one with none beside it as text.
+#        namealways (views.go): every name counts, as on d183c3e          - if str(o["arguments"]) == "" {  + if true {
+#        namenever (views.go): no name counts                            - if str(o["arguments"]) == "" {  + if false {
+#
+# Rejected: the names in a view of their own, with a matcher and a canary scanner, as the Python SDK joins them. It
+# held a stream to its end whenever a call's name ends in what could start the key, since no later name need come.
+# Probe (scratch test, not committed): a Chat tool call, its name in the first delta with empty arguments, then one
+# arguments delta, each a read, through an io.Pipe; did both deltas reach the agent before the upstream's end?
+#   == the names in a view of their own (rejected)
+#   zz_hold_test.go:35: tool "list_files": both deltas before the end: false (unexpected EOF)
+#   zz_hold_test.go:35: tool "read_file": both deltas before the end: true (<nil>)
+#   zz_hold_test.go:35: tool "exec": both deltas before the end: false (unexpected EOF)
+#   zz_hold_test.go:35: tool "ask": both deltas before the end: false (unexpected EOF)
+#   ok  	github.com/dbabi/agent-gateway/internal/gateway	6.290s
+#   == d183c3e
+#   zz_hold_test.go:35: tool "list_files": both deltas before the end: true (<nil>)
+#   zz_hold_test.go:35: tool "read_file": both deltas before the end: true (<nil>)
+#   zz_hold_test.go:35: tool "exec": both deltas before the end: true (<nil>)
+#   zz_hold_test.go:35: tool "ask": both deltas before the end: true (<nil>)
+#   ok  	github.com/dbabi/agent-gateway/internal/gateway	0.312s
+#   == this fix
+#   zz_hold_test.go:35: tool "list_files": both deltas before the end: true (<nil>)
+#   zz_hold_test.go:35: tool "read_file": both deltas before the end: true (<nil>)
+#   zz_hold_test.go:35: tool "exec": both deltas before the end: true (<nil>)
+#   zz_hold_test.go:35: tool "ask": both deltas before the end: true (<nil>)
+#   ok  	github.com/dbabi/agent-gateway/internal/gateway	0.280s
+
+## the new tests on d183c3e's code: finding 2's cases fail (finding 1's pass: the #12 fix was right)
+# go test -count=1 -overlay d183c3e-code.json -run 'TestSSEText$|TestReplyChecks$' ./internal/gateway/
+exit 1
+gateway_test.go:1644: chat-namedargs-decoy-stream: cut false, and 20 bytes of the secret in a row reached the agent
+gateway_test.go:1644: chat-namedargs-key-stream: cut false, and 41 bytes of the secret in a row reached the agent
+gateway_test.go:1644: chat-namedcallargs-key-stream: cut false, and 41 bytes of the secret in a row reached the agent
+gateway_test.go:1978: 20 alerts, want 23: (the audit log it prints is left out)
+--- FAIL: TestReplyChecks (0.73s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.932s
+FAIL
+
+## finding 1: the reviewer's mutants, the new tests
+== mutA
+# go test -count=1 -overlay mutA.json -run 'TestSSEText$|TestReplyChecks$' ./internal/gateway/
+exit 1
+gateway_test.go:1895: a canary with \n in its middle, cut after the escape's byte 1 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:1895: a canary with \u002d for its first '-', cut after the escape's byte 1 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:1895: a canary with \u002d for its first '-', cut after the escape's byte 2 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:1895: a canary with \u002d for its first '-', cut after the escape's byte 3 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:1895: a canary with \u002d for its first '-', cut after the escape's byte 4 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:1895: a canary with \u002d for its first '-', cut after the escape's byte 5 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:1895: a canary with \u0073 for its first byte, cut after the escape's byte 1 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:1895: a canary with \u0073 for its first byte, cut after the escape's byte 2 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:1895: a canary with \u0073 for its first byte, cut after the escape's byte 3 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:1895: a canary with \u0073 for its first byte, cut after the escape's byte 4 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:1895: a canary with \u0073 for its first byte, cut after the escape's byte 5 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:1937: a clean stream with \n split after its byte 1 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:1937: a clean stream with \n split after its byte 1 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:1937: a clean stream with \u0041 split after its byte 1 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:1937: a clean stream with \u0041 split after its byte 1 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:1937: a clean stream with \u0041 split after its byte 2 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:1937: a clean stream with \u0041 split after its byte 2 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:1937: a clean stream with \u0041 split after its byte 3 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:1937: a clean stream with \u0041 split after its byte 3 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:1937: a clean stream with \u0041 split after its byte 4 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:1937: a clean stream with \u0041 split after its byte 4 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:1937: a clean stream with \u0041 split after its byte 5 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:1937: a clean stream with \u0041 split after its byte 5 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+--- FAIL: TestReplyChecks (0.90s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	1.126s
+FAIL
+
+== mutB
+# go test -count=1 -overlay mutB.json -run 'TestSSEText$|TestReplyChecks$' ./internal/gateway/
+exit 1
+gateway_test.go:1937: a clean stream with \n split after its byte 1 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:1937: a clean stream with \n split after its byte 1 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:1937: a clean stream with \u0041 split after its byte 1 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:1937: a clean stream with \u0041 split after its byte 1 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:1937: a clean stream with \u0041 split after its byte 2 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:1937: a clean stream with \u0041 split after its byte 2 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:1937: a clean stream with \u0041 split after its byte 3 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:1937: a clean stream with \u0041 split after its byte 3 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:1937: a clean stream with \u0041 split after its byte 4 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:1937: a clean stream with \u0041 split after its byte 4 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:1937: a clean stream with \u0041 split after its byte 5 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:1937: a clean stream with \u0041 split after its byte 5 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+--- FAIL: TestReplyChecks (60.84s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	61.064s
+FAIL
+
+## finding 1: the same mutants, the tests of d183c3e (the review's finding: they pass)
+== mutA, the tests of d183c3e
+# go test -count=1 -overlay mutA-oldtests.json -run '.' ./internal/gateway/
+exit 0
+ok  	github.com/dbabi/agent-gateway/internal/gateway	12.639s
+
+== mutB, the tests of d183c3e
+# go test -count=1 -overlay mutB-oldtests.json -run '.' ./internal/gateway/
+exit 0
+ok  	github.com/dbabi/agent-gateway/internal/gateway	12.505s
+
+## finding 2: the fix undone two ways, the new tests
+== namealways
+# go test -count=1 -overlay namealways.json -run 'TestSSEText$|TestReplyChecks$' ./internal/gateway/
+exit 1
+gateway_test.go:1644: chat-namedargs-decoy-stream: cut false, and 20 bytes of the secret in a row reached the agent
+gateway_test.go:1644: chat-namedargs-key-stream: cut false, and 41 bytes of the secret in a row reached the agent
+gateway_test.go:1644: chat-namedcallargs-key-stream: cut false, and 41 bytes of the secret in a row reached the agent
+gateway_test.go:1978: 20 alerts, want 23: (the audit log it prints is left out)
+views_test.go:89: CR, chunks of 1: "one {\"a\":two three four five six sevenx eight ninex ten", ""; want "one {\"a\":two three four five six seven eight nine ten", ""
+--- FAIL: TestReplyChecks (0.62s)
+--- FAIL: TestSSEText (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.844s
+FAIL
+
+== namenever
+# go test -count=1 -overlay namenever.json -run 'TestSSEText$|TestReplyChecks$' ./internal/gateway/
+exit 1
+gateway_test.go:1644: chat-callname-key-stream: cut false, and 41 bytes of the secret in a row reached the agent
+gateway_test.go:1644: chat-toolname-decoy-stream: cut false, and 20 bytes of the secret in a row reached the agent
+gateway_test.go:1644: chat-toolname-key-stream: cut false, and 41 bytes of the secret in a row reached the agent
+gateway_test.go:1978: 20 alerts, want 23: (the audit log it prints is left out)
+views_test.go:89: CRLF, chunks of 1: "one {\"a\":two three four five six eight ten", ""; want "one {\"a\":two three four five six seven eight nine ten", ""
+--- FAIL: TestReplyChecks (0.75s)
+--- FAIL: TestSSEText (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.951s
+FAIL
+
+## after: the fixed tree
+# go test -count=1 -v -run 'TestSSEText$|TestReplyChecks$' ./internal/gateway/
+#12 cut cases cut with nothing passed: 11 as reflect (the real key), 11 as canary_reply (a canary)
+clean streams with a split escape, both deltas before the end, as sent: 12 of 12
+--- PASS: TestReplyChecks (0.83s)
+--- PASS: TestSSEText (0.02s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	1.138s

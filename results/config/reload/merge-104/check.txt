@@ -1,0 +1,42 @@
+# The merge of origin/main b175544 (#104, #106, #109 and #110) into issue-17-ops 56b2303, before its commit.
+# go1.26.11 darwin/arm64, load averages 58.53 51.60 39.20 at the start.
+
+# scripts/check.sh > out 2>&1; echo $?   (exit 0; no pipe, so the exit status is the script's)
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	19.148s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	3.485s
+ok  	github.com/dbabi/agent-gateway/internal/audit	7.715s
+ok  	github.com/dbabi/agent-gateway/internal/canary	9.491s
+ok  	github.com/dbabi/agent-gateway/internal/config	4.111s
+ok  	github.com/dbabi/agent-gateway/internal/egress	17.759s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	36.519s
+ok  	github.com/dbabi/agent-gateway/internal/schema	12.251s
+ok  	github.com/dbabi/agent-gateway/internal/session	3.635s
+shellcheck: ok
+
+# GOPROXY=file://$(go env GOMODCACHE)/cache/download go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+# exit 0, no output
+# GOOS=linux staticcheck ./...   (the same v0.8.2, go installed from the module cache into a temp GOBIN; staticcheck 2026.2.2 (0.8.2))
+# exit 0, no output
+# GOOS=linux go vet ./..., and GOARCH=arm64
+# exit 0, no output, both
+
+# go test -list . ./...   (darwin)
+# 142 top-level tests, 10 fuzz tests and 8 benchmarks, in 9 packages; TestPeerUID (peer_linux_test.go) makes 143 on Linux.
+# The Test, Fuzz and Benchmark funcs are the union of both sides', and one more: TestStoreReloadPolicy (below).
+
+# What the code merge had to add, which no conflict marker showed: #16 gives a session a policy of its own
+# (Session.Policy), and #17's Store.Reload built each new config session with its name, key and canaries only.
+# Merged as they were, a reload would have dropped the policy of every config session it made anew, which then got
+# the default, and kept a session whose policy alone changed as it was, under its old policy. And serve read the
+# session's policy from the session found at the request's start, outside the lock that guards Server.Policy, where
+# #17 reads the policy once the body is in. Now:
+# - Store.Reload gives each new session the file's policy, and tells one whose policy alone changed, by its fields,
+#   from one that is unchanged: the first is a new session that takes over the old one's slots in flight, as for
+#   other canaries (TestStoreReloadPolicy).
+# - serve reads the default under the lock once the body is in, and the session's own from the session its key
+#   finds then (the second part of TestReloadPolicy).
+# - policies is not named reloadable, so a reload that changes it is refused, as any field added to Config is
+#   until it is named; a session's policy, as part of sessions, is reloadable (TestReloadable's new row and check).
+# Each of the 6 mutants of those lines fails a named test: mutants.sh, mutants.txt.

@@ -191,6 +191,8 @@ func (a *adminClient) call(t *testing.T, req string) string {
 // rec is the audit record fields these tests read.
 type rec struct {
 	Type, Decision, Session, What, Code, Ptr string
+	Policy                                   any    // a session_add's: its policy's name, or none
+	ServerTools                              any    `json:"server_tools"` // an allow's
 	Reason, Where, Socket, Owner, Of         string // an alert's, and a suppressed record's
 	Status, UID, N, Suppressed               int
 	Admin, Live                              bool
@@ -365,6 +367,71 @@ func TestAdminRestart(t *testing.T) {
 	}
 	if adds != 2 || bytes.Contains(raw, []byte(k)) {
 		t.Errorf("the audit log: %d session_add records, want 2; holds the key: %v", adds, bytes.Contains(raw, []byte(k)))
+	}
+}
+
+// A policy per session (#16), through the whole binary: session.add may name one of the config's policies, which then
+// applies to that session's requests alone, and a session added with none gets the default. A name that is not one of
+// them is refused, and the reply quotes it not. The same add with another policy, or none, is refused as a taken name;
+// with the same policy it is a no-op. The session_add record names the policy, and only when there is one.
+func TestAdminPolicy(t *testing.T) {
+	e := newAdminEnv(t)
+	cfg, err := os.ReadFile(e.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg = bytes.Replace(cfg, []byte(`"proxy":{`), []byte(`"policies":{"search":{"server_tools":["web_search"]}},"proxy":{`), 1)
+	if err := os.WriteFile(e.cfg, cfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, stop := e.serve(t)
+	a := dialAdmin(t, e.admin)
+	ks, kd, unknown := canary.Mint(), canary.Mint(), canary.Mint()
+	for _, c := range []struct{ name, req, want string }{
+		{"wp-search with search", `{"op":"session.add","name":"wp-search","key":"` + ks + `","policy":"search"}`, `{"ok":true}`},
+		{"wp-default with none", `{"op":"session.add","name":"wp-default","key":"` + kd + `"}`, `{"ok":true}`},
+		{"wp-search with search again", `{"op":"session.add","name":"wp-search","key":"` + ks + `","policy":"search"}`, `{"ok":true}`},
+		{"wp-search with none", `{"op":"session.add","name":"wp-search","key":"` + ks + `"}`,
+			`{"error":"session wp-search: the name is taken","ok":false}`},
+		{"wp-default with search", `{"op":"session.add","name":"wp-default","key":"` + kd + `","policy":"search"}`,
+			`{"error":"session wp-default: the name is taken","ok":false}`},
+		{"wp-x with an unknown policy", `{"op":"session.add","name":"wp-x","key":"` + canary.Mint() + `","policy":"` + unknown + `"}`,
+			`{"error":"policy: want the name of one of the config's policies","ok":false}`},
+	} {
+		if got := a.call(t, c.req); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want) // never the request: it holds a key
+		}
+	}
+	tool := `{"model":"claude-opus-5-5","max_tokens":1,"messages":[],"tools":[{"type":"web_search_20260209","name":"web_search"}]}`
+	if got, _ := e.post(t, ks, tool); got != 200 {
+		t.Errorf("wp-search's web_search: %d, want 200", got)
+	}
+	if got, reply := e.post(t, kd, tool); got != 403 || !strings.Contains(reply, `"what":"server_tool"`) {
+		t.Errorf("wp-default's web_search: %d %s, want 403 server_tool", got, reply)
+	}
+	if got := a.call(t, `{"op":"session.list"}`); got != `{"ok":true,"sessions":[{"name":"wp-default"},{"name":"wp-search"}]}` {
+		t.Errorf("session.list: %s", got)
+	}
+	stop()
+	recs, raw := records(t, e.dir)
+	if bytes.Contains(raw, []byte(ks)) || bytes.Contains(raw, []byte(kd)) || bytes.Contains(raw, []byte(unknown)) {
+		t.Error("the audit log holds a key, or the unknown policy name")
+	}
+	adds := map[string]any{}
+	allowed := 0
+	for _, r := range recs {
+		switch {
+		case r.Type == "session_add":
+			adds[r.Session] = r.Policy
+		case r.Type == "llm" && r.Decision == "allow" && r.Session == "wp-search":
+			allowed++
+			if fmt.Sprint(r.ServerTools) != "[web_search]" {
+				t.Errorf("wp-search's allow record: server_tools %v, want [web_search]", r.ServerTools)
+			}
+		}
+	}
+	if fmt.Sprint(adds) != "map[wp-default:<nil> wp-search:search]" || allowed != 1 {
+		t.Errorf("the audit log: session_add policies %v, want search for wp-search alone; %d allow records for wp-search, want 1", adds, allowed)
 	}
 }
 

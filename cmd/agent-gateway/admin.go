@@ -18,6 +18,7 @@ import (
 	"github.com/dbabi/agent-gateway/internal/audit"
 	"github.com/dbabi/agent-gateway/internal/config"
 	"github.com/dbabi/agent-gateway/internal/egress"
+	"github.com/dbabi/agent-gateway/internal/schema"
 	"github.com/dbabi/agent-gateway/internal/session"
 )
 
@@ -40,7 +41,8 @@ var features = []string{"admin", "body_shares", "own_addrs"}
 type admin struct {
 	st    *session.Store
 	al    *audit.Log
-	real  []string // the upstreams' real keys, which no session value may be
+	real  []string                  // the upstreams' real keys, which no session value may be
+	pols  map[string]*schema.Policy // the config's policies, which an add may name (#16)
 	uids  []uint32
 	peer  func(net.Conn) (uint32, error)
 	hello map[string]any
@@ -58,7 +60,7 @@ func newAdmin(c *config.Config, al *audit.Log) *admin {
 			feats = append(feats, "deny_bounds")
 		}
 	}
-	a := &admin{st: c.Sessions, al: al, uids: c.AdminUIDs, peer: peer,
+	a := &admin{st: c.Sessions, al: al, pols: c.Policies, uids: c.AdminUIDs, peer: peer,
 		hello: map[string]any{"ok": true, "proto": 1, "version": version, "features": feats, "test_hosts": len(c.TestHosts)}}
 	for _, u := range c.Upstreams {
 		if u.Key != "" {
@@ -122,6 +124,7 @@ func (a *admin) do(line []byte, uid uint32) map[string]any {
 		Key      string   `json:"key"`
 		Canaries []string `json:"canaries"`
 		TTL      int64    `json:"ttl_s"`
+		Policy   string   `json:"policy"`
 	}
 	d := json.NewDecoder(bytes.NewReader(line))
 	d.DisallowUnknownFields()
@@ -138,7 +141,11 @@ func (a *admin) do(line []byte, uid uint32) map[string]any {
 		if r.TTL < 0 || r.TTL > maxTTL {
 			return fail("ttl_s: want 0 (no expiry) to 2592000")
 		}
-		s := session.Session{Name: r.Name, Key: r.Key, Canaries: r.Canaries}
+		pol := a.pols[r.Policy]
+		if r.Policy != "" && pol == nil {
+			return fail("policy: want the name of one of the config's policies") // never the name: it could be a key
+		}
+		s := session.Session{Name: r.Name, Key: r.Key, Canaries: r.Canaries, Policy: pol}
 		// forbidden before the session can be found, so no record of its requests holds them; the counts keep a value
 		// that another holder forbids forbidden when this add is undone
 		a.al.Forbid(s.Secrets()...)
@@ -150,7 +157,11 @@ func (a *admin) do(line []byte, uid uint32) map[string]any {
 			return fail(err.Error())
 		}
 		if added { // a re-add, as a caller's resync after its reconnect, writes nothing
-			a.record(map[string]any{"type": "session_add", "session": r.Name, "ttl_s": r.TTL, "uid": uid})
+			rec := map[string]any{"type": "session_add", "session": r.Name, "ttl_s": r.TTL, "uid": uid}
+			if pol != nil { // a name of the config's, so no value
+				rec["policy"] = r.Policy
+			}
+			a.record(rec)
 		}
 		// a re-add too, which makes sockets an earlier add failed to make; the session stays added if this fails
 		if a.socks != nil {

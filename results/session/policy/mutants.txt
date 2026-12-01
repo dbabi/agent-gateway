@@ -1,0 +1,372 @@
+# Mutants of #16's code, each a one-line edit (< the branch's line, > the mutant's) of a copy of one file of this
+# branch, applied with go test -overlay so the tree is never edited, then the test that should catch it. Lines the
+# gateway logs are left out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 14.18 13.11 15.37
+
+## the gateway checks the schema against the default policy alone
+# internal/gateway/gateway.go:217
+# < c, rj = schema.Validate(ep, body, pol)
+# > c, rj = schema.Validate(ep, body, s.Policy)
+# go test -count=1 -run '^TestSessionPolicy$' ./internal/gateway/   (exit 1)
+--- FAIL: TestSessionPolicy (0.00s)
+    gateway_test.go:588: web_search opened for wp-1: wp-1's request: 403 server_tool, reached the upstream false; want 200
+    gateway_test.go:588: web_search closed for wp-1: wp-1's request: 200, reached the upstream true; want 403 server_tool
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.218s
+FAIL
+
+## the gateway checks the betas against the default policy alone
+# internal/gateway/gateway.go:240
+# < r.Header.Values(betaHeader(ep.Vendor)), pol)
+# > r.Header.Values(betaHeader(ep.Vendor)), s.Policy)
+# go test -count=1 -run '^TestSessionPolicy$' ./internal/gateway/   (exit 1)
+--- FAIL: TestSessionPolicy (0.01s)
+    gateway_test.go:588: web_fetch's beta opened for wp-1: wp-1's request: 400 beta_header, reached the upstream false; want 200
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.218s
+FAIL
+
+## a re-add with another policy is a no-op
+# internal/session/session.go:217
+# < slices.Equal(old.Canaries, s.Canaries) && old.Policy == s.Policy {
+# > slices.Equal(old.Canaries, s.Canaries) {
+# go test -count=1 -run '^TestStoreAdd$' ./internal/session/   (exit 1)
+--- FAIL: TestStoreAdd (0.00s)
+    session_test.go:130: another policy: false <nil>, want "session wp-1: the name is taken"
+    session_test.go:130: no policy: false <nil>, want "session wp-1: the name is taken"
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/session	0.154s
+FAIL
+
+## a config session gets no policy of its own
+# internal/config/config.go:341
+# < Canaries: s.Canaries, Policy: p})
+# > Canaries: s.Canaries})
+# go test -count=1 -run '^TestParsePolicies$' ./internal/config/   (exit 1)
+--- FAIL: TestParsePolicies (0.00s)
+    config_test.go:315: session one: no session, or its policy is not search's whole
+    config_test.go:343: an unknown server tool:    config: policies.search.server_tools: "web_crawl": want one of web_search, web_fetch, code_execution, tool_search, advisor, file_search, code_interpreter, image_generation, computer_use
+    config_test.go:343: a session's unknown field: config: json: unknown field "polcy"
+    config_test.go:343: a model of 0 max tokens:   config: policies.closed.models.anthropic.claude-opus-5-5: max output tokens must be at least 1
+    config_test.go:343: a policy with no name:     config: policies: each policy needs a name
+    config_test.go:343: no policies:               config: sessions: session one: policy "search" is not in policies
+    config_test.go:343: an unknown policy:         config: sessions: session one: policy "serch" is not in policies
+    config_test.go:343: mcp in server_tools:       config: policies.search.server_tools: "mcp": want one of web_search, web_fetch, code_execution, tool_search, advisor, file_search, code_interpreter, image_generation, computer_use
+    config_test.go:343: an unknown field:          config: json: unknown field "server_tool"
+    config_test.go:343: models with no model:      config: policies.closed.models: it names no model of a vendor in upstreams, so every request would be refused; leave it out for the built-in list
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/config	0.170s
+FAIL
+
+## a named policy is checked as the default is not
+# internal/config/config.go:331
+# < policy("policies."+n, f.Policies[n], c.Upstreams)
+# > policy("policies."+n, Policy{}, c.Upstreams)
+# go test -count=1 -run '^TestParsePolicies$' ./internal/config/   (exit 1)
+--- FAIL: TestParsePolicies (0.00s)
+    config_test.go:315: session one: no session, or its policy is not search's whole
+    config_test.go:343: an unknown field:          config: json: unknown field "server_tool"
+    config_test.go:343: models with no model:      <nil>
+    config_test.go:345: models with no model: <nil>, want "config: policies.closed.models: it names no model of a vendor in upstreams"
+    config_test.go:343: a model of 0 max tokens:   <nil>
+    config_test.go:345: a model of 0 max tokens: <nil>, want "config: policies.closed.models.anthropic.claude-opus-5-5: max output tokens must be at least 1"
+    config_test.go:343: a session's unknown field: config: json: unknown field "polcy"
+    config_test.go:343: a policy with no name:     config: policies: each policy needs a name
+    config_test.go:343: no policies:               config: sessions: session one: policy "search" is not in policies
+    config_test.go:343: an unknown policy:         config: sessions: session one: policy "serch" is not in policies
+    config_test.go:343: an unknown server tool:    <nil>
+    config_test.go:345: an unknown server tool: <nil>, want "config: policies.search.server_tools: \"web_crawl\": want one of"
+    config_test.go:343: mcp in server_tools:       <nil>
+    config_test.go:345: mcp in server_tools: <nil>, want "config: policies.search.server_tools: \"mcp\": want one of"
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/config	0.179s
+FAIL
+
+## an added session gets no policy of its own
+# cmd/agent-gateway/admin.go:144
+# < Canaries: r.Canaries, Policy: pol}
+# > Canaries: r.Canaries}
+# go test -count=1 -run '^TestAdminPolicy$' ./cmd/agent-gateway/   (exit 1)
+--- FAIL: TestAdminPolicy (0.01s)
+    admin_test.go:401: wp-search with none: {"ok":true}, want {"error":"session wp-search: the name is taken","ok":false}
+    admin_test.go:401: wp-default with search: {"ok":true}, want {"error":"session wp-default: the name is taken","ok":false}
+    admin_test.go:406: wp-search's web_search: 403, want 200
+    admin_test.go:433: the audit log: session_add policies map[wp-default:<nil> wp-search:search], want search for wp-search alone; 0 allow records for wp-search, want 1
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.548s
+FAIL
+
+## an unknown policy name on the admin socket is the default
+# cmd/agent-gateway/admin.go:141
+# < if r.Policy != "" && pol == nil {
+# > if false && r.Policy != "" && pol == nil {
+# go test -count=1 -run '^TestAdminPolicy$' ./cmd/agent-gateway/   (exit 1)
+--- FAIL: TestAdminPolicy (0.01s)
+    admin_test.go:401: wp-x with an unknown policy: {"ok":true}, want {"error":"policy: want the name of one of the config's policies","ok":false}
+    admin_test.go:412: session.list: {"ok":true,"sessions":[{"name":"wp-default"},{"name":"wp-search"},{"name":"wp-x"}]}
+    admin_test.go:433: the audit log: session_add policies map[wp-default:<nil> wp-search:search wp-x:<nil>], want search for wp-search alone; 1 allow records for wp-search, want 1
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.573s
+FAIL
+
+## the session_add record never names the policy
+# cmd/agent-gateway/admin.go:157
+# < if pol != nil { // a name of the config's, so no value
+# > if false { // a name of the config's, so no value
+# go test -count=1 -run '^TestAdminPolicy$' ./cmd/agent-gateway/   (exit 1)
+--- FAIL: TestAdminPolicy (0.01s)
+    admin_test.go:433: the audit log: session_add policies map[wp-default:<nil> wp-search:<nil>], want search for wp-search alone; 1 allow records for wp-search, want 1
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.545s
+FAIL
+
+# After review: 4 more mutants, of policy() in internal/config/config.go, which copies each field of a policy as
+# written into the parsed schema.Policy, the default's and each named one's. Each drops one field. Before
+# TestParsePolicies checked every field, each passed every package: the before run overlays config_test.go as at
+# 4fcc146 too. Now TestParsePolicies catches each.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 140.91 144.65 89.41
+
+## a parsed policy drops url_documents
+# internal/config/config.go:409
+# < return &schema.Policy{ServerTools: p.ServerTools, URLImages: p.URLImages, URLDocuments: p.URLDocuments,
+# > return &schema.Policy{ServerTools: p.ServerTools, URLImages: p.URLImages,
+# before, with config_test.go as at 4fcc146 too: go test -count=1 ./...   (exit 0)
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	6.500s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.244s
+ok  	github.com/dbabi/agent-gateway/internal/audit	1.874s
+ok  	github.com/dbabi/agent-gateway/internal/canary	2.471s
+ok  	github.com/dbabi/agent-gateway/internal/config	0.833s
+ok  	github.com/dbabi/agent-gateway/internal/egress	10.626s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	14.776s
+ok  	github.com/dbabi/agent-gateway/internal/schema	1.211s
+ok  	github.com/dbabi/agent-gateway/internal/session	0.446s
+# after: go test -count=1 -run '^TestParsePolicies$' ./internal/config/   (exit 1)
+--- FAIL: TestParsePolicies (0.00s)
+    config_test.go:346: an unknown policy:         config: sessions: session one: policy "serch" is not in policies
+    config_test.go:346: an unknown server tool:    config: policies.search.server_tools: "web_crawl": want one of web_search, web_fetch, code_execution, tool_search, advisor, file_search, code_interpreter, image_generation, computer_use
+    config_test.go:346: a session's unknown field: config: json: unknown field "polcy"
+    config_test.go:346: a model of 0 max tokens:   config: policies.closed.models.anthropic.claude-opus-5-5: max output tokens must be at least 1
+    config_test.go:346: no policies:               config: sessions: session one: policy "search" is not in policies
+    config_test.go:346: mcp in server_tools:       config: policies.search.server_tools: "mcp": want one of web_search, web_fetch, code_execution, tool_search, advisor, file_search, code_interpreter, image_generation, computer_use
+    config_test.go:346: an unknown field:          config: json: unknown field "server_tool"
+    config_test.go:346: models with no model:      config: policies.closed.models: it names no model of a vendor in upstreams, so every request would be refused; leave it out for the built-in list
+    config_test.go:346: a policy with no name:     config: policies: each policy needs a name
+    config_test.go:362: policy: &{ServerTools:[web_fetch] URLImages:true URLDocuments:false MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+    config_test.go:362: policies.all: &{ServerTools:[web_fetch] URLImages:true URLDocuments:false MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/config	0.297s
+FAIL
+
+## a parsed policy drops mcp_servers
+# internal/config/config.go:410
+# < MCPServers: p.MCPServers, Models: p.Models, ExtraBetas: p.ExtraBetas}, nil
+# > Models: p.Models, ExtraBetas: p.ExtraBetas}, nil
+# before, with config_test.go as at 4fcc146 too: go test -count=1 ./...   (exit 0)
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	6.621s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	0.444s
+ok  	github.com/dbabi/agent-gateway/internal/audit	0.695s
+ok  	github.com/dbabi/agent-gateway/internal/canary	2.062s
+ok  	github.com/dbabi/agent-gateway/internal/config	1.381s
+ok  	github.com/dbabi/agent-gateway/internal/egress	10.263s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	15.769s
+ok  	github.com/dbabi/agent-gateway/internal/schema	2.532s
+ok  	github.com/dbabi/agent-gateway/internal/session	1.746s
+# after: go test -count=1 -run '^TestParsePolicies$' ./internal/config/   (exit 1)
+--- FAIL: TestParsePolicies (0.00s)
+    config_test.go:346: a policy with no name:     config: policies: each policy needs a name
+    config_test.go:346: no policies:               config: sessions: session one: policy "search" is not in policies
+    config_test.go:346: an unknown server tool:    config: policies.search.server_tools: "web_crawl": want one of web_search, web_fetch, code_execution, tool_search, advisor, file_search, code_interpreter, image_generation, computer_use
+    config_test.go:346: mcp in server_tools:       config: policies.search.server_tools: "mcp": want one of web_search, web_fetch, code_execution, tool_search, advisor, file_search, code_interpreter, image_generation, computer_use
+    config_test.go:346: an unknown policy:         config: sessions: session one: policy "serch" is not in policies
+    config_test.go:346: an unknown field:          config: json: unknown field "server_tool"
+    config_test.go:346: a session's unknown field: config: json: unknown field "polcy"
+    config_test.go:346: models with no model:      config: policies.closed.models: it names no model of a vendor in upstreams, so every request would be refused; leave it out for the built-in list
+    config_test.go:346: a model of 0 max tokens:   config: policies.closed.models.anthropic.claude-opus-5-5: max output tokens must be at least 1
+    config_test.go:362: policies.all: &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:false Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+    config_test.go:362: policy: &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:false Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/config	0.285s
+FAIL
+
+## a parsed policy drops models
+# internal/config/config.go:410
+# < MCPServers: p.MCPServers, Models: p.Models, ExtraBetas: p.ExtraBetas}, nil
+# > MCPServers: p.MCPServers, ExtraBetas: p.ExtraBetas}, nil
+# before, with config_test.go as at 4fcc146 too: go test -count=1 ./...   (exit 0)
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	6.589s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	0.411s
+ok  	github.com/dbabi/agent-gateway/internal/audit	0.701s
+ok  	github.com/dbabi/agent-gateway/internal/canary	2.619s
+ok  	github.com/dbabi/agent-gateway/internal/config	1.884s
+ok  	github.com/dbabi/agent-gateway/internal/egress	10.669s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	16.498s
+ok  	github.com/dbabi/agent-gateway/internal/schema	1.498s
+ok  	github.com/dbabi/agent-gateway/internal/session	1.659s
+# after: go test -count=1 -run '^TestParsePolicies$' ./internal/config/   (exit 1)
+--- FAIL: TestParsePolicies (0.00s)
+    config_test.go:346: a policy with no name:     config: policies: each policy needs a name
+    config_test.go:346: no policies:               config: sessions: session one: policy "search" is not in policies
+    config_test.go:346: an unknown server tool:    config: policies.search.server_tools: "web_crawl": want one of web_search, web_fetch, code_execution, tool_search, advisor, file_search, code_interpreter, image_generation, computer_use
+    config_test.go:346: an unknown policy:         config: sessions: session one: policy "serch" is not in policies
+    config_test.go:346: mcp in server_tools:       config: policies.search.server_tools: "mcp": want one of web_search, web_fetch, code_execution, tool_search, advisor, file_search, code_interpreter, image_generation, computer_use
+    config_test.go:346: an unknown field:          config: json: unknown field "server_tool"
+    config_test.go:346: a session's unknown field: config: json: unknown field "polcy"
+    config_test.go:346: models with no model:      config: policies.closed.models: it names no model of a vendor in upstreams, so every request would be refused; leave it out for the built-in list
+    config_test.go:346: a model of 0 max tokens:   config: policies.closed.models.anthropic.claude-opus-5-5: max output tokens must be at least 1
+    config_test.go:362: policy: &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[] ExtraBetas:[files-api-2025-04-14]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+    config_test.go:362: policies.all: &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[] ExtraBetas:[files-api-2025-04-14]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/config	0.550s
+FAIL
+
+## a parsed policy drops extra_betas
+# internal/config/config.go:410
+# < MCPServers: p.MCPServers, Models: p.Models, ExtraBetas: p.ExtraBetas}, nil
+# > MCPServers: p.MCPServers, Models: p.Models,}, nil
+# before, with config_test.go as at 4fcc146 too: go test -count=1 ./...   (exit 0)
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	6.671s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.095s
+ok  	github.com/dbabi/agent-gateway/internal/audit	0.475s
+ok  	github.com/dbabi/agent-gateway/internal/canary	1.678s
+ok  	github.com/dbabi/agent-gateway/internal/config	0.595s
+ok  	github.com/dbabi/agent-gateway/internal/egress	10.580s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	16.572s
+ok  	github.com/dbabi/agent-gateway/internal/schema	3.215s
+ok  	github.com/dbabi/agent-gateway/internal/session	2.248s
+# after: go test -count=1 -run '^TestParsePolicies$' ./internal/config/   (exit 1)
+--- FAIL: TestParsePolicies (0.00s)
+    config_test.go:346: mcp in server_tools:       config: policies.search.server_tools: "mcp": want one of web_search, web_fetch, code_execution, tool_search, advisor, file_search, code_interpreter, image_generation, computer_use
+    config_test.go:346: models with no model:      config: policies.closed.models: it names no model of a vendor in upstreams, so every request would be refused; leave it out for the built-in list
+    config_test.go:346: a policy with no name:     config: policies: each policy needs a name
+    config_test.go:346: an unknown field:          config: json: unknown field "server_tool"
+    config_test.go:346: a session's unknown field: config: json: unknown field "polcy"
+    config_test.go:346: a model of 0 max tokens:   config: policies.closed.models.anthropic.claude-opus-5-5: max output tokens must be at least 1
+    config_test.go:346: no policies:               config: sessions: session one: policy "search" is not in policies
+    config_test.go:346: an unknown policy:         config: sessions: session one: policy "serch" is not in policies
+    config_test.go:346: an unknown server tool:    config: policies.search.server_tools: "web_crawl": want one of web_search, web_fetch, code_execution, tool_search, advisor, file_search, code_interpreter, image_generation, computer_use
+    config_test.go:362: policy: &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+    config_test.go:362: policies.all: &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/config	0.259s
+FAIL
+
+# 12 mutants, 0 not caught; the last 4 were not caught before TestParsePolicies checked every field
+
+# Re-run after the rebase onto origin/main 66ba12b (#97 and #98): the same 12 mutants, each applied to this branch's
+# file as it now is, at the line it now has, with go test -overlay, then the test that should catch it. Only the
+# failing lines are kept: the gateway's log lines and TestParsePolicies' t.Logf of each refusal are left out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 62.42 68.44 75.69
+
+## the gateway checks the schema against the default policy alone
+# internal/gateway/gateway.go:221
+# < c, rj = schema.Validate(ep, body, pol)
+# > c, rj = schema.Validate(ep, body, s.Policy)
+# go test -count=1 -run '^TestSessionPolicy$' ./internal/gateway/   (exit 1)
+--- FAIL: TestSessionPolicy (0.01s)
+    gateway_test.go:588: web_search opened for wp-1: wp-1's request: 403 server_tool, reached the upstream false; want 200
+    gateway_test.go:588: web_search closed for wp-1: wp-1's request: 200, reached the upstream true; want 403 server_tool
+
+## the gateway checks the betas against the default policy alone
+# internal/gateway/gateway.go:244
+# < r.Header.Values(betaHeader(ep.Vendor)), pol)
+# > r.Header.Values(betaHeader(ep.Vendor)), s.Policy)
+# go test -count=1 -run '^TestSessionPolicy$' ./internal/gateway/   (exit 1)
+--- FAIL: TestSessionPolicy (0.01s)
+    gateway_test.go:588: web_fetch's beta opened for wp-1: wp-1's request: 400 beta_header, reached the upstream false; want 200
+
+## a re-add with another policy is a no-op
+# internal/session/session.go:217
+# < slices.Equal(old.Canaries, s.Canaries) && old.Policy == s.Policy {
+# > slices.Equal(old.Canaries, s.Canaries) {
+# go test -count=1 -run '^TestStoreAdd$' ./internal/session/   (exit 1)
+--- FAIL: TestStoreAdd (0.00s)
+    session_test.go:130: no policy: false <nil>, want "session wp-1: the name is taken"
+    session_test.go:130: another policy: false <nil>, want "session wp-1: the name is taken"
+
+## a config session gets no policy of its own
+# internal/config/config.go:341
+# < Canaries: s.Canaries, Policy: p})
+# > Canaries: s.Canaries})
+# go test -count=1 -run '^TestParsePolicies$' ./internal/config/   (exit 1)
+--- FAIL: TestParsePolicies (0.00s)
+    config_test.go:318: session one: no session, or its policy is not search's whole
+
+## a named policy is checked as the default is not
+# internal/config/config.go:331
+# < policy("policies."+n, f.Policies[n], c.Upstreams)
+# > policy("policies."+n, Policy{}, c.Upstreams)
+# go test -count=1 -run '^TestParsePolicies$' ./internal/config/   (exit 1)
+--- FAIL: TestParsePolicies (0.00s)
+    config_test.go:318: session one: no session, or its policy is not search's whole
+    config_test.go:348: a model of 0 max tokens: <nil>, want "config: policies.closed.models.anthropic.claude-opus-5-5: max output tokens must be at least 1"
+    config_test.go:348: mcp in server_tools: <nil>, want "config: policies.search.server_tools: \"mcp\": want one of"
+    config_test.go:348: an unknown server tool: <nil>, want "config: policies.search.server_tools: \"web_crawl\": want one of"
+    config_test.go:348: models with no model: <nil>, want "config: policies.closed.models: it names no model of a vendor in upstreams"
+    config_test.go:362: policies.all: &{ServerTools:[] URLImages:false URLDocuments:false MCPServers:false Models:map[] ExtraBetas:[]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+
+## an added session gets no policy of its own
+# cmd/agent-gateway/admin.go:148
+# < Canaries: r.Canaries, Policy: pol}
+# > Canaries: r.Canaries}
+# go test -count=1 -run '^TestAdminPolicy$' ./cmd/agent-gateway/   (exit 1)
+--- FAIL: TestAdminPolicy (0.08s)
+    admin_test.go:402: wp-search with none: {"ok":true}, want {"error":"session wp-search: the name is taken","ok":false}
+    admin_test.go:402: wp-default with search: {"ok":true}, want {"error":"session wp-default: the name is taken","ok":false}
+    admin_test.go:407: wp-search's web_search: 403, want 200
+    admin_test.go:434: the audit log: session_add policies map[wp-default:<nil> wp-search:search], want search for wp-search alone; 0 allow records for wp-search, want 1
+
+## an unknown policy name on the admin socket is the default
+# cmd/agent-gateway/admin.go:145
+# < if r.Policy != "" && pol == nil {
+# > if false && r.Policy != "" && pol == nil {
+# go test -count=1 -run '^TestAdminPolicy$' ./cmd/agent-gateway/   (exit 1)
+--- FAIL: TestAdminPolicy (0.01s)
+    admin_test.go:402: wp-x with an unknown policy: {"ok":true}, want {"error":"policy: want the name of one of the config's policies","ok":false}
+    admin_test.go:413: session.list: {"ok":true,"sessions":[{"name":"wp-default"},{"name":"wp-search"},{"name":"wp-x"}]}
+    admin_test.go:434: the audit log: session_add policies map[wp-default:<nil> wp-search:search wp-x:<nil>], want search for wp-search alone; 1 allow records for wp-search, want 1
+
+## the session_add record never names the policy
+# cmd/agent-gateway/admin.go:161
+# < if pol != nil { // a name of the config's, so no value
+# > if false { // a name of the config's, so no value
+# go test -count=1 -run '^TestAdminPolicy$' ./cmd/agent-gateway/   (exit 1)
+--- FAIL: TestAdminPolicy (0.02s)
+    admin_test.go:434: the audit log: session_add policies map[wp-default:<nil> wp-search:<nil>], want search for wp-search alone; 1 allow records for wp-search, want 1
+
+## a parsed policy drops url_documents
+# internal/config/config.go:409
+# < return &schema.Policy{ServerTools: p.ServerTools, URLImages: p.URLImages, URLDocuments: p.URLDocuments,
+# > return &schema.Policy{ServerTools: p.ServerTools, URLImages: p.URLImages,
+# go test -count=1 -run '^TestParsePolicies$' ./internal/config/   (exit 1)
+--- FAIL: TestParsePolicies (0.00s)
+    config_test.go:362: policy: &{ServerTools:[web_fetch] URLImages:true URLDocuments:false MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+    config_test.go:362: policies.all: &{ServerTools:[web_fetch] URLImages:true URLDocuments:false MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+
+## a parsed policy drops mcp_servers
+# internal/config/config.go:410
+# < MCPServers: p.MCPServers, Models: p.Models, ExtraBetas: p.ExtraBetas}, nil
+# > Models: p.Models, ExtraBetas: p.ExtraBetas}, nil
+# go test -count=1 -run '^TestParsePolicies$' ./internal/config/   (exit 1)
+--- FAIL: TestParsePolicies (0.00s)
+    config_test.go:362: policies.all: &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:false Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+    config_test.go:362: policy: &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:false Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+
+## a parsed policy drops models
+# internal/config/config.go:410
+# < MCPServers: p.MCPServers, Models: p.Models, ExtraBetas: p.ExtraBetas}, nil
+# > MCPServers: p.MCPServers, ExtraBetas: p.ExtraBetas}, nil
+# go test -count=1 -run '^TestParsePolicies$' ./internal/config/   (exit 1)
+--- FAIL: TestParsePolicies (0.00s)
+    config_test.go:362: policy: &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[] ExtraBetas:[files-api-2025-04-14]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+    config_test.go:362: policies.all: &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[] ExtraBetas:[files-api-2025-04-14]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+
+## a parsed policy drops extra_betas
+# internal/config/config.go:410
+# < MCPServers: p.MCPServers, Models: p.Models, ExtraBetas: p.ExtraBetas}, nil
+# > MCPServers: p.MCPServers, Models: p.Models,}, nil
+# go test -count=1 -run '^TestParsePolicies$' ./internal/config/   (exit 1)
+--- FAIL: TestParsePolicies (0.00s)
+    config_test.go:362: policy: &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+    config_test.go:362: policies.all: &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[]}, want every field as written, &{ServerTools:[web_fetch] URLImages:true URLDocuments:true MCPServers:true Models:map[anthropic:map[claude-opus-5-5:1000]] ExtraBetas:[files-api-2025-04-14]}
+
+# 12 mutants, 0 not caught

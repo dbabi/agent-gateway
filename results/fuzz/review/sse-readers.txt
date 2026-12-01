@@ -1,0 +1,24 @@
+# How three SSE readers read a line of a stream that starts with a BOM.
+#
+# The TypeScript SDK drops one: anthropic-sdk-typescript at b3dee57, src/internal/decoders/line.ts, read on github.com,
+# decodes each line with decodeUTF8 (lines 50 and 59), which is one TextDecoder's decode with no {stream: true}
+# (src/internal/utils/bytes.ts at e32a956, lines 25-30), so each call drops a BOM at its start, as the Encoding spec
+# says. Node 24.18.0: a bound decode of EF BB BF 64 61 gives "da", and of EF BB BF 64, two calls later, "d".
+#
+# Claude Code 2.1.333's reader, function Ku in its claude.exe (the npm package @anthropic-ai/claude-code@2.1.333,
+# bin/claude.exe for darwin-arm64, sha256 f6e6e837...159d12), below. Its TextDecoder keeps every BOM (ignoreBOM), and
+# R, which reads each line, drops one at the line's start, then ends the event at an empty line, or reads an event or
+# data field. So a line that starts with a BOM is a data line, or an event's end, for Claude Code.
+#
+# The Python SDK keeps it: anthropic-sdk-python at 1b0c305, src/anthropic/_streaming.py, read on github.com, splits
+# the bytes with splitlines() and decodes each line with raw_line.decode("utf-8") (lines 353-354), which keeps a BOM
+# (python3 -c 'print(repr(b"\xef\xbb\xbfdata: x".decode("utf-8")))' prints '\ufeffdata: x'), and its decode() takes
+# the field name before the first colon (line 422), so the line's field is "\ufeffdata", which it ignores.
+#
+#   python3 -I -c 'b=open("<claude.exe>","rb").read(); s=b.find(b"async function*Ku(e,n){"); print(b[s:b.find(b"async function Us(e,n)",s)].decode())'
+#
+async function*Ku(e,n){if(!e.body){if(n.abort(),typeof globalThis.navigator<"u"&&globalThis.navigator.product==="ReactNative")throw new ss("The default react-native fetch implementation does not support streaming. Please use expo/fetch: https://docs.expo.dev/versions/latest/sdk/expo/#expofetch-api");throw new ss("Attempted to iterate over a response with no body")}let r=new TextDecoder("utf-8",{ignoreBOM:!0}),h="",g=null,y=[],E=[],R=(k)=>{if(k.charCodeAt(0)===65279)k=k.slice(1);if(!k){if(!g&&!y.length)return null;let N={event:g,data:y.join(`
+`),raw:E};return g=null,y=[],E=[],N}E.push(k);let x=k.indexOf(":");if(x===0)return null;let z=x===-1?k:k.slice(0,x);if(z!=="event"&&z!=="data")return null;let O=x===-1?"":k.slice(k.charCodeAt(x+1)===32?x+2:x+1);if(z==="event")g=O;else y.push(O);return null};for await(let k of Dr(e.body)){if(k==null)continue;h+=r.decode(typeof k==="string"?cZn(k):k,{stream:!0});let x=0;if(!h.includes("\r")){let z;while((z=h.indexOf(`
+`,x))!==-1){let O=R(h.slice(x,z));if(x=z+1,O)yield O}}else for(let z=0;z<h.length;z++){let O=h[z];if(O!==`
+`&&O!=="\r")continue;if(O==="\r"&&z+1===h.length)break;let N=R(h.slice(x,z));if(O==="\r"&&h[z+1]===`
+`)z++;if(x=z+1,N)yield N}h=h.slice(x)}if(h+=r.decode(),h)for(let k of h.replace(/\r$/,"").split(/\r\n|[\n\r]/)){let x=R(k);if(x)yield x}}

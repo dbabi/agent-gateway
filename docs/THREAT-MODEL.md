@@ -2,10 +2,11 @@
 
 What agent-gateway protects, who attacks it and what they want, where it trusts and where it checks, the test that
 proves each check, and what it does not stop. Every claim here was checked against the code on `main` at 66ba12b
-(2026-12-01). [Security Model](wiki/Security-Model.md) has each check in full, [How It Works](wiki/How-It-Works.md) the
-code behind it, and [DECISIONS.md](../DECISIONS.md) the reasons. Update this page and the Security Model together.
-`TestThreatModel` ([threatmodel_test.go](threatmodel_test.go)) fails if this page links a file that is not there, or
-names a test that no package declares, that two packages declare, or that [Testing](wiki/Testing.md) does not name.
+(2026-12-01), and each one that main's merges after it changed, at e14cccd. [Security Model](wiki/Security-Model.md)
+has each check in full, [How It Works](wiki/How-It-Works.md) the code behind it, and [DECISIONS.md](../DECISIONS.md)
+the reasons. Update this page and the Security Model together. `TestThreatModel`
+([threatmodel_test.go](threatmodel_test.go)) fails if this page links a file that is not there, or names a test that no
+package declares, that two packages declare, or that [Testing](wiki/Testing.md) does not name.
 
 agent-gateway is v0. It has run only on loopback, with fake keys and stand-in upstreams, never against the real vendors
 ([#21]). Do not use it to protect anything that matters yet ([SECURITY.md](../SECURITY.md)).
@@ -52,21 +53,22 @@ To run a test this page names, from the repo root: `go test -race -count=1 -run 
   a tool call, taken for a whole one.
 - **G8. Act as another session**, with a key or canary copied from it.
 - **G9. Take over the gateway**: use the model API or the proxy without a session key, add sessions, or get a secret
-  into the audit log or stderr.
+  into the audit log, stderr or the metrics.
 
 ## Trust boundaries
 
 | Boundary | What crosses it | Trusted | Control |
 |---|---|---|---|
-| Operator to gateway | The config file, and the real keys from `key_env` or `key_file` | Yes: whoever can write the config, the key files or the gateway's environment | Unknown fields are refused, and there is no field for a key. A session key or canary that is a real key is refused. `agent-gateway check` runs every config check without serving. |
+| Operator to gateway | The config file, and the real keys from `key_env` or `key_file` | Yes: whoever can write the config, the key files or the gateway's environment | Unknown fields are refused, and there is no field for a key. A session key or canary that is a real key is refused. `agent-gateway check` runs every config check without serving. A `SIGHUP` reloads the file under the same checks ([#17]): a file that fails one, or that changes what only a restart applies, such as a listener, an upstream, the audit log or `policies`, is refused whole, and the config before it stays. |
 | Agent to gateway | Model requests, with the session key | No | A Unix socket (mode `0600` by default) or loopback. The session key. Caps, closed schemas and the canary scan, then an `allow` record, before anything goes upstream. |
 | Gateway to vendors | The checked request, and the real key in its auth header | Yes, with the key and the request. Not with the reply. | HTTPS only. Pinned dialing to checked public addresses. The reply is asked for uncompressed. |
 | Vendors to agent | Replies, buffered or streamed | No | Checks for the real key and the canaries in the headers and the body, caps on size, and a stream that breaks for the agent when it breaks upstream. |
 | Agent to registries, through the proxy | `CONNECT` tunnels, with the session key | No | The allowlist, public answers only, pinned dialing, a `connect` record, and a ClientHello that names the host. The registry is the agent's to trust: its TLS client checks the certificate, and the proxy reads only each ClientHello and the server's answer to it. |
 | The host | The gateway's memory, environment and files | Yes: the kernel, root, the gateway's uid, file modes, the resolver for answers that pass the address checks, and the CA roots | None. The gateway does no sandboxing. The Docker quickstart runs the gateway as uid 10001 and the agent as uid 10002 with `--network none`. |
-| Other local processes | Connections to a loopback port, or to a Unix socket their uid or group may open | No | The session key on every request and `CONNECT`. Socket modes that are never open to others. Caps per listener and per session. A bound on the records of refusals made before a session is known. |
+| Other local processes | Connections to a loopback port, or to a Unix socket their uid or group may open | No | The session key on every model request and `CONNECT`, though not on a metrics scrape. Socket modes that are never open to others. Caps per listener and per session. A bound on the records of refusals made before a session is known. |
 | The admin socket | `session.add`, `session.revoke` and `session.list`, one JSON line each way | A peer whose uid is in `admin_uids`, which may add any session. No other peer. | Linux only. Mode `0600`, whatever `socket_mode` says. The peer's `SO_PEERCRED` uid must be in `admin_uids`, which has no default, and any other peer gets no reply. An added key and its canaries get the config's checks, and a reply names a value only by its index. |
 | Relay to a session's own sockets | One session's requests and `CONNECT`s, on its `gw.sock` and `proxy.sock`, one request per connection | The relay's uid, in `relay_uids`, to bring that session's traffic only | Linux only. A `0700` dir and `0600` sockets. The peer's uid must be in `relay_uids`. Only that session's key, while it is live. Quotas on the records of its refusals and alerts. |
+| Gateway to a metrics scraper | Counts on `GET /metrics`, on `metrics_listen` ([#18]) | Yes, with the counts and the live sessions' names: there is no authentication, so whoever reaches the listener reads them | Off by default. A Unix socket at `socket_mode`, or loopback, with its own connection cap. A label holds a word of a closed set, a status code or a session's name, never a key, a canary or a value a request chose, and a session whose name holds a value the audit log forbids is left out. |
 | Gateway to its audit log and stderr | One record per decision, and log lines | The file system that holds them | A file created `0600` if it is missing, and opened for append: one already there keeps its mode. A line that holds a secret is redacted. No `allow` record, no request or tunnel. |
 
 ## Mitigations, and the test that proves each
@@ -83,7 +85,7 @@ key or canary.
 | The agent never holds a real key. The gateway reads each one at start, from `key_env` or `key_file`. A session key or canary that is a real key is refused, in the config and on the admin socket, and a real key sent as a session key gets `401 session`. | `TestParseRefuses`, `TestStoreAdd`, `TestRefusals`, `TestSessionSocket` |
 | The key goes only in its own vendor's auth header: `x-api-key` for Anthropic, `Authorization: Bearer` for OpenAI. The agent's own auth headers and cookies never go upstream, nor does any header off a short list. An upstream is HTTPS, unless its host is in `unsafe_test_hosts`. | `TestForward`, `TestCrossVendorBetaDropped`, `TestServe`, `TestParseRefuses` |
 | A `401` or `403` from the upstream becomes the gateway's own `502 upstream`, with no upstream byte. | `TestUpstreamAuth`, `TestReplyChecks` |
-| A reply that carries the real key is refused (`502 upstream`), or its stream is cut, with an alert. The key is found raw, in base64, percent-encoded, in hex, and in every form the canary scan reads. The checks read the headers, names and values, also split across two; a buffered body as sent and with its JSON escapes decoded once and twice; and a stream raw, as the text its deltas join into, and as each event's JSON decodes. While that text ends in the start of the key, events are held back. | `TestReplyChecks`, `TestMatcher`, `FuzzMatcher`, `TestStreamHeldThenReleased`, `TestSSEText`, `TestUnescapeJSON` |
+| A reply that carries the real key is refused (`502 upstream`), or its stream is cut, with an alert. The key is found raw, in base64, percent-encoded, in hex, and in every form the canary scan reads. The checks read the headers, names and values, also split across two; a buffered body as sent and with its JSON escapes decoded once and twice; and a stream raw, as the text its deltas join into, that text decoded again as a tool decodes it once joined, so an escape split across two deltas is decoded too ([#12]), and as each event's JSON decodes. While that text ends in the start of the key, or in an escape still open, events are held back. | `TestReplyChecks`, `TestMatcher`, `FuzzMatcher`, `TestStreamHeldThenReleased`, `TestSSEText`, `TestUnescapeJSON` |
 | A reply that the agent could read otherwise than the checks do is refused: compressed, with two encodings or two types, with a charset other than UTF-8, or a buffered body that holds a NUL byte or is not UTF-8. | `TestReplyChecks` |
 | No real key reaches the audit log or stderr. The log refuses a line that holds one, and a log line about an upstream error that quotes one leaves out its text. | `TestForbid`, `TestUpstreamErrorNotLogged` |
 
@@ -107,6 +109,7 @@ key or canary.
 | An allowed server tool's config names no existing container, file or vector store, and holds no schema or tools list. | `TestServerToolConfig` |
 | `anthropic-beta` values come from a fixed list, plus the betas of the allowed families and `policy.extra_betas`. `openai-beta` may only be `responses=experimental`. Each vendor gets only its own beta header. | `TestBetas`, `TestPolicyBetas`, `TestRefusals`, `TestCrossVendorBetaDropped` |
 | A model must be on the allowlist, and a request's output tokens are capped at its model's most. | `TestPolicyModels`, `TestRefusals` |
+| A session that names one of `policies`, in the config file or in its `session.add`, gets that policy whole in place of `policy`, for its own requests only, and every other session gets `policy` ([#16]). So the fields above may open a server tool for one session and not another. | `TestSessionPolicy`, `TestParsePolicies`, `TestAdminPolicy` |
 | The schemas fit what the pinned Claude Code and Codex send: their recorded requests pass the default policy on every `go test`. | `TestReplay`, `TestReplayPins` |
 
 ### G4: reach what the proxy must not
@@ -137,7 +140,7 @@ key or canary.
 | On the shared listeners, the records of the model API's refusals made before a session is known, and apart those of the proxy's refusals with no session, come 10 at once and then 10 a second. Past that, a refusal is only counted, in one record a second, and a known session's refusal always gets its own. On a session's own sockets, the records of its refusals, and apart those of its alerts and canary refusals, come 10 at once and then 1 a second. | `TestDenyFloodBounded`, `TestSessionDenyNotSuppressed`, `TestProxyRefusalQuota`, `TestServe`, `TestSessionDenyBounds`, `TestSessionSocketCanary`, `TestProxySessionSocketQuotas`, `TestQuota` |
 | A proxy connection takes a slot only once its key checks out, and has 5 s to send its head. Past `caps.max_conns` connections that wait for theirs, a new one closes the oldest. With `proxy.require_session: false`, connections with no key take slots of their own. A tunnel in which no byte moves for `caps.proxy_idle_s` closes. | `TestUnauthDoesNotStarve`, `TestHeadWait`, `TestKeylessOwnPool`, `TestProxyCaps` |
 | An accept error such as EMFILE is tried again, and a listener that stops takes no other with it. | `TestServeRetriesEMFILE`, `TestListenerStops` |
-| With `audit_max_bytes` and `audit_keep` set, the log rotates, so its files are bounded. A rotation that fails refuses the request, as a full disk does. | `TestRotate`, `TestRotateFailClosed` |
+| With `audit_max_bytes` and `audit_keep` set, the log rotates, so its files are bounded. A rotation that fails refuses the request, as a full disk does. A `SIGHUP` reopens the log, so logrotate can rotate it instead, with no record lost ([#19]), and a reopen that can't open the file fails every record until it can. | `TestRotate`, `TestRotateFailClosed`, `TestReopen`, `TestHangupReopensAuditLog` |
 | A second `serve` can't take a running gateway's socket. A session's sockets have a cap each, and one across all of them that a connection takes only once it comes. | `TestBindLiveSocket`, `TestLimitShared` |
 
 ### G7: make the agent act on a reply that is not the vendor's
@@ -152,7 +155,7 @@ key or canary.
 | Mitigation | Tests |
 |---|---|
 | On a session's own `gw.sock` and `proxy.sock`, only that session's key works, while it is live. Another session's key or canary, live or in its tomb, gets `403 wrong_session` and an `alert` record that names both sessions, and the 403 names neither. | `TestSessionSockets`, `TestSessionSocket`, `TestProxySessionSocket`, `TestOwner` |
-| A revoke, or a TTL that runs out, refuses the key at once, before any sweep. On the session's own sockets, a revoke closes both sockets and every connection on them before it is acked. | `TestStoreRevoke`, `TestStoreTTL`, `TestAdmin`, `TestAddedSession`, `TestSessionSockets` |
+| A revoke, a TTL that runs out, or a reload that drops a config session or gives it a new key ([#17]), refuses the old key at once, before any sweep, and a request whose body is still coming when it ends is refused once the body is in. On the session's own sockets, a revoke closes both sockets and every connection on them before it is acked. | `TestStoreRevoke`, `TestStoreTTL`, `TestAdmin`, `TestAddedSession`, `TestSessionSockets`, `TestStoreReload`, `TestReload`, `TestSessionEndsDuringBody` |
 | A session's sockets are `0600`, in a `0700` dir, and hand on a connection only from a peer whose uid is in `relay_uids`. Any other peer, or one whose uid can't be read, gets no byte back. | `TestSessionSockets`, `TestParseSessionDir` |
 | An ended session's key and canaries stay taken for an hour, so no new session can be added with them. | `TestStoreRevoke`, `TestStoreTTL` |
 
@@ -167,6 +170,7 @@ key or canary.
 | An added key and its canaries get the config's checks: 24 to 512 URL-safe characters, used by no live session and no tomb, and no real key. No reply or error quotes a value. | `TestStoreAdd`, `TestStoreRefuses`, `TestAdmin` |
 | No record holds a key or canary. The log refuses a line that holds one, raw, JSON-escaped, split by other bytes, in base64 or in hex, and writes an `audit_redacted` line in its place. A refusal leaves out the part of the request that holds one, and a log line about an error that quotes one leaves out its text. | `TestForbid`, `TestSplitSecretNotLogged`, `TestUnforbid`, `TestPtrNoCanaryLeak`, `TestPtrSplitKeyNotLogged`, `TestBadChunkDenied`, `TestUpstreamErrorNotLogged`, `TestAdmin` |
 | No record, no action: a request whose `allow` record can't be written gets `503 audit_unavailable` and goes nowhere, and so does a tunnel. The log is created `0600` if it is missing, and opened for append. | `TestAuditDown`, `TestProxyAuditDown`, `TestRotateFailClosed`, `TestOpen` |
+| No metric label holds a key, a canary or a value a request chose, in its path, query, key, beta, model or body, or in a `CONNECT`'s key, host or TLS server name: a label holds a word of a closed set, a status code or a live session's name, and a session whose name holds a value the audit log forbids is left out ([#18]). | `TestMetrics`, `TestProxyMetrics`, `TestText` |
 
 ### Mitigations that no test proves
 
@@ -188,15 +192,6 @@ key or canary.
 | Limit | Issue |
 |---|---|
 | No run has used the real vendors: every key was fake, and every upstream a stand-in. | [#21] |
-| Whoever can write the audit log can edit or truncate it, and nothing shows. | [#20] |
-| The log is not reopened on `SIGHUP`, so no outside rotator, such as logrotate, may rotate it. | [#19] |
-| A JSON escape split across two `partial_json` deltas is not decoded in the joined stream view. | [#12] |
-| One policy covers every session. | [#16] |
-| A config change needs a restart, which cuts every stream and tunnel. | [#17] |
-| There are no metrics: the audit log is the only signal. | [#18] |
-| The request checks run at 29 to 58 MB/s on a busy shared host, not 200 MB/s, so a body at the 32 MiB cap that gets all three canary scans holds its body slot for about 0.6 to 1.2 s. | [#10] |
-| The fuzz tests run only their seeds, and no long fuzz run has happened. | [#11] |
-| The end-to-end run and the Docker quickstart run by hand, not in CI. | [#13], [#14] |
 | There is no signed release: you build from source. | [#22] |
 
 ### By design
@@ -210,12 +205,16 @@ key or canary.
 | In a stream, the bytes before a canary, and the part of the real key before a form that only the canary scan reads, such as wrapped base64 or spaced hex, may reach the agent before the cut. The raw key, and its base64, percent-encoding and hex in one piece and one case, never pass in part. | Read the `alert` records. |
 | The joined stream view joins every delta in the order it comes, while an SDK keeps each block's and field's text apart. Text the SDK keeps apart, put between two parts of a key, hides the key from the view. It takes a broken or hostile upstream. | Keep `base_url` on the vendors' own endpoints. |
 | No budget and no pricing: only each request's output tokens are capped. | Use vendor keys with a spend limit. |
-| With `code_interpreter` allowed, a later turn names its container, and OpenAI may reuse an active one, so an agent that learns another container's id can reach it. | Allow `code_interpreter` only where every agent may share its containers. |
+| With `code_interpreter` allowed, a later turn names its container, and OpenAI may reuse an active one, so an agent that learns another container's id can reach it. | Allow `code_interpreter` only in a policy whose sessions may share their containers. |
+| A named policy is whole: it takes nothing from `policy`, and one with no `models` gets the built-in model list. A policy covers the model API only: the proxy's allowlist and the caps are the same for every session ([#16]). | Write every field a named policy needs, `models` too. Run the agents that need another allowlist on a gateway of their own. |
+| A `SIGHUP` reloads the sessions, the policy each names, the default policy, the proxy allowlist and the caps but `max_conns` and `session_sockets_conns` ([#17]), for what starts after it: a stream or tunnel opened before it runs on, also to a host it took off `proxy.allow`. Any other change, `policies` too, takes a restart, which cuts every stream and tunnel, and a session added over the admin socket keeps the policy it was added with. | To cut what a reload can't, restart `serve`. To give an added session another policy, revoke it and add it again with a new key and new canaries. |
 | The check of the box's own addresses knows only the addresses on its interfaces. A public address behind the 1:1 NAT of a cloud VM, or a network reached through an on-link route with no address of the box in it, passes. | List them in `deny_prefixes`. |
 | A client with no key can hold every connection of a model-API listener, 30 s at a time, with request headers it never finishes. | Use Unix sockets, with a `socket_mode` that lets in the agent's group only. |
 | The config does not refuse a `caps.max_conns` below the sessions times `caps.session_conns`, so two sessions at the defaults can fill the proxy's 64 slots. | Set `caps.max_conns` to at least that product. |
-| On a shared listener, a live session's key works by itself, even when that session has its own sockets, and requests and tunnels in flight there outlive a revoke. | With `session_dir`, leave `listen` and `proxy_listen` empty. |
+| On a shared listener, a live session's key works by itself, even when that session has its own sockets, and the streams and tunnels already open there outlive a revoke, a TTL that runs out, or a reload that drops the key, a tunnel for as long as bytes move. | With `session_dir`, leave `listen` and `proxy_listen` empty. For a leaked config session key, restart `serve` after the reload. |
 | A quota on records hides the records past it, though not the refusals or their count. On the shared listeners, a flood of `401`s or `407`s with no key hides the others of its kind, and on a session's own sockets, a flood of its key replays hides its other alerts. | Read the `suppressed` records. Treat a session's `suppressed` records of its alerts (`"of": "alerts"`) as attempts. |
+| Each audit record holds the hash of the one before it, and `agent-gateway audit verify` names the first break ([#20]), but the chain has no key: whoever can write the files can write a new chain. A start goes on from the files as it finds them, so a change made while the gateway is stopped shows only on stderr, where a start's `audit: opened` line does not repeat the stop's `audit: closed` line. | Keep the audit log out of the agents' reach. Keep stderr, and the last seq and hash that `agent-gateway audit verify` prints, where the gateway's user can't write them. |
+| The metrics have no authentication ([#18]). On a loopback port, any process on the box reads every live session's name and its counts. On a Unix socket, `socket_mode` decides. | Serve them on a Unix socket out of the agents' reach, or keep `socket_mode` `0600`. |
 | The admin socket and the session sockets check their peer with `SO_PEERCRED`, so off Linux they serve no one. | Run them on Linux. |
 | Added sessions and tombs live in memory only. An ended key stays taken, and forbidden in the audit log, only while its tomb lasts: an hour, or less past 128 tombs. | Mint a new key for every session. |
 | The config file holds every session key and canary in plain text. | Mount it into the gateway alone, read-only. |
@@ -232,11 +231,7 @@ key or canary.
 | `TestScanTools` and `TestRequestCanaryDump` run the real `cat`, `nl`, `grep`, `rg`, `xxd` and `hexdump`, and skip a tool that is not installed. | On a box without one, that tool's output goes unchecked. |
 | The end-to-end runs use the shared listeners only. | No CLI has run through a session's own sockets: only the unit tests, through the whole binary, run them. |
 
-[#10]: https://github.com/dbabi/agent-gateway/issues/10
-[#11]: https://github.com/dbabi/agent-gateway/issues/11
 [#12]: https://github.com/dbabi/agent-gateway/issues/12
-[#13]: https://github.com/dbabi/agent-gateway/issues/13
-[#14]: https://github.com/dbabi/agent-gateway/issues/14
 [#16]: https://github.com/dbabi/agent-gateway/issues/16
 [#17]: https://github.com/dbabi/agent-gateway/issues/17
 [#18]: https://github.com/dbabi/agent-gateway/issues/18

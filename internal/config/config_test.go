@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dbabi/agent-gateway/internal/canary"
+	"github.com/dbabi/agent-gateway/internal/schema"
 )
 
 var (
@@ -298,6 +300,70 @@ func TestParseAdmin(t *testing.T) {
 	}
 }
 
+// A policy per session (#16): policies names more policies, each with policy's fields and checks, and a session names
+// one by its policy field. A session that names none has no policy of its own (nil), so the default applies. A named
+// policy is whole: search opens web_search and web_fetch, and not policy's url_images. The config stays strict, in a
+// named policy and in a session, and each misuse is refused with its own text. Every field of the default and of a
+// named policy reaches the parsed policy as written.
+func TestParsePolicies(t *testing.T) {
+	policies := `"policies":{"search":{"server_tools":["web_search","web_fetch"]},"closed":{}},`
+	named := strings.NewReplacer(`"policy":{`, policies+`"policy":{`, `"name":"one",`, `"name":"one","policy":"search",`).Replace(base())
+	c, err := Parse([]byte(named), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, two := c.Sessions.Find(k1), c.Sessions.Find(k2)
+	if one == nil || one.Policy == nil || one.Policy != c.Policies["search"] ||
+		!slices.Equal(one.Policy.ServerTools, []string{"web_search", "web_fetch"}) || one.Policy.URLImages {
+		t.Error("session one: no session, or its policy is not search's whole") // never %v: a session holds its key
+	}
+	if two == nil || two.Policy != nil {
+		t.Error("session two names no policy, and has one of its own")
+	}
+	if cl := c.Policies["closed"]; len(c.Policies) != 2 || cl == nil || cl.ServerTools != nil || cl.URLImages || cl.Models != nil {
+		t.Errorf("policies: %v, want search and closed, closed with nothing open", c.Policies)
+	}
+	if !c.Policy.URLImages || len(c.Policy.ServerTools) != 1 {
+		t.Errorf("the default policy: %+v", c.Policy)
+	}
+	for name, k := range map[string]struct{ old, new, want string }{
+		"an unknown policy":         {`"policy":"search"`, `"policy":"serch"`, `sessions: session one: policy "serch" is not in policies`},
+		"no policies":               {policies, ``, `sessions: session one: policy "search" is not in policies`},
+		"an unknown server tool":    {`"web_fetch"]}`, `"web_crawl"]}`, `policies.search.server_tools: "web_crawl": want one of`},
+		"mcp in server_tools":       {`"web_fetch"]}`, `"mcp"]}`, `policies.search.server_tools: "mcp": want one of`},
+		"an unknown field":          {`"closed":{}`, `"closed":{"server_tool":[]}`, `json: unknown field "server_tool"`},
+		"a session's unknown field": {`"policy":"search"`, `"polcy":"search"`, `json: unknown field "polcy"`},
+		"models with no model":      {`"closed":{}`, `"closed":{"models":{}}`, `policies.closed.models: it names no model of a vendor in upstreams`},
+		"a model of 0 max tokens": {`"closed":{}`, `"closed":{"models":{"anthropic":{"claude-opus-5-5":0}}}`,
+			`policies.closed.models.anthropic.claude-opus-5-5: max output tokens must be at least 1`},
+		"a policy with no name": {`"closed":{}`, `"":{}`, `policies: each policy needs a name`},
+	} {
+		b := strings.Replace(named, k.old, k.new, 1)
+		if b == named {
+			t.Fatalf("%s: the edit changed nothing", name)
+		}
+		_, err := Parse([]byte(b), env)
+		t.Logf("%-26s %v", name+":", err)
+		if err == nil || !strings.HasPrefix(err.Error(), "config: "+k.want) {
+			t.Errorf("%s: %v, want %q", name, err, "config: "+k.want)
+		}
+	}
+	// A dropped models would allow every built-in model; any other dropped field would close what the file opens.
+	all := `{"server_tools":["web_fetch"],"url_images":true,"url_documents":true,"mcp_servers":true,` +
+		`"models":{"anthropic":{"claude-opus-5-5":1000}},"extra_betas":["files-api-2025-04-14"]}`
+	every := strings.Replace(base(), `"policy":{"server_tools":["web_search"],"url_images":true}`, `"policy":`+all+`,"policies":{"all":`+all+`}`, 1)
+	if c, err = Parse([]byte(every), env); err != nil {
+		t.Fatal(err)
+	}
+	want := &schema.Policy{ServerTools: []string{"web_fetch"}, URLImages: true, URLDocuments: true, MCPServers: true,
+		Models: map[string]map[string]int64{"anthropic": {"claude-opus-5-5": 1000}}, ExtraBetas: []string{"files-api-2025-04-14"}}
+	for n, p := range map[string]*schema.Policy{"policy": c.Policy, "policies.all": c.Policies["all"]} {
+		if !reflect.DeepEqual(p, want) {
+			t.Errorf("%s: %+v, want every field as written, %+v", n, p, want)
+		}
+	}
+}
+
 // A cap past its most is refused before it is converted (#51). Unchecked, max_reply_bytes 2^63-1 wrapped the reply
 // cap's +1 negative, so every buffered reply went out empty, and body_timeout_s 9300000000 overflowed time.Duration to
 // a negative timeout, which turned the body timeout off. Each cap's most is still taken, and converts exactly.
@@ -396,7 +462,7 @@ func TestLoad(t *testing.T) {
 	p := filepath.Join(dir, "gw.json")
 	os.WriteFile(p, []byte(strings.Replace(base(), `{"key_env":"A_KEY"}`, `{"key_file":"`+kf+`"}`, 1)), 0o600)
 	c, err := Load(p, env)
-	if err != nil || c.Upstreams["anthropic"].Key != "sk-from-file-0123456789" {
+	if err != nil || c.Upstreams["anthropic"].Key != "sk-from-file-0123456789" || c.Path != p {
 		t.Fatalf("%v %+v", err, c)
 	}
 	// no key: the vendor is refused at request time, with a warning now
@@ -406,5 +472,91 @@ func TestLoad(t *testing.T) {
 	}
 	if _, err := Load(filepath.Join(dir, "none.json"), env); err == nil {
 		t.Fatal("loaded a missing file")
+	}
+}
+
+// A reload (#17) applies the sessions, the policy each names (#16), the default policy, the proxy allowlist and the
+// caps but max_conns and session_sockets_conns. A change to anything else, policies too, is refused, naming the field
+// and no value: the real key too.
+func TestReloadable(t *testing.T) {
+	c, err := Parse([]byte(base()), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k3 := canary.Mint()
+	for _, tc := range []struct{ old, new, field string }{
+		{"", "", ""},
+		{sessions(), `"sessions":[{"name":"three","key":"` + k3 + `"}]`, ""},
+		{`"url_images":true`, `"url_images":false,"mcp_servers":true`, ""},
+		{`"max_body_bytes":1024,"session_requests":2,"proxy_idle_s":9`, `"max_reply_bytes":4096,"session_conns":1,"body_timeout_s":5`, ""},
+		{`,"PyPI.org:443"`, "", ""},
+		{`"127.0.0.1:18120"`, `"127.0.0.1:18122"`, "Listen"},
+		{`"audit_log"`, `"metrics_listen":["127.0.0.1:9464"],"audit_log"`, "MetricsListen"}, // a listener too (#18)
+		{`"session_requests":2`, `"session_requests":2,"max_conns":3`, "MaxConns"},
+		{`"session_requests":2`, `"session_requests":2,"session_sockets_conns":3`, "SocketsConns"},
+		{`"audit_keep":1000`, `"audit_keep":999`, "AuditKeep"},
+		{`"key_env":"A_KEY"`, `"key_env":"O_KEY"`, "Upstreams"},
+		{`"168.63.129.16/32",`, "", "Deny"},
+		{`"stand-in.test":["127.0.0.1"]`, `"stand-in.test":["127.0.0.2"]`, "TestHosts"},
+		{`"nat64_prefixes"`, `"require_session":false,"nat64_prefixes"`, "RequireSession"},
+		{`"policy":{`, `"policies":{"closed":{}},"policy":{`, "Policies"},
+	} {
+		n, err := Parse([]byte(strings.Replace(base(), tc.old, tc.new, 1)), env)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.new, err)
+		}
+		err = c.Reloadable(n)
+		switch {
+		case tc.field == "" && err != nil:
+			t.Errorf("%s: %v, want it reloadable", tc.new, err)
+		case tc.field != "" && (err == nil || !strings.HasPrefix(err.Error(), "config: "+tc.field+": ")):
+			t.Errorf("%s: %v, want a refusal that names %s", tc.new, err, tc.field)
+		case err != nil && (strings.Contains(err.Error(), "sk-") || strings.Contains(err.Error(), "127.0.0")):
+			t.Errorf("%s: the refusal quotes a value: %v", tc.new, err)
+		}
+	}
+	// with policies as it was, each reading's own, a session may name another of them
+	pols := strings.Replace(base(), `"policy":{`, `"policies":{"closed":{}},"policy":{`, 1)
+	if c, err = Parse([]byte(pols), env); err != nil {
+		t.Fatal(err)
+	}
+	n, err := Parse([]byte(strings.Replace(pols, `"name":"one",`, `"name":"one","policy":"closed",`, 1)), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Reloadable(n); err != nil {
+		t.Errorf("a session that names a policy of policies now: %v, want it reloadable", err)
+	}
+}
+
+// TestParseMetrics: metrics_listen takes what listen takes, a Unix socket or a loopback address and port, and nothing
+// else, and none is the default: no metrics (#18). A listener named twice across it and the others is refused, as one
+// in listen and proxy_listen is (#65).
+func TestParseMetrics(t *testing.T) {
+	c, err := Parse([]byte(base()), env)
+	if err != nil || len(c.MetricsListen) != 0 {
+		t.Fatalf("by default: %v", err)
+	}
+	with := func(v string) []byte {
+		return []byte(strings.Replace(base(), `"audit_log"`, `"metrics_listen":[`+v+`],"audit_log"`, 1))
+	}
+	c, err = Parse(with(`"unix:/tmp/metrics.sock","[::ffff:127.0.0.1]:9464"`), env)
+	if err != nil || fmt.Sprint(c.MetricsListen) != "[{unix /tmp/metrics.sock} {tcp 127.0.0.1:9464}]" {
+		t.Fatalf("metrics_listen: %v", err)
+	}
+	for _, k := range []struct{ v, want string }{
+		{`"0.0.0.0:9464"`, `"0.0.0.0:9464": want unix:/path or a loopback address:port`},
+		{`"[::]:9464"`, `"[::]:9464": want unix:/path or a loopback address:port`},
+		{`"192.168.1.5:9464"`, `"192.168.1.5:9464": want unix:/path or a loopback address:port`},
+		{`"localhost:9464"`, `"localhost:9464": want unix:/path or a loopback address:port`},
+		{`"unix:metrics.sock"`, `"unix:metrics.sock": a Unix socket needs an absolute path`},
+		{`"127.0.0.1:18121"`, `"127.0.0.1:18121": 127.0.0.1:18121 is already a listener`},    // the proxy's
+		{`"unix:/tmp//gw.sock"`, `"unix:/tmp//gw.sock": /tmp/gw.sock is already a listener`}, // the gateway's
+	} {
+		_, err := Parse(with(k.v), env)
+		t.Logf("metrics_listen [%s]: %v", k.v, err)
+		if err == nil || !strings.Contains(err.Error(), "config: metrics_listen: "+k.want) {
+			t.Errorf("metrics_listen [%s]: %v, want %q", k.v, err, k.want)
+		}
 	}
 }

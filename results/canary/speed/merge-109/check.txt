@@ -1,0 +1,36 @@
+# The merge of origin/main 7be087d (#106 and #109) into issue-10-canary-speed-2 feddd5b, before its commit.
+# go1.26.11 darwin/arm64, load averages 27.17 24.84 24.56 at the start.
+
+# scripts/check.sh > out 2>&1; echo $?   (exit 0; no pipe, so the exit status is the script's)
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	19.239s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.691s
+ok  	github.com/dbabi/agent-gateway/internal/audit	4.240s
+ok  	github.com/dbabi/agent-gateway/internal/canary	8.039s
+ok  	github.com/dbabi/agent-gateway/internal/config	2.311s
+ok  	github.com/dbabi/agent-gateway/internal/egress	13.984s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	29.195s
+ok  	github.com/dbabi/agent-gateway/internal/schema	9.457s
+ok  	github.com/dbabi/agent-gateway/internal/session	3.874s
+shellcheck: ok
+
+# GOPROXY=file://$(go env GOMODCACHE)/cache/download go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+# exit 0, no output
+# GOOS=linux staticcheck ./...   (the same v0.8.2, go installed from the module cache into a temp GOBIN; staticcheck 2026.2.2 (0.8.2))
+# exit 0, no output
+# GOOS=linux go vet ./...
+# exit 0, no output
+
+# go test -list . ./...   (darwin)
+# 123 top-level tests, 10 fuzz tests and 8 benchmarks, in 9 packages; TestPeerUID (peer_linux_test.go) makes 124 on Linux.
+# The Test, Fuzz and Benchmark funcs are the union of both sides': every one of either side is here, and no other.
+
+# main's unescaper (#106) and FuzzUnescapeJSON (#109) read this branch's unescape, which copies the bytes between
+# escapes whole and reports whether the hex digits were kept.
+# go test -run '^$' -fuzz '^FuzzUnescapeJSON$' -fuzztime 30s ./internal/gateway/
+fuzz: elapsed: 30s, execs: 2259506 (69459/sec), new interesting: 48 (total: 315)
+PASS
+# go test -run '^$' -fuzz '^FuzzSSEText$' -fuzztime 30s ./internal/gateway/
+fuzz: elapsed: 30s, execs: 2054541 (71327/sec), new interesting: 13 (total: 733)
+PASS

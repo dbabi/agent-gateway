@@ -1,0 +1,26 @@
+# e2e-cli run 20261201T072322Z
+claude 2.1.333 exit 0; codex 0.172.0 exit 0
+real anthropic key fingerprint ok:2970019f, real openai key ok:d9c290cb
+upstream requests by vendor and key verdict:
+   2 anthropic	POST	/v1/messages	ok:2970019f
+   3 openai	POST	/v1/responses	ok:d9c290cb
+gateway audit records by type, decision and what:
+   5 llm	allow		
+   4 llm	deny	beta_header	
+   5 llm_end			ok
+   1 start			
+   1 stop			
+metrics, but the histograms' buckets:
+agent_gateway_requests_total{vendor="anthropic",endpoint="/v1/messages"} 6
+agent_gateway_requests_total{vendor="openai",endpoint="/v1/responses"} 3
+agent_gateway_denials_total{vendor="anthropic",what="beta_header"} 4
+agent_gateway_upstream_seconds_sum{vendor="anthropic",status="200"} 0.00568075
+agent_gateway_upstream_seconds_count{vendor="anthropic",status="200"} 2
+agent_gateway_upstream_seconds_sum{vendor="openai",status="200"} 0.00426175
+agent_gateway_upstream_seconds_count{vendor="openai",status="200"} 3
+agent_gateway_reply_bytes_total{vendor="anthropic"} 2290
+agent_gateway_reply_bytes_total{vendor="openai"} 4620
+agent_gateway_tunnels_open 0
+agent_gateway_session_requests_total{session="e2e"} 9
+agent_gateway_session_denials_total{session="e2e"} 4
+agent_gateway_session_tunnels_total{session="e2e"} 0

@@ -1,0 +1,219 @@
+# #18's review fixes, after: the same tests on this branch, the commit that adds this file
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 34.75 31.36 46.56, run 2026-12-01T07:24Z
+# fake keys only
+
+# go test -race -count=1 -v -run 'TestText$|TestTextChecksNamesOnce|TestMetrics$|TestServeMetricsCap' ./internal/metrics/ ./internal/gateway/ ./cmd/agent-gateway/
+=== RUN   TestText
+    metrics_test.go:77: the text:
+        # HELP agent_gateway_requests_total Model API requests to one of its endpoints.
+        # TYPE agent_gateway_requests_total counter
+        agent_gateway_requests_total{vendor="anthropic",endpoint="/v1/messages"} 2
+        agent_gateway_requests_total{vendor="openai",endpoint="/v1/responses"} 1
+        # HELP agent_gateway_denials_total Model API refusals, by the what of their Agent-Gateway-Denial header, and streams cut, by the reason of their alert.
+        # TYPE agent_gateway_denials_total counter
+        agent_gateway_denials_total{vendor="anthropic",what="canary"} 1
+        # HELP agent_gateway_upstream_seconds Seconds from a model request's send to the head of the upstream's answer, by its status.
+        # TYPE agent_gateway_upstream_seconds histogram
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="0.005"} 0
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="0.01"} 0
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="0.025"} 0
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="0.05"} 0
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="0.1"} 0
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="0.25"} 1
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="0.5"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="1"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="2.5"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="5"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="10"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="30"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="60"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="120"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="300"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="+Inf"} 3
+        agent_gateway_upstream_seconds_sum{vendor="anthropic",status="200"} 400.75
+        agent_gateway_upstream_seconds_count{vendor="anthropic",status="200"} 3
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="503",le="0.005"} 0
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="503",le="0.01"} 0
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="503",le="0.025"} 0
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="503",le="0.05"} 0
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="503",le="0.1"} 0
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="503",le="0.25"} 0
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="503",le="0.5"} 0
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="503",le="1"} 0
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="503",le="2.5"} 0
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="503",le="5"} 0
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="503",le="10"} 0
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="503",le="30"} 0
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="503",le="60"} 0
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="503",le="120"} 1
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="503",le="300"} 1
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="503",le="+Inf"} 1
+        agent_gateway_upstream_seconds_sum{vendor="openai",status="503"} 90.000000459
+        agent_gateway_upstream_seconds_count{vendor="openai",status="503"} 1
+        # HELP agent_gateway_reply_bytes_total Bytes of upstream replies passed on to agents.
+        # TYPE agent_gateway_reply_bytes_total counter
+        agent_gateway_reply_bytes_total{vendor="anthropic"} 1235
+        # HELP agent_gateway_slot_wait_seconds Seconds a model request waited for a body slot it found taken: one of its session's share (share), or one of all (body).
+        # TYPE agent_gateway_slot_wait_seconds histogram
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="0.005"} 0
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="0.01"} 0
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="0.025"} 0
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="0.05"} 0
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="0.1"} 0
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="0.25"} 0
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="0.5"} 0
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="1"} 0
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="2.5"} 1
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="5"} 1
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="10"} 1
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="30"} 1
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="60"} 1
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="120"} 1
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="300"} 1
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="+Inf"} 1
+        agent_gateway_slot_wait_seconds_sum{slot="share"} 1.00000025
+        agent_gateway_slot_wait_seconds_count{slot="share"} 1
+        # HELP agent_gateway_proxy_denials_total Proxy refusals, by the code of their Agent-Gateway-Denial header.
+        # TYPE agent_gateway_proxy_denials_total counter
+        agent_gateway_proxy_denials_total{code="proxy_auth"} 1
+        # HELP agent_gateway_tunnels_open Proxy tunnels open now: CONNECTs answered 200, not yet closed.
+        # TYPE agent_gateway_tunnels_open gauge
+        agent_gateway_tunnels_open 1
+        # HELP agent_gateway_session_requests_total Model API requests with the session's key.
+        # TYPE agent_gateway_session_requests_total counter
+        agent_gateway_session_requests_total{session="q\"a\\b\nc"} 0
+        agent_gateway_session_requests_total{session="s1"} 3
+        # HELP agent_gateway_session_denials_total Refusals of the session's model API requests.
+        # TYPE agent_gateway_session_denials_total counter
+        agent_gateway_session_denials_total{session="q\"a\\b\nc"} 0
+        agent_gateway_session_denials_total{session="s1"} 2
+        # HELP agent_gateway_session_tunnels_total The session's proxy tunnels: its CONNECTs answered 200.
+        # TYPE agent_gateway_session_tunnels_total counter
+        agent_gateway_session_tunnels_total{session="q\"a\\b\nc"} 0
+        agent_gateway_session_tunnels_total{session="s1"} 1
+--- PASS: TestText (0.01s)
+=== RUN   TestTextChecksNamesOnce
+2026/12/01 00:24:07 metrics: sessions left out, since each one's name holds a secret value: 1
+2026/12/01 00:24:07 metrics: sessions left out, since each one's name holds a secret value: 1
+--- PASS: TestTextChecksNamesOnce (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/metrics	1.421s
+=== RUN   TestMetrics
+    metrics_test.go:120: the metrics:
+        # HELP agent_gateway_requests_total Model API requests to one of its endpoints.
+        # TYPE agent_gateway_requests_total counter
+        agent_gateway_requests_total{vendor="anthropic",endpoint="/v1/messages"} 11
+        agent_gateway_requests_total{vendor="openai",endpoint="/v1/chat/completions"} 1
+        agent_gateway_requests_total{vendor="openai",endpoint="/v1/responses"} 1
+        # HELP agent_gateway_denials_total Model API refusals, by the what of their Agent-Gateway-Denial header, and streams cut, by the reason of their alert.
+        # TYPE agent_gateway_denials_total counter
+        agent_gateway_denials_total{vendor="anthropic",what="beta_header"} 1
+        agent_gateway_denials_total{vendor="anthropic",what="canary"} 1
+        agent_gateway_denials_total{vendor="anthropic",what="canary_reply"} 1
+        agent_gateway_denials_total{vendor="anthropic",what="endpoint"} 2
+        agent_gateway_denials_total{vendor="anthropic",what="model"} 1
+        agent_gateway_denials_total{vendor="anthropic",what="session"} 1
+        agent_gateway_denials_total{vendor="openai",what="reflect"} 1
+        # HELP agent_gateway_upstream_seconds Seconds from a model request's send to the head of the upstream's answer, by its status.
+        # TYPE agent_gateway_upstream_seconds histogram
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="0.005"} 6
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="0.01"} 6
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="0.025"} 6
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="0.05"} 6
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="0.1"} 6
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="0.25"} 6
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="0.5"} 6
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="1"} 6
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="2.5"} 6
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="5"} 6
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="10"} 6
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="30"} 6
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="60"} 6
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="120"} 6
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="300"} 6
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="200",le="+Inf"} 6
+        agent_gateway_upstream_seconds_sum{vendor="anthropic",status="200"} 0.0065921669999999995
+        agent_gateway_upstream_seconds_count{vendor="anthropic",status="200"} 6
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="429",le="0.005"} 1
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="429",le="0.01"} 1
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="429",le="0.025"} 1
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="429",le="0.05"} 1
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="429",le="0.1"} 1
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="429",le="0.25"} 1
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="429",le="0.5"} 1
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="429",le="1"} 1
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="429",le="2.5"} 1
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="429",le="5"} 1
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="429",le="10"} 1
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="429",le="30"} 1
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="429",le="60"} 1
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="429",le="120"} 1
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="429",le="300"} 1
+        agent_gateway_upstream_seconds_bucket{vendor="anthropic",status="429",le="+Inf"} 1
+        agent_gateway_upstream_seconds_sum{vendor="anthropic",status="429"} 0.000715375
+        agent_gateway_upstream_seconds_count{vendor="anthropic",status="429"} 1
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="200",le="0.005"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="200",le="0.01"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="200",le="0.025"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="200",le="0.05"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="200",le="0.1"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="200",le="0.25"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="200",le="0.5"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="200",le="1"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="200",le="2.5"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="200",le="5"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="200",le="10"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="200",le="30"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="200",le="60"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="200",le="120"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="200",le="300"} 2
+        agent_gateway_upstream_seconds_bucket{vendor="openai",status="200",le="+Inf"} 2
+        agent_gateway_upstream_seconds_sum{vendor="openai",status="200"} 0.0010382500000000001
+        agent_gateway_upstream_seconds_count{vendor="openai",status="200"} 2
+        # HELP agent_gateway_reply_bytes_total Bytes of upstream replies passed on to agents.
+        # TYPE agent_gateway_reply_bytes_total counter
+        agent_gateway_reply_bytes_total{vendor="anthropic"} 1040
+        agent_gateway_reply_bytes_total{vendor="openai"} 167
+        # HELP agent_gateway_slot_wait_seconds Seconds a model request waited for a body slot it found taken: one of its session's share (share), or one of all (body).
+        # TYPE agent_gateway_slot_wait_seconds histogram
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="0.005"} 0
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="0.01"} 0
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="0.025"} 0
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="0.05"} 0
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="0.1"} 0
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="0.25"} 1
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="0.5"} 1
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="1"} 1
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="2.5"} 1
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="5"} 1
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="10"} 1
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="30"} 1
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="60"} 1
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="120"} 1
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="300"} 1
+        agent_gateway_slot_wait_seconds_bucket{slot="share",le="+Inf"} 1
+        agent_gateway_slot_wait_seconds_sum{slot="share"} 0.103979334
+        agent_gateway_slot_wait_seconds_count{slot="share"} 1
+        # HELP agent_gateway_proxy_denials_total Proxy refusals, by the code of their Agent-Gateway-Denial header.
+        # TYPE agent_gateway_proxy_denials_total counter
+        # HELP agent_gateway_tunnels_open Proxy tunnels open now: CONNECTs answered 200, not yet closed.
+        # TYPE agent_gateway_tunnels_open gauge
+        agent_gateway_tunnels_open 0
+        # HELP agent_gateway_session_requests_total Model API requests with the session's key.
+        # TYPE agent_gateway_session_requests_total counter
+        agent_gateway_session_requests_total{session="s1"} 12
+        # HELP agent_gateway_session_denials_total Refusals of the session's model API requests.
+        # TYPE agent_gateway_session_denials_total counter
+        agent_gateway_session_denials_total{session="s1"} 5
+        # HELP agent_gateway_session_tunnels_total The session's proxy tunnels: its CONNECTs answered 200.
+        # TYPE agent_gateway_session_tunnels_total counter
+        agent_gateway_session_tunnels_total{session="s1"} 0
+--- PASS: TestMetrics (0.20s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	1.838s
+=== RUN   TestServeMetricsCap
+2026/12/01 00:24:07 gateway on tcp:127.0.0.1:60186
+2026/12/01 00:24:07 metrics on tcp:127.0.0.1:60187
+--- PASS: TestServeMetricsCap (1.01s)
+PASS
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	2.903s

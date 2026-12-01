@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
 # e2e-cli.sh: run the real Claude Code and Codex CLIs through agent-gateway against fake-upstream, which checks the key
 # the gateway injects. Everything is on 127.0.0.1 and every key is fake. It keeps the commands' output, the stand-in's
-# request log and the gateway's audit log under results/e2e-cli/, and the CLIs' request bodies for the replay corpus.
+# request log, the gateway's audit log and its metrics under results/e2e-cli/, and the CLIs' request bodies for the
+# replay corpus.
 #
 #   scripts/e2e-cli.sh            run and check
 #   scripts/e2e-cli.sh -record    also rewrite internal/schema/testdata/replay from this run, if it passes
 #
 # The CLI versions below are the ones the replay corpus was recorded with (internal/schema TestReplayPins reads them).
+# CI's e2e job reads them too, and installs Claude Code from npm and Codex from its GitHub release, whose
+# codex-x86_64-unknown-linux-musl.tar.gz must have CODEX_SHA256: a new CODEX_VERSION needs its own, the asset's digest
+# in `gh release view rust-v<version> -R openai/codex --json assets`.
 CLAUDE_VERSION=2.1.333
 CODEX_VERSION=0.172.0
+# shellcheck disable=SC2034 # CI's e2e job reads it
+CODEX_SHA256=a2342a8f7f68f088be30620ccfe9cb84162c93a6b56177855961cda3ed6be392
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -47,7 +53,9 @@ go build -o "$TMP/fake-upstream" ./cmd/fake-upstream
 REAL_ANTHROPIC="sk-ant-api03-FAKEREAL$(openssl rand -hex 24)AA"
 REAL_OPENAI="sk-proj-FAKEREAL$(openssl rand -hex 24)"
 SESSION=$("$TMP/agent-gateway" mint)
-fp() { printf %s "$1" | shasum -a 256 | cut -c1-8; }
+# shasum comes with perl, as on macOS; a Linux box without it has coreutils' sha256sum
+if command -v shasum >/dev/null; then sha256() { shasum -a 256; }; else sha256() { sha256sum; }; fi
+fp() { printf %s "$1" | sha256 | cut -c1-8; }
 
 "$TMP/fake-upstream" -listen "127.0.0.1:$UP_PORT" -keys "anthropic=$REAL_ANTHROPIC,openai=$REAL_OPENAI" -placeholder "$SESSION" \
   -log "$TMP/upstream.jsonl" -record "$TMP/bodies.jsonl" 2>"$TMP/upstream.err" &
@@ -57,6 +65,7 @@ cat >"$TMP/gw.json" <<EOF
 {
   "listen": ["127.0.0.1:$GW_PORT", "unix:$TMP/gw.sock"],
   "proxy_listen": ["127.0.0.1:$PROXY_PORT"],
+  "metrics_listen": ["unix:$TMP/metrics.sock"],
   "audit_log": "$TMP/audit.jsonl",
   "upstreams": {
     "anthropic": {"base_url": "http://upstream.test:$UP_PORT", "key_env": "E2E_ANTHROPIC_KEY"},
@@ -106,6 +115,7 @@ CC_RC=$?
 cli CODEX_HOME="$TMP/home/.codex" GW_SESSION_KEY="$SESSION" \
   "$CODEX" exec --skip-git-repo-check -s read-only "Say hi, then run: echo hi" </dev/null >"$TMP/codex.out" 2>&1
 CX_RC=$?
+curl -s --unix-socket "$TMP/metrics.sock" http://gw/metrics >"$TMP/metrics.txt" # once both CLIs are done
 set -e
 cd "$ROOT"
 
@@ -116,12 +126,16 @@ PIDS=()
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$OUT/$stamp"
 # the stand-in never logged a key; the CLI outputs and logs name the fake keys only by fingerprint below
-cp "$TMP/upstream.jsonl" "$TMP/audit.jsonl" "$TMP/claude.out" "$TMP/codex.out" "$TMP/gateway.err" "$OUT/$stamp/" 2>/dev/null || true
+cp "$TMP/upstream.jsonl" "$TMP/audit.jsonl" "$TMP/claude.out" "$TMP/codex.out" "$TMP/gateway.err" "$TMP/metrics.txt" "$OUT/$stamp/" \
+  2>/dev/null || true
+# every file that holds a key goes, so no key stays in results/, nor in CI's upload of them; then the run fails
+held=0
 for f in "$OUT/$stamp"/*; do
   for k in "$REAL_ANTHROPIC" "$REAL_OPENAI" "$SESSION"; do
-    if grep -qF -- "$k" "$f"; then die "$f holds a key value"; fi
+    if grep -qF -- "$k" "$f"; then rm -f "$f"; echo "FAIL: $f held a key value; it is deleted" >&2; held=1; break; fi
   done
 done
+[ $held -eq 0 ] || exit 1
 
 {
   echo "# e2e-cli run $stamp"
@@ -131,6 +145,8 @@ done
   jq -r '[.vendor, .method, .path, .auth] | @tsv' "$OUT/$stamp/upstream.jsonl" | sort | uniq -c
   echo "gateway audit records by type, decision and what:"
   jq -r '[.type, (.decision // ""), (.what // ""), (.outcome // "")] | @tsv' "$OUT/$stamp/audit.jsonl" | sort | uniq -c
+  echo "metrics, but the histograms' buckets:"
+  grep -v -e '^#' -e '_bucket{' "$OUT/$stamp/metrics.txt" || true
 } | tee "$OUT/$stamp/summary.txt"
 
 ok=1
@@ -147,6 +163,11 @@ if jq -e 'select(.placeholder != false)' "$OUT/$stamp/upstream.jsonl" >/dev/null
 if grep -qF -- "$SESSION" "$TMP/bodies.jsonl"; then echo "a recorded request holds the session key"; ok=0; fi
 if jq -e 'select(.vendor == "anthropic" and .authorization or .vendor == "openai" and (.headers | any(. == "x-api-key")))' \
   "$OUT/$stamp/upstream.jsonl" >/dev/null; then echo "a request carried the other vendor's auth header"; ok=0; fi
+# the metrics agree with the audit log: the session's requests are its llm records, and its refusals the deny ones
+got=$(awk '/^agent_gateway_session_(requests|denials)_total\{session="e2e"\} / {printf "%s%s", s, $2; s = " "}' "$OUT/$stamp/metrics.txt")
+want=$(jq -rs 'map(select(.type == "llm" and .session == "e2e")) | "\(length) \(map(select(.decision == "deny")) | length)"' \
+  "$OUT/$stamp/audit.jsonl")
+[ "$got" = "$want" ] || { echo "the metrics count the session's requests and refusals as '$got', its audit records as '$want'"; ok=0; }
 [ $CC_RC -eq 0 ] || { echo "claude exited $CC_RC"; ok=0; }
 [ $CX_RC -eq 0 ] || { echo "codex exited $CX_RC"; ok=0; }
 grep -q "fake upstream reply" "$OUT/$stamp/claude.out" || { echo "claude did not print the stand-in's reply"; ok=0; }

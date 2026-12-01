@@ -1,0 +1,18 @@
+# go test -race -count=1 -run '^(TestReload|TestStoreReload|TestReloadable|TestLoad)$' -v ./cmd/agent-gateway/ ./internal/session/ ./internal/config/
+# after the fix, on this branch. Lines the gateway logs are left out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages  18.71 29.20 26.88 
+=== RUN   TestReload
+--- PASS: TestReload (0.82s)
+PASS
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	2.479s
+=== RUN   TestStoreReload
+--- PASS: TestStoreReload (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/session	1.588s
+=== RUN   TestLoad
+--- PASS: TestLoad (0.01s)
+=== RUN   TestReloadable
+--- PASS: TestReloadable (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/config	1.873s
+# exit 0

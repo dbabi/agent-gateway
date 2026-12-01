@@ -1,0 +1,26 @@
+# Issue #11: the three new fuzz tests, 2 minutes each on 4 workers, on branch issue-11-ci (base origin/main 66ba12b),
+# with the fuzz tests added and no change to the code they fuzz. Each started from the corpus of a 20 s run before
+# it. Lines of fuzz progress are left out, but for each run's last two. The command, for each fuzz test:
+#
+#   go test -run='^$' -fuzz='^<target>$' -fuzztime=2m -parallel=4 ./<package>
+#
+# go version go1.26.11 darwin/arm64, Apple M5 Pro, load: 19.18 21.52 19.35
+== go test -run='^$' -fuzz='^FuzzUnescapeJSON$' -fuzztime=2m -parallel=4 ./internal/gateway
+fuzz: elapsed: 2m0s, execs: 1578202 (14224/sec), new interesting: 59 (total: 237)
+fuzz: elapsed: 2m1s, execs: 1578202 (0/sec), new interesting: 59 (total: 237)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	121.296s
+exit 0
+== go test -run='^$' -fuzz='^FuzzSSEText$' -fuzztime=2m -parallel=4 ./internal/gateway
+fuzz: elapsed: 2m0s, execs: 5067965 (52791/sec), new interesting: 96 (total: 422)
+fuzz: elapsed: 2m0s, execs: 5067965 (0/sec), new interesting: 96 (total: 422)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	120.688s
+exit 0
+== go test -run='^$' -fuzz='^FuzzProxyHead$' -fuzztime=2m -parallel=4 ./internal/egress
+fuzz: elapsed: 2m0s, execs: 4042718 (25990/sec), new interesting: 127 (total: 377)
+fuzz: elapsed: 2m0s, execs: 4042718 (0/sec), new interesting: 127 (total: 377)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/egress	120.552s
+exit 0
+# load after: 47.60 34.51 25.95
