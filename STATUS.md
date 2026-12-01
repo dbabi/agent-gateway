@@ -34,6 +34,9 @@ Of milestone 3, #12 is fixed: the joined stream view decodes a JSON escape split
 and holds the events while one is open (`results/gateway/split-escape/`).
 Its review's two fixes: a clean stream with a split escape must arrive whole, before its end, and a Chat call's name
 repeated beside each arguments delta no longer splits them (`results/gateway/review-fixes/12-mutants.txt`).
+Of milestone 4, #15, #82 and #97 are done (above), and so is #16: a session in the config file, or one added over the
+admin socket, may name one of the config's `policies`, and every other session gets `policy`
+(`results/session/policy/`).
 Work is tracked in issues and on the project board; the wiki is synced from `docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)
@@ -104,6 +107,13 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   reads and the view did not, so a key split around one reached it whole, now cuts the stream; and a proxy refusal
   whose target spells a key keeps its record, without the target. Each fuzzer now fails on its hole
   (`results/fuzz/review/`).
+- **A policy per session** (#16): `policies` names more policies, each whole, with the checks `policy` gets. A config
+  session names one by `policy`, and so does a `session.add`; every other session gets `policy`. With the default
+  closed, web_search and web_fetch's beta pass for a session whose policy opens them and are refused for the others,
+  and a session's zero policy refuses what an open default allows. Evidence: `results/session/policy/` (the new tests
+  failed on the base, where one policy covered every session; 12 mutants each caught, the 4 that drop a field of the
+  parsed policy since `TestParsePolicies` checks every field). No e2e run covers it: the CLIs' runs use the default
+  policy only.
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks of a
   16 MiB body that still holds an escape after one JSON decode, so gets a third scan
   ([#32](https://github.com/dbabi/agent-gateway/issues/32)), run at 330 to 366 MB/s on a host at load average 14 to
@@ -113,9 +123,8 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
 
 ## Next (in priority order)
 
-1. **A policy file per session**, instead of one global policy (brief: later).
-2. **Prometheus metrics**: requests, denials by `what`, upstream latency, open tunnels (brief: later).
-3. **Run against the real vendors**, once the owner provides keys. Everything so far used fake keys and stand-ins.
+1. **Prometheus metrics**: requests, denials by `what`, upstream latency, open tunnels (brief: later).
+2. **Run against the real vendors**, once the owner provides keys. Everything so far used fake keys and stand-ins.
 
 ## Blocked / for the owner
 

@@ -144,6 +144,7 @@ The proxy checks run before the tunnel opens.
 Each refusal names its check: `what` for model requests, `code` for the proxy.
 It shows in the `Agent-Gateway-Denial` header, in the error body and in the audit log.
 Cap and policy fields are under `caps` and `policy` in the config ([Configuration](Configuration.md#caps)).
+A session that names one of `policies` gets that policy instead of `policy`, so what the policy fields below open can differ by session ([#16]).
 
 ### Model requests
 
@@ -248,7 +249,10 @@ These limits come from [DECISIONS.md](../../DECISIONS.md), [STATUS.md](../../STA
 | The real key in a form that only the canary scan reads, such as base64 with line breaks or hex with spaces, is found but not held back. A stream that splits such a form across events may pass the part before the cut. The key raw, and its base64, percent-encoding and hex in one piece and one case, never pass in part. | Read the `alert` records. |
 | The joined view joins every delta in the order it comes, as one text, and reads every event. An SDK keeps each content block's, choice's and field's text apart, skips events it does not know, and of a delta reads only the field its type names. So a real key split across two deltas of one block is whole for the SDK and not for the view when text the SDK keeps apart comes between them: another block's delta, a `refusal` between `content` deltas, a `thinking` inside a text delta, or an unknown event. Vendors send one block at a time, so it takes a broken or hostile upstream. | Keep `base_url` on the vendors' own endpoints. |
 | No budgets and no pricing. Only each request's output tokens are capped, by the model allowlist. | Use a vendor key with a spend limit. |
-| With `code_interpreter` open, a later turn's `code_interpreter_call` names its container, and OpenAI may reuse an active container that the context names. An agent that learns another container's id can reach it that way. | Open `code_interpreter` only where every agent may share its containers. |
+| With `code_interpreter` open, a later turn's `code_interpreter_call` names its container, and OpenAI may reuse an active container that the context names. An agent that learns another container's id can reach it that way. | Open `code_interpreter` only in a policy whose sessions may share their containers ([#16]). |
+| A named policy is whole: it takes nothing from `policy`. One with no `models` gets the built-in model list, even where `policy.models` names fewer. | Write every field a named policy needs, `models` too. |
+| A policy covers the model API only. The proxy's allowlist and the caps are the same for every session. | Run the agents that need another allowlist on a gateway of their own. |
+| A session keeps its policy until it ends. A change to a policy in the config file takes effect only at a restart, which cuts every live stream and tunnel ([#17]). | To give an added session another policy, revoke it and add it again with a new key and new canaries: the old ones stay taken while its tomb lasts. |
 | The agent side is plain HTTP, with no TLS. | Keep the listeners on Unix sockets. The config allows only those and loopback. |
 | `proxy.require_session: false` lets any local process that reaches the proxy use it, and hold every slot that connections with no key share (not the sessions'). The gateway logs a warning at start. | Leave it at the default, `true`. |
 | `unsafe_test_hosts` answers its names with loopback addresses, with no DNS and no check. It also allows plain `http` upstreams for those names. Each name logs a warning at start. | Never use it in production. |
@@ -268,7 +272,6 @@ These limits come from [DECISIONS.md](../../DECISIONS.md), [STATUS.md](../../STA
 | Missing today | Planned in |
 |---|---|
 | A run with real vendor keys. Every run so far used fake keys and stand-in upstreams. | [#21] |
-| A policy per session. Today one policy covers every session. | [#16] |
 | Metrics. Today the audit log is the only signal. | [#18] |
 | A hash chain over the audit log. Today anyone who can write the file can edit or truncate it, and nothing shows. | [#20] |
 | A reopen of the audit log on `SIGHUP`, so that logrotate can rotate it. Today the gateway rotates the log itself, by size, if `audit_max_bytes` is set ([#85]). Without it, the log grows without limit. | [#19] |
@@ -300,7 +303,7 @@ Before you start:
 2. Run the agent as its own user or in its own container, with no network of its own. Otherwise it can skip the proxy, and it may read the real keys. The [Docker quickstart](../../README.md#quickstart-next-to-docker) does this.
 3. Use Unix sockets, with `socket_mode` `0600`, or `0660` for the agent's group. Any local user can connect to a loopback port. Even with no session key, a client can hold gateway connections for 30 s at a time.
 4. Keep the config file and the audit log out of the agent's reach. The quickstart mounts the config read-only into the gateway alone. It keeps the audit log on a volume that only the gateway mounts.
-5. Keep the default policy, and leave `policy.mcp_servers` false. The policy covers every session ([#16]).
+5. Keep the default policy closed, and leave `mcp_servers` false in every policy. Open a server tool only in a named policy, for the sessions that need it ([#16]).
 6. Add canaries to each session where the agent would look for credentials, such as a fake `GITHUB_TOKEN`. Each must be 24 to 512 characters from `A-Z a-z 0-9 _ -`.
 7. Keep `proxy.allow` short. The proxy checks each tunnel's TLS server name, but not the HTTP `Host` header inside it, so a CDN that allows domain fronting can still serve another site.
 
@@ -361,6 +364,7 @@ The problems listed on this page are already known.
 
 [#15]: https://github.com/dbabi/agent-gateway/issues/15
 [#16]: https://github.com/dbabi/agent-gateway/issues/16
+[#17]: https://github.com/dbabi/agent-gateway/issues/17
 [#18]: https://github.com/dbabi/agent-gateway/issues/18
 [#19]: https://github.com/dbabi/agent-gateway/issues/19
 [#20]: https://github.com/dbabi/agent-gateway/issues/20

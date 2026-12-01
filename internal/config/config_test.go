@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dbabi/agent-gateway/internal/canary"
+	"github.com/dbabi/agent-gateway/internal/schema"
 )
 
 var (
@@ -294,6 +296,70 @@ func TestParseAdmin(t *testing.T) {
 	} {
 		if _, err := Parse([]byte(tc.cfg), env); err == nil || err.Error() != tc.want {
 			t.Errorf("no admin_listen: %v, want %q", err, tc.want)
+		}
+	}
+}
+
+// A policy per session (#16): policies names more policies, each with policy's fields and checks, and a session names
+// one by its policy field. A session that names none has no policy of its own (nil), so the default applies. A named
+// policy is whole: search opens web_search and web_fetch, and not policy's url_images. The config stays strict, in a
+// named policy and in a session, and each misuse is refused with its own text. Every field of the default and of a
+// named policy reaches the parsed policy as written.
+func TestParsePolicies(t *testing.T) {
+	policies := `"policies":{"search":{"server_tools":["web_search","web_fetch"]},"closed":{}},`
+	named := strings.NewReplacer(`"policy":{`, policies+`"policy":{`, `"name":"one",`, `"name":"one","policy":"search",`).Replace(base())
+	c, err := Parse([]byte(named), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, two := c.Sessions.Find(k1), c.Sessions.Find(k2)
+	if one == nil || one.Policy == nil || one.Policy != c.Policies["search"] ||
+		!slices.Equal(one.Policy.ServerTools, []string{"web_search", "web_fetch"}) || one.Policy.URLImages {
+		t.Error("session one: no session, or its policy is not search's whole") // never %v: a session holds its key
+	}
+	if two == nil || two.Policy != nil {
+		t.Error("session two names no policy, and has one of its own")
+	}
+	if cl := c.Policies["closed"]; len(c.Policies) != 2 || cl == nil || cl.ServerTools != nil || cl.URLImages || cl.Models != nil {
+		t.Errorf("policies: %v, want search and closed, closed with nothing open", c.Policies)
+	}
+	if !c.Policy.URLImages || len(c.Policy.ServerTools) != 1 {
+		t.Errorf("the default policy: %+v", c.Policy)
+	}
+	for name, k := range map[string]struct{ old, new, want string }{
+		"an unknown policy":         {`"policy":"search"`, `"policy":"serch"`, `sessions: session one: policy "serch" is not in policies`},
+		"no policies":               {policies, ``, `sessions: session one: policy "search" is not in policies`},
+		"an unknown server tool":    {`"web_fetch"]}`, `"web_crawl"]}`, `policies.search.server_tools: "web_crawl": want one of`},
+		"mcp in server_tools":       {`"web_fetch"]}`, `"mcp"]}`, `policies.search.server_tools: "mcp": want one of`},
+		"an unknown field":          {`"closed":{}`, `"closed":{"server_tool":[]}`, `json: unknown field "server_tool"`},
+		"a session's unknown field": {`"policy":"search"`, `"polcy":"search"`, `json: unknown field "polcy"`},
+		"models with no model":      {`"closed":{}`, `"closed":{"models":{}}`, `policies.closed.models: it names no model of a vendor in upstreams`},
+		"a model of 0 max tokens": {`"closed":{}`, `"closed":{"models":{"anthropic":{"claude-opus-5-5":0}}}`,
+			`policies.closed.models.anthropic.claude-opus-5-5: max output tokens must be at least 1`},
+		"a policy with no name": {`"closed":{}`, `"":{}`, `policies: each policy needs a name`},
+	} {
+		b := strings.Replace(named, k.old, k.new, 1)
+		if b == named {
+			t.Fatalf("%s: the edit changed nothing", name)
+		}
+		_, err := Parse([]byte(b), env)
+		t.Logf("%-26s %v", name+":", err)
+		if err == nil || !strings.HasPrefix(err.Error(), "config: "+k.want) {
+			t.Errorf("%s: %v, want %q", name, err, "config: "+k.want)
+		}
+	}
+	// A dropped models would allow every built-in model; any other dropped field would close what the file opens.
+	all := `{"server_tools":["web_fetch"],"url_images":true,"url_documents":true,"mcp_servers":true,` +
+		`"models":{"anthropic":{"claude-opus-5-5":1000}},"extra_betas":["files-api-2025-04-14"]}`
+	every := strings.Replace(base(), `"policy":{"server_tools":["web_search"],"url_images":true}`, `"policy":`+all+`,"policies":{"all":`+all+`}`, 1)
+	if c, err = Parse([]byte(every), env); err != nil {
+		t.Fatal(err)
+	}
+	want := &schema.Policy{ServerTools: []string{"web_fetch"}, URLImages: true, URLDocuments: true, MCPServers: true,
+		Models: map[string]map[string]int64{"anthropic": {"claude-opus-5-5": 1000}}, ExtraBetas: []string{"files-api-2025-04-14"}}
+	for n, p := range map[string]*schema.Policy{"policy": c.Policy, "policies.all": c.Policies["all"]} {
+		if !reflect.DeepEqual(p, want) {
+			t.Errorf("%s: %+v, want every field as written, %+v", n, p, want)
 		}
 	}
 }

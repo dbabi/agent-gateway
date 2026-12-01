@@ -775,3 +775,34 @@ Each decision, and why. Newest last.
     strings, makes the views read it: in one `scripts/bench.sh` run at load 16 to 19, its request checks ran at 127.9 to
     145.8 MB/s, short of 200, where the prose ran at 310.9 to 352.2 (`BenchmarkRequestChecks/source-16384KiB`,
     `results/bench/gateway-20261201T084325Z.txt`).
+
+## 2026-12-01: sessions and policy
+
+67. **A session may name a policy of its own, and the default applies otherwise** (#16). One policy covered every
+    session, so one agent could not use `web_search` while another was refused it. Now `policies` names more
+    policies, each with the fields of `policy` and the same checks, and its errors name it
+    (`config: policies.search.server_tools: ...`). A session in the config file names one by its `policy` field, and
+    one added over the admin socket by `policy` in its `session.add`; every other session gets `policy`, the default.
+    A session names a policy, and never holds one inline: the operator writes every policy in the config, and the
+    admin caller only picks among them, so an `admin_uids` caller can open nothing the config does not. A named policy
+    is whole, and takes nothing from `policy`: a merge could only open, so a named policy could never close what the
+    default opens. `Session.Policy` holds the policy itself, nil for the default, so the gateway has no name to look
+    up and no lookup to fail, and a session keeps the policy it was added with. `schema.Validate` and
+    `schema.CheckBetas` get that one policy, so a session's policy picks its betas too: web_fetch's opens only for a
+    session whose policy opens `web_fetch`. A name that is not in `policies` is refused: in the config, with the name
+    quoted, as the config's other refusals quote its names; on the admin socket, with no quote, since its replies
+    never quote a request. The same name with the same key and canaries but another policy, or none, is a taken name,
+    not a no-op: an ack would leave the old policy in force while the caller believed it changed. A policy is told by
+    which one it is, not by its fields. A `session_add` record has `policy` when the add names one, so the audit log
+    says what each added session may do. An empty name in `policies` is refused: `""` would be the default's, which a
+    session that names none gets. `hello` lists no feature for it: on a gateway without #16, an add that names a
+    policy gets `bad request`, and no session is added. Evidence: `results/session/policy/` (`TestSessionPolicy`,
+    `TestParsePolicies`, `TestAdminPolicy` and `TestStoreAdd` failed on the base, where one policy covered every
+    session; the before run adds to the base only the two fields the tests read, which nothing set or read there; 12
+    mutants, each caught by a named test, of which the 4 that drop a field of the parsed policy, `models` among them,
+    passed every package until `TestParsePolicies` checked every field).
+    Limits: a policy covers the model API only, and the proxy's allowlist and the caps are the same for every session. A
+    session keeps its policy until it ends: to change it, revoke the session and add it again with a new key and new
+    canaries, since the old ones stay taken while its tomb lasts (45), and a change to a policy in the config file needs
+    a restart (#17). `session.list` does not show a session's policy. No e2e run covers a named policy:
+    `scripts/e2e-cli.sh` runs both CLIs under the default policy only, and was not run for this change.

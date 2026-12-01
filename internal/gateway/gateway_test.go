@@ -566,6 +566,41 @@ func TestPolicyOpen(t *testing.T) {
 	}
 }
 
+// A session's own policy (#16) replaces the default for that session's requests alone. With the default closed, a
+// web_search tool passes for wp-1, whose policy opens it, and gets 403 server_tool for s1, which names none. The policy
+// picks the betas too: web_fetch's passes for wp-1 alone. A policy replaces the default, and never adds to it: with
+// web_search open by default, wp-1, whose policy is the zero one, is refused it, while s1 still gets it.
+func TestSessionPolicy(t *testing.T) {
+	search := &schema.Policy{ServerTools: []string{"web_search", "web_fetch"}}
+	tool := `{"model":"claude-opus-5-5","max_tokens":1,"messages":[],"tools":[{"type":"web_search_20260209","name":"web_search"}]}`
+	for _, c := range []struct {
+		name     string
+		def, own *schema.Policy // the gateway's default, and wp-1's own
+		body     string
+		beta     string
+		wp1, s1  string // what each session gets
+	}{
+		{"web_search opened for wp-1", &schema.Policy{}, search, tool, "", "200", "403 server_tool"},
+		{"web_fetch's beta opened for wp-1", &schema.Policy{}, search, msg("hi"), "web-fetch-2025-09-10", "200", "400 beta_header"},
+		{"web_search closed for wp-1", &schema.Policy{ServerTools: []string{"web_search"}}, &schema.Policy{}, tool, "", "403 server_tool", "200"},
+	} {
+		e := newEnv(t, func(s *Server) { s.Policy = c.def })
+		k := canary.Mint()
+		e.server.Audit.Forbid(k) // as the admin socket does
+		if added, err := e.server.Sessions.Add(session.Session{Name: "wp-1", Key: k, Policy: c.own}, 0, realAnthropic, realOpenAI); !added || err != nil {
+			t.Fatalf("%s: Add: %v %v", c.name, added, err)
+		}
+		for _, r := range []struct{ who, key, want string }{{"wp-1", k, c.wp1}, {"s1", e.key, c.s1}} {
+			n := e.up.n()
+			status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", c.body, map[string]string{"X-Api-Key": r.key, "Anthropic-Beta": c.beta}))
+			got := strings.TrimSpace(fmt.Sprintf("%d %s", status, what))
+			if reached := e.up.n() > n; got != r.want || reached != (r.want == "200") {
+				t.Errorf("%s: %s's request: %s, reached the upstream %v; want %s", c.name, r.who, got, reached, r.want)
+			}
+		}
+	}
+}
+
 func TestCaps(t *testing.T) {
 	e := newEnv(t, func(s *Server) {
 		s.Caps.MaxBody = 4 << 10
