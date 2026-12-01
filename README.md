@@ -33,7 +33,7 @@ gateway over a Unix socket or loopback. The gateway:
   and then 1 a second, with one record a second that counts the rest, so one session's flood can't fill the log.
 
 It ships as one static binary with one JSON config file and one JSON-lines audit log, which rotates at a size you
-set. The binary is 6.8 MB on disk for linux/arm64 ([results/docker/image-contents/](results/docker/image-contents/)).
+set, or which logrotate rotates, with a `SIGHUP` to reopen it. The binary is 6.8 MB on disk for linux/arm64 ([results/docker/image-contents/](results/docker/image-contents/)).
 A record never holds a secret: the log refuses to write any line that holds a configured or added key or canary.
 
 Status: v0. All of the above is tested and measured on loopback with fake keys and stand-in upstreams. It has not

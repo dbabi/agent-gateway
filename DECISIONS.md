@@ -307,7 +307,7 @@ Each decision, and why. Newest last.
     on. `audit_keep` is 1 to 1000 with it and 0 without: a keep of 0 could mean "keep none", and a keep alone bounds
     nothing. warmpool's 64 MiB and 8 take at most 576 MiB of its 1 GiB audit filesystem (`results/audit/rotation/`).
     Limits: by size only, with no compression and no fsync. Files past a lowered `audit_keep` stay. No outside rotator,
-    such as logrotate, may rotate the same file, since a reopen on `SIGHUP` (#19) is still open. A flood of refusals
+    such as logrotate, could rotate the same file until the reopen on `SIGHUP` (#19, 61). A flood of refusals
     turns the kept files over, and a client with no key can make one: each proxy 407 to a CONNECT with no key gets a
     record of its own, with no rate bound. Here 30,000 of them took 1.9 to 3.1 s, and the `start` record was then in
     neither file of a 1 MiB × 1 log (`results/audit/rotation/flood-*.txt`). At about 100 bytes a record, 576 MiB holds
@@ -633,3 +633,18 @@ Each decision, and why. Newest last.
     the new cap, and a session's share of the slots is made again at its next request. The HTTP servers' own read
     timeout, a last bound on a body no handler reads, stays the `body_timeout_s` at start. A dropped config session's
     requests and tunnels in flight on the shared listeners run on, as a revoked one's do.
+61. **`SIGHUP` reopens the audit log, and a reopen that can't open it fails closed** (#19). An outside rotator such as
+    logrotate moves the file and then asks the program to open it again, and the gateway never did, so it kept writing
+    the moved file, which the rotator compresses or removes later. Now the same `SIGHUP` that reloads the config (60)
+    first calls `Log.Reopen`, so the reload's record is in the new file. The open runs under the lock `Write` takes,
+    so each line goes whole into the moved file or the new one, and the log counts the bytes of the file it opens, so
+    its own rotation (43) holds its cap through a reopen, and a `SIGHUP` with no file moved changes nothing. If the open
+    fails, every `Write` tries it first and fails until it works: writing on in the moved file would hand records to a
+    file the rotator may remove, the way a rotation that fails refuses instead (43). The refusal is 503
+    `audit_unavailable` for what must be audited first, as on a full disk. `Close` ends a reopen too. With
+    `audit_max_bytes` set, an outside rotator must keep its files apart from `<audit_log>.1` to `.<audit_keep>`, which
+    the gateway's own rotation renames: logrotate's `dateext` does. `copytruncate` loses the lines between its copy and
+    its truncate, and `compress` without `delaycompress` may read the moved file before the reopen. Evidence:
+    `results/audit/reopen/` (8 writers through 20 moves and reopens, every record whose write returned nil in exactly
+    one file, whole; through the whole binary, no file came back at the path in 5 s on the base; 7 mutants, each
+    caught by a named test). Limits: logrotate sends the signal and goes on, so it can't know when the reopen is done.

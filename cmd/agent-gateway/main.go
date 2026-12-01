@@ -115,7 +115,7 @@ func run(args []string, out io.Writer) error {
 type listening func(network string, ln net.Listener)
 
 // serve runs the gateway, the proxy, the admin socket and the session sockets on c's listeners until ctx ends or they
-// have all stopped. A SIGHUP reloads c's file (reload).
+// have all stopped. A SIGHUP reopens the audit log and reloads c's file (reload).
 func serve(ctx context.Context, c *config.Config, ready listening) error {
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
@@ -246,6 +246,10 @@ wait:
 		case <-ctx.Done():
 			break wait
 		case <-hup:
+			// the audit log first, which an outside rotator may have moved (#19), so the reload's record is in the new file
+			if err := al.Reopen(); err != nil {
+				log.Printf("audit: reopen %s: %v; every record fails until it opens", c.AuditLog, err)
+			}
 			cur = reload(cur, al, gw, proxies)
 		case err := <-errs:
 			left--

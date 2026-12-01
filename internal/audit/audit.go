@@ -1,5 +1,5 @@
 // Package audit is the gateway's one audit log: JSON lines, one record per decision, appended to a file that rotates
-// at a size cap if one is set (Open). A record never holds a secret value: callers put only closed-vocabulary words,
+// at a size cap if one is set (Open), and that an outside rotator may move, then have the log open again (Reopen). A record never holds a secret value: callers put only closed-vocabulary words,
 // names, sizes and hashes in it, and the log itself refuses to write a line that holds any value it was told is
 // secret (Forbid), as a second line of defence, until every Forbid of that value is undone (Unforbid).
 package audit
@@ -31,6 +31,7 @@ type Log struct {
 	path      string
 	size, max int64
 	keep      int
+	reopen    bool // a Reopen whose open failed: every Write tries it first, and fails until it works
 }
 
 // forbidden is one forbidden value: the Forbids of it not yet undone, and its scanner if it is a valid canary (nil
@@ -105,8 +106,8 @@ func (l *Log) Unforbid(values ...string) {
 var ErrSecret = errors.New("audit: a record held a secret value; it was redacted")
 
 // Write appends rec with a "ts" member (RFC 3339, milliseconds, UTC). It returns an error when the line could not be
-// written, so a caller that must audit before acting can refuse instead. A rotation that fails is such an error: the
-// line goes to no file, and the next Write tries the rotation again.
+// written, so a caller that must audit before acting can refuse instead. A rotation or a reopen that fails is such an
+// error: the line goes to no file, and the next Write tries again.
 func (l *Log) Write(rec map[string]any) error {
 	out := make(map[string]any, len(rec)+1)
 	for k, v := range rec {
@@ -126,6 +127,11 @@ func (l *Log) Write(rec map[string]any) error {
 		log.Printf("audit: a %v record held a secret value; wrote a redacted line", out["type"])
 	}
 	b = append(b, '\n')
+	if l.reopen {
+		if err := l.reopened(); err != nil {
+			return err // as for a rotation that fails: the line goes nowhere, and the next Write tries again
+		}
+	}
 	// rotate before the line, so that it goes whole into a file with room for it, or alone into an empty one
 	if l.max > 0 && l.size > 0 && l.size+int64(len(b)) > l.max {
 		if err := l.rotate(); err != nil {
@@ -166,12 +172,42 @@ func (l *Log) rotate() error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	return l.openPath()
+}
+
+// openPath opens the log's path, closes the file it wrote until now, and goes on in the new one, whose bytes it counts.
+// A Reopen waits no more once it is done.
+func (l *Log) openPath() error {
 	f, n, err := openFile(l.path)
 	if err != nil {
 		return err
 	}
 	l.c.Close()
-	l.w, l.c, l.size = f, f, n
+	l.w, l.c, l.size, l.reopen = f, f, n, false
+	return nil
+}
+
+// Reopen opens the log's path again, for an outside rotator such as logrotate that moved the file and then asks for it
+// with SIGHUP (#19). Writes take the same lock, so each line goes whole into the old file or the new one, and none is
+// lost. The log's own rotation goes on in the new file, counting its bytes. If the open fails, Reopen returns its error
+// and each Write fails, writing nowhere, until one opens the path: the rotator may compress or remove the moved file. A
+// log from New, or one closed, has nothing to reopen.
+func (l *Log) Reopen() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.path == "" {
+		return nil
+	}
+	l.reopen = true
+	return l.reopened()
+}
+
+// reopened opens the path for a Reopen, and logs that it did.
+func (l *Log) reopened() error {
+	if err := l.openPath(); err != nil {
+		return err
+	}
+	log.Printf("audit: reopened %s", l.path)
 	return nil
 }
 
@@ -219,11 +255,12 @@ func jsonEscaped(s string) string {
 	return string(b[1 : len(b)-1])
 }
 
-// Close closes the file that Open, or the last rotation, opened. A later Write to that log fails, and opens no file.
+// Close closes the file that Open, or the last rotation or reopen, opened. A later Write to that log fails, and opens
+// no file, and a later Reopen opens none.
 func (l *Log) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.max = 0
+	l.max, l.path, l.reopen = 0, "", false
 	if l.c != nil {
 		return l.c.Close()
 	}

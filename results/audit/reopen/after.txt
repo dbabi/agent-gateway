@@ -1,0 +1,26 @@
+# go test -race -count=1 -run '^(TestReopen|TestHangupReopensAuditLog|TestRotate|TestRotateFailClosed|TestReload)$' -v ./internal/audit/ ./cmd/agent-gateway/
+# after the fix, on this branch. Lines the gateway logs are left out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages  90.65 122.05 90.10 
+=== RUN   TestRotate
+    audit_test.go:247: 300 records written, the last 61 kept in 4 files of at most 1000 bytes: 3233 bytes, the cap 4000
+    audit_test.go:270: stderr: 16 rotations, 13 drops of 12557 bytes in all; with the 3233 bytes kept, the 15790 written
+--- PASS: TestRotate (0.19s)
+=== RUN   TestReopen
+=== RUN   TestReopen/alone
+    audit_test.go:368: 6664 records written, in 21 of 21 files, through 20 moves and reopens
+=== RUN   TestReopen/with_the_log's_own_rotation
+    audit_test.go:368: 3639 records written, in 28 of 28 files, through 20 moves and reopens
+--- PASS: TestReopen (3.92s)
+    --- PASS: TestReopen/alone (0.71s)
+    --- PASS: TestReopen/with_the_log's_own_rotation (3.19s)
+=== RUN   TestRotateFailClosed
+--- PASS: TestRotateFailClosed (0.04s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/audit	5.912s
+=== RUN   TestReload
+--- PASS: TestReload (0.92s)
+=== RUN   TestHangupReopensAuditLog
+--- PASS: TestHangupReopensAuditLog (0.04s)
+PASS
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	3.065s
+# exit 0

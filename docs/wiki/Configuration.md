@@ -76,7 +76,7 @@ Open bug: this check misses a stray `}` or `]` after the object, and anything th
 
 ## Reload on `SIGHUP`
 
-`kill -HUP <pid of serve>` makes `serve` read its config file again, with the checks `check` runs and the environment it started with ([#17](https://github.com/dbabi/agent-gateway/issues/17)).
+`kill -HUP <pid of serve>` makes `serve` read its config file again, with the checks `check` runs and the environment it started with ([#17](https://github.com/dbabi/agent-gateway/issues/17)). It first [reopens the audit log](#audit_log).
 Run `check` on the new file first: a reload that fails is refused.
 
 - A reload applies `sessions`, `session_requests` and `session_conns` to every session, `policy`, `proxy.allow`, and the caps `max_body_bytes`, `max_reply_bytes`, `max_bodies`, `body_timeout_s` and `proxy_idle_s`.
@@ -189,7 +189,10 @@ The path of the audit log. It is required: `config: audit_log is required`.
 - If the gateway cannot write the record of a request it would forward, it refuses the request with 503 `audit_unavailable`. The proxy does the same for a tunnel.
 - A refusal made before a session is known, 404 `endpoint` or 401 `session`, closes its connection. The first 10 at once get a record each, and then 10 a second. Past that, one record a second counts the rest: `{"decision":"deny","suppressed":n,"type":"llm"}`. The proxy's refusals with no session, such as a 407 `proxy_auth`, have the same quota, and their count is `{"decision":"deny","suppressed":n,"type":"connect"}` ([#98](https://github.com/dbabi/agent-gateway/issues/98)). A refusal of a known session always gets its own record. A session's own sockets have quotas of their own instead ([records](#records-on-a-sessions-sockets)).
 - Keep the log where agents cannot read or write it. The README's Docker quickstart keeps it in a volume that only the gateway mounts.
-- With `audit_max_bytes` and `audit_keep` set, the gateway rotates the log itself: see below. Without them, the log grows without limit. Reopening it on `SIGHUP`, so that another tool such as logrotate can rotate it, is planned ([#19](https://github.com/dbabi/agent-gateway/issues/19)).
+- With `audit_max_bytes` and `audit_keep` set, the gateway rotates the log itself: see below. Without them, the log grows without limit, unless another tool rotates it.
+- A `SIGHUP` reopens the log ([#19](https://github.com/dbabi/agent-gateway/issues/19)), so another tool such as logrotate can rotate it: it moves `<audit_log>` aside, then sends `SIGHUP`, and the gateway goes on in a new `<audit_log>`, with mode 0600. Each record goes whole into the moved file or the new one, and none is lost. stderr gets `audit: reopened <audit_log>`. The same `SIGHUP` then [reloads the config](#reload-on-sighup), whose record goes into the new file. A `SIGHUP` with no file moved reopens the same file, and changes nothing.
+- If the reopen can't open `<audit_log>`, every record fails until one can, and the requests they are for get 503 `audit_unavailable`, as on a full disk: the tool may compress or remove the moved file, so no record goes there. stderr gets `audit: reopen <audit_log>: <error>; every record fails until it opens`. Each record tries the open again.
+- For logrotate, use `create 0600` with the gateway's user (or `nocreate`), `delaycompress` if it compresses, and `postrotate` that sends `SIGHUP` to `serve`. Do not use `copytruncate`: it loses the records written between its copy and its truncate.
 
 ### `audit_max_bytes` and `audit_keep`
 
@@ -214,7 +217,7 @@ Limits:
 
 - The log rotates by size only. It does not compress old files, sync them to disk, or rotate by age.
 - Lowering `audit_keep` leaves the old files past the new count where they are. Remove them by hand.
-- Do not let logrotate or another tool rotate the same file. The gateway keeps writing to the file it opened, and only its own rotation opens a new one. A reopen on `SIGHUP` is [#19](https://github.com/dbabi/agent-gateway/issues/19).
+- With both fields set, another tool may still rotate the file, with a `SIGHUP` after ([#19](https://github.com/dbabi/agent-gateway/issues/19)), but only to names apart from `<audit_log>.1` to `<audit_log>.<audit_keep>`, such as logrotate's `dateext`: the gateway's own rotation renames those, and would move the tool's files too. The gateway goes on counting the bytes of the file it reopens, so the cap still holds for its own files.
 - A flood of refusals turns the files over and drops the oldest records, the `start` record too. A client with no key could make such a flood: each proxy 407 `proxy_auth` got a record of its own, of about 100 bytes, with no rate bound. On a busy shared host, 30,000 of them took 1.9 to 3.1 s, so 576 MiB turned over in about 6 to 10 minutes ([results/audit/rotation/](../../results/audit/rotation/)). Now they are under the model API's quota, 10 at once and then 10 a second ([#98](https://github.com/dbabi/agent-gateway/issues/98)), so the log grows by about 1 KB a second from them at most. The stderr lines above remain the trace of what a rotation drops. Without rotation, the same flood fills the disk, and every allowed request gets 503 `audit_unavailable`.
 
 ## `upstreams`

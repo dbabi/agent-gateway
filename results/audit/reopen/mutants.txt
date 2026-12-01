@@ -1,0 +1,80 @@
+# Mutants of the #19 fix. Each swaps one piece of code, exactly once, runs the named tests (go test -count=1, no -race)
+# and puts the file back: /tmp/agent-gateway-fix-ops/mut.py with the list in mut19.json. The lines under a mutant are
+# its failing tests' output, trimmed. All 7 are caught. Apple M5 Pro, go1.26.11 darwin/arm64, on a host shared with
+# other agents' builds (load averages 90 to 185).
+
+## 1. Reopen opens nothing: caught
+# internal/audit/audit.go: 'l.reopen = true\n\treturn l.reopened()'
+#   -> 'return nil'
+# go test -count=1 -run '^(TestReopen|TestHangupReopensAuditLog)$' ./internal/audit/ ./cmd/agent-gateway/
+--- FAIL: TestReopen (1.80s)
+--- FAIL: TestReopen/alone (0.07s)
+audit_test.go:366: records in 1 of 1 files: the writes did not span the moves
+audit_test.go:368: 10088 records written, in 1 of 1 files, through 20 moves and reopens
+audit_test.go:411: Reopen opened a directory
+FAIL
+
+## 2. a Reopen whose open failed leaves the writes on the moved file: caught
+# internal/audit/audit.go: 'if l.reopen {\n\t\tif err := l.reopened(); err != nil {'
+#   -> 'if false && l.reopen {\n\t\tif err := l.reopened(); err != nil {'
+# go test -count=1 -run '^TestReopen$' ./internal/audit/
+--- FAIL: TestReopen (1.45s)
+audit_test.go:414: a Write after a Reopen that failed wrote
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	2.046s
+FAIL
+
+## 3. a reopened file's bytes are not counted: caught
+# internal/audit/audit.go: 'l.w, l.c, l.size, l.reopen = f, f, n, false'
+#   -> 'l.w, l.c, l.size, l.reopen = f, f, n*0, false'
+# go test -count=1 -run '^(TestReopen|TestRotate)$' ./internal/audit/
+--- FAIL: TestReopen (1.82s)
+--- FAIL: TestReopen/with_the_log's_own_rotation (1.70s)
+audit_test.go:339: audit.jsonl.5: 11446 bytes, past the cap of 8192
+audit_test.go:368: 4125 records written, in 27 of 27 files, through 20 moves and reopens
+audit_test.go:392: audit.jsonl.1 after a Reopen in place: <nil>, want at most 1000 bytes
+FAIL
+
+## 4. Close leaves a Reopen possible: caught
+# internal/audit/audit.go: 'l.max, l.path, l.reopen = 0, "", false'
+#   -> 'l.max = 0'
+# go test -count=1 -run '^(TestReopen|TestRotate)$' ./internal/audit/
+--- FAIL: TestReopen (4.13s)
+audit_test.go:434: a Write after Close and Reopen wrote
+audit_test.go:437: Reopen after Close made a file: <nil>
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	4.392s
+FAIL
+
+## 5. a Reopen opens the file but writes on in the old one: caught
+# internal/audit/audit.go: 'l.c.Close()\n\tl.w, l.c, l.size, l.reopen = f, f, n, false'
+#   -> 'f.Close()\n\tl.size, l.reopen = n, false'
+# go test -count=1 -run '^(TestReopen|TestHangupReopensAuditLog)$' ./internal/audit/ ./cmd/agent-gateway/
+--- FAIL: TestReopen (3.72s)
+--- FAIL: TestReopen/alone (0.14s)
+audit_test.go:366: records in 1 of 21 files: the writes did not span the moves
+audit_test.go:368: 13666 records written, in 1 of 21 files, through 20 moves and reopens
+--- FAIL: TestReopen/with_the_log's_own_rotation (3.57s)
+audit_test.go:366: records in 1 of 30 files: the writes did not span the moves
+
+## 6. SIGHUP does not reopen the audit log: caught
+# cmd/agent-gateway/main.go: 'if err := al.Reopen(); err != nil {'
+#   -> 'if err := error(nil); err != nil {'
+# go test -count=1 -run '^TestHangupReopensAuditLog$' ./cmd/agent-gateway/
+--- FAIL: TestHangupReopensAuditLog (5.01s)
+reopen_test.go:103: 5 s after SIGHUP there is no file at audit_log's path: the gateway still writes the moved one, which now holds 5 records
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	5.259s
+FAIL
+
+## 7. SIGHUP reopens the audit log after the reload, whose record goes to the moved file: caught
+# cmd/agent-gateway/main.go: 'if err := al.Reopen(); err != nil {\n\t\t\t\tlog.Printf("audit: reopen %s: %v; every record fails until it opens", c.AuditLog, err)\n\t\t\t}\n\t\t\tcur = reload(cu'
+#   -> 'cur = reload(cur, al, gw, proxies)\n\t\t\tif err := al.Reopen(); err != nil {\n\t\t\t\tlog.Printf("audit: reopen %s: %v; every record fails until it opens", c.'
+# go test -count=1 -run '^TestHangupReopensAuditLog$' ./cmd/agent-gateway/
+--- FAIL: TestHangupReopensAuditLog (0.03s)
+reopen_test.go:134: the moved file has "type":"reload"
+reopen_test.go:129: the new file has no "type":"reload"
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.496s
+FAIL
+
