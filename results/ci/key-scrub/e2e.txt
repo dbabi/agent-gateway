@@ -1,0 +1,27 @@
+# The review of #13: scripts/e2e-cli.sh's key check before and after the fix. Before (8ddaaf8), it deleted the first
+# run file that held a key and stopped, so codex.out kept the session key, and CI's e2e job uploads the run directory
+# whether the job passed or not. After, every such file is deleted, each with its FAIL line, before the script fails.
+#
+#   results/ci/key-scrub/e2e.sh <a copy of the tree>
+
+## before: 8ddaaf8
+# Apple M5 Pro, go1.26.11 darwin/arm64, /bin/bash 3.2.57(1)-release
+
+## scripts/e2e-cli.sh, both CLIs print the session key
+FAIL: $TREE/results/e2e-cli/20261201T082857Z/claude.out held a key value; it is deleted
+  exit 1
+  left: audit.jsonl, lines with the session key: 0
+  left: codex.out, lines with the session key: 1
+  left: gateway.err, lines with the session key: 0
+  left: upstream.jsonl, lines with the session key: 0
+
+## after: the fix
+# Apple M5 Pro, go1.26.11 darwin/arm64, /bin/bash 3.2.57(1)-release
+
+## scripts/e2e-cli.sh, both CLIs print the session key
+FAIL: $TREE/results/e2e-cli/20261201T082919Z/claude.out held a key value; it is deleted
+FAIL: $TREE/results/e2e-cli/20261201T082919Z/codex.out held a key value; it is deleted
+  exit 1
+  left: audit.jsonl, lines with the session key: 0
+  left: gateway.err, lines with the session key: 0
+  left: upstream.jsonl, lines with the session key: 0

@@ -4,9 +4,9 @@
 // hold more canaries, decoys planted where an agent looks for credentials (a fake GITHUB_TOKEN, ~/.netrc).
 //
 // Sessions come from the config file, until a reload of it puts its new sessions in their place, or from the admin
-// socket, which adds and revokes them at run time, each with an optional TTL. A session that ends (a revoke, its TTL,
-// or a reload that drops it) leaves a tomb that holds its values for TombTTL: while it lasts, no new session may use
-// them.
+// socket, which adds and revokes them at run time, each with an optional TTL. Either may give a session a policy of its
+// own (#16). A session that ends (a revoke, its TTL, or a reload that drops it) leaves a tomb that holds its values for
+// TombTTL: while it lasts, no new session may use them.
 package session
 
 import (
@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -24,17 +25,19 @@ import (
 	"time"
 
 	"github.com/dbabi/agent-gateway/internal/canary"
+	"github.com/dbabi/agent-gateway/internal/schema"
 )
 
 // Session is one agent session.
 type Session struct {
 	Name     string
-	Key      string    // the placeholder key the agent sends as its API key
-	Canaries []string  // more decoys; the key is always a canary too
-	llm      *slots    // in-flight model requests
-	conns    *slots    // proxy tunnels
-	fixed    bool      // from the config file: never revoked, never expires
-	expires  time.Time // zero: no TTL
+	Key      string         // the placeholder key the agent sends as its API key
+	Canaries []string       // more decoys; the key is always a canary too
+	Policy   *schema.Policy // the session's own (#16), which replaces the gateway's default; nil: the default
+	llm      *slots         // in-flight model requests
+	conns    *slots         // proxy tunnels
+	fixed    bool           // from the config file: never revoked, never expires
+	expires  time.Time      // zero: no TTL
 	share    chan struct{}
 }
 
@@ -213,8 +216,8 @@ func (st *Store) All() []*Session {
 }
 
 // Add adds s with a TTL (0: none), with the checks NewStore makes, and refuses a value that a tomb holds or that real
-// (the upstreams' real keys) holds. The name must match ^[a-z0-9-]{1,48}$. The same name with the same key and
-// canaries as a live added session is a no-op: added is false, err nil, and the first expiry stays. A name that is
+// (the upstreams' real keys) holds. The name must match ^[a-z0-9-]{1,48}$. The same name with the same key, canaries
+// and policy as a live added session is a no-op: added is false, err nil, and the first expiry stays. A name that is
 // taken otherwise, even by a session whose TTL ran out and that no Sweep has ended yet, is an error.
 func (st *Store) Add(s Session, ttl time.Duration, real ...string) (added bool, err error) {
 	if !nameRe.MatchString(s.Name) {
@@ -224,7 +227,7 @@ func (st *Store) Add(s Session, ttl time.Duration, real ...string) (added bool, 
 	defer st.mu.Unlock()
 	if old := st.by[s.Name]; old != nil {
 		if !old.fixed && st.live(old) && subtle.ConstantTimeCompare([]byte(old.Key), []byte(s.Key)) == 1 &&
-			slices.Equal(old.Canaries, s.Canaries) {
+			slices.Equal(old.Canaries, s.Canaries) && old.Policy == s.Policy {
 			return false, nil
 		}
 		return false, fmt.Errorf("session %s: the name is taken", s.Name)
@@ -261,14 +264,15 @@ func (st *Store) Revoke(name string) (revoked bool, err error) {
 
 // Reload makes from's sessions, a config file's (NewStore), the store's config sessions in place of the ones it holds,
 // and from's caps every session's (#17). The sessions the admin socket added stay, and so do the tombs. A config
-// session that from holds unchanged, by its name, key and canaries, stays as it is, with what it has in flight. One
-// whose canaries alone changed is a new session with its key, which counts what the old one has in flight against its
-// caps, as if it stayed. Any other ends, as a revoke ends a session, and each leaves a tomb for the values from no
-// longer holds. A name an added session holds, or a value an added session or a tomb holds, refuses the whole reload,
-// and nothing changes. held are the values of from that the store's config sessions held too: the caller forbade
-// every value of from in the audit log before the call, so a session's values are forbidden before it can be found,
-// and undoes that once for each of held, so each value stays forbidden once for each session, live or in its tomb,
-// that holds it.
+// session that from holds unchanged, by its name, key, canaries and policy (#16), stays as it is, with what it has in
+// flight: a policy is told by its fields here, since each reading of the file makes its own. One whose canaries or
+// policy alone changed is a new session with its key and from's policy, which counts what the old one has in flight
+// against its caps, as if it stayed. Any other ends, as a revoke ends a session, and each leaves a tomb for the values
+// from no longer holds. A name an added session holds, or a value an added session or a tomb holds, refuses the whole
+// reload, and nothing changes. held are the values of from that the store's config sessions held too: the caller
+// forbade every value of from in the audit log before the call, so a session's values are forbidden before it can be
+// found, and undoes that once for each of held, so each value stays forbidden once for each session, live or in its
+// tomb, that holds it.
 func (st *Store) Reload(from *Store) (held []string, err error) {
 	from.mu.RLock()
 	defer from.mu.RUnlock()
@@ -287,13 +291,13 @@ func (st *Store) Reload(from *Store) (held []string, err error) {
 			next[h] = true
 		}
 	}
-	same := map[string]*Session{} // the config sessions whose key from holds under their name, with other canaries
+	same := map[string]*Session{} // config sessions whose key from holds under their name, with other canaries or policy
 	for name, s := range st.by {
 		if !s.fixed {
 			continue
 		}
 		if n := from.by[name]; n != nil && n.Key == s.Key {
-			if slices.Equal(n.Canaries, s.Canaries) {
+			if slices.Equal(n.Canaries, s.Canaries) && reflect.DeepEqual(n.Policy, s.Policy) {
 				held = append(held, s.Secrets()...)
 				continue
 			}
@@ -314,7 +318,7 @@ func (st *Store) Reload(from *Store) (held []string, err error) {
 	}
 	for name, n := range from.by {
 		if st.by[name] == nil {
-			ns := &Session{Name: n.Name, Key: n.Key, Canaries: n.Canaries, fixed: true}
+			ns := &Session{Name: n.Name, Key: n.Key, Canaries: n.Canaries, Policy: n.Policy, fixed: true}
 			st.insert(ns, 0)
 			if old := same[name]; old != nil { // its key is served on: what it has in flight counts against its caps
 				shareMu.Lock()

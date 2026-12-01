@@ -346,12 +346,14 @@ func proxyKey(h string) string {
 }
 
 // refuse writes the refusal and audits it. entry is the canonical host:port, or "" when the target did not parse: a
-// refusal never echoes text the grammar did not check. On a session's own socket (o), the record names the socket and
-// is under its quota; on a shared listener, a refusal with no session is under p.pre, and one of a session is always
-// written. refuse reports whether the record was written.
+// refusal never echoes text the grammar did not check. Nor does its record hold an entry that holds a key or a canary
+// (audit.Log.Holds), such as a key's hex in a host's labels: the record is written whole without it, as the model
+// API's deny leaves out such request bytes. On a session's own socket (o), the record names the socket and is under its
+// quota; on a shared listener, a refusal with no session is under p.pre, and one of a session is always written.
+// refuse reports whether the record was written.
 func (p *Proxy) refuse(c net.Conn, s *session.Session, o *own, entry string, status int, code, what string) bool {
 	rec := map[string]any{"type": "connect", "decision": "deny", "session": name(s), "code": code}
-	if entry != "" {
+	if entry != "" && !p.Audit.Holds(entry) {
 		rec["entry"] = entry
 	}
 	if what != "" {

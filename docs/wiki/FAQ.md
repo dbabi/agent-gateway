@@ -15,7 +15,7 @@ At the time of writing (2026-11-30):
 - It has never run against the real Anthropic or OpenAI APIs. That run needs the owner's real keys ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
 - Every bug from the first code audit is fixed ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)).
 - There is no release. You build it from source. Signed binaries and a container image are planned ([#22](https://github.com/dbabi/agent-gateway/issues/22)).
-- The policy lives in the config file, and one policy covers every session. A `SIGHUP` reloads the file's sessions, policy, proxy allowlist and most caps, with no live stream or tunnel cut; a listener, an upstream or the audit log still needs a restart ([#17](https://github.com/dbabi/agent-gateway/issues/17)). On Linux, the [admin socket](Configuration.md#the-admin-socket) adds and revokes sessions while the gateway runs, each with an optional TTL ([#15](https://github.com/dbabi/agent-gateway/issues/15)). A policy per session is planned ([#16](https://github.com/dbabi/agent-gateway/issues/16)).
+- The policies live in the config file: a default one, and [named ones](Configuration.md#policies) that a session may name, so one agent can use web search while another cannot ([#16](https://github.com/dbabi/agent-gateway/issues/16)). A `SIGHUP` reloads the file's sessions, the policy each names, the default policy, the proxy allowlist and most caps, with no live stream or tunnel cut; a listener, an upstream, the audit log or a change to the named policies still needs a restart ([#17](https://github.com/dbabi/agent-gateway/issues/17)). On Linux, the [admin socket](Configuration.md#the-admin-socket) adds and revokes sessions while the gateway runs, each with an optional TTL and policy ([#15](https://github.com/dbabi/agent-gateway/issues/15)).
 - There are no metrics ([#18](https://github.com/dbabi/agent-gateway/issues/18)) and no threat model ([#23](https://github.com/dbabi/agent-gateway/issues/23)) yet.
 
 It has run on macOS with both CLIs on loopback, in an Ubuntu 24.04 VM with Docker, and in CI's unit tests on Linux amd64 and arm64. [Testing](Testing.md) has each run. [Roadmap](Roadmap.md) has what comes next.
@@ -72,9 +72,8 @@ The gateway reads each real key once, when it starts. To change a key, restart `
 
 Keep the agent away from the gateway's environment and key files. The Docker quickstart runs the gateway and the agent in separate containers, as different users (uid 10001 and uid 10002). Only the gateway's container gets the real keys.
 
-A reply that holds the real key is refused, or its stream is cut. The check covers the key raw, base64, percent-encoded, hex, JSON-escaped, and split across stream events, and in every other form the canary scan reads, such as base64 with line breaks or hex with spaces. A stream that splits one of those other forms across events may pass the part before the cut. These forms still get through:
+A reply that holds the real key is refused, or its stream is cut. The check covers the key raw, base64, percent-encoded, hex, JSON-escaped (also with the escape split across two `partial_json` deltas), and split across stream events, and in every other form the canary scan reads, such as base64 with line breaks or hex with spaces. A stream that splits one of those other forms across events may pass the part before the cut. This form still gets through:
 
-- JSON-escaped, with the escape split across two `partial_json` deltas ([#12](https://github.com/dbabi/agent-gateway/issues/12))
 - split across delta events by a broken or hostile upstream that puts text the SDK keeps apart between the parts: another content block's or choice's delta, a `refusal` between `content` deltas, a `thinking` inside a text delta, or an event the SDK skips. The gateway joins all of it in the order it comes, while an SDK keeps each block's and field's text apart (no issue yet)
 
 ### What if an agent leaks its session key?

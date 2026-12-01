@@ -1,0 +1,105 @@
+# #12 before the fix: a JSON escape split across two partial_json deltas, each in a read of its own, inside the real
+# key or a canary (\u002d for its first '-', \n in its middle, \u0073 for its first byte), cut after each byte of
+# the escape but the last: the stream is not cut, and all of it, the secret with it, reaches the agent (22 of 22)
+# command: go test -race -count=1 -v -run 'TestReplyChecks$' ./internal/gateway/
+# code: origin/main a263dd2 internal/gateway/views.go and gateway.go, with this commit's TestReplyChecks case. The
+# new TestSSEText case needs the new unescaper, so it can't build there: mutants.txt runs it against the old decode
+# go: go1.26.11 darwin/arm64, file written 2026-12-01T06:22Z from a run minutes before
+# fake keys only; the test reports counts, never the bytes
+
+=== RUN   TestReplyChecks
+    gateway_test.go:1545: the OpenAI key in a buffered body: 502 upstream, cut false, outcome reflect
+    gateway_test.go:1545: the OpenAI key in a reply header: 502 upstream, cut false, outcome reflect
+    gateway_test.go:1545: a canary in a reply header: 502 canary_reply, cut false, outcome canary_reply
+    gateway_test.go:1545: a canary in a stream's reply header: 502 canary_reply, cut false, outcome canary_reply
+    gateway_test.go:1545: the OpenAI key in hex in a reply header's name: 502 upstream, cut false, outcome reflect
+    gateway_test.go:1545: a canary in hex in a reply header's name: 502 canary_reply, cut false, outcome canary_reply
+    gateway_test.go:1545: the OpenAI key split across two reply headers: 502 upstream, cut false, outcome reflect
+    gateway_test.go:1545: the OpenAI key in hex split between a reply header's name and its value: 502 upstream, cut false, outcome reflect
+    gateway_test.go:1545: a canary in hex split between a reply header's name and its value: 502 canary_reply, cut false, outcome canary_reply
+    gateway_test.go:1545: two Content-Encoding values, identity then a gzipped body with the OpenAI key: 502 upstream, cut false, outcome encoding
+    gateway_test.go:1545: a UTF-16LE buffered body with the OpenAI key behind a \u escape: 502 upstream, cut false, outcome charset
+    gateway_test.go:1545: a UTF-16LE buffered body with a canary behind a \u escape: 502 upstream, cut false, outcome charset
+    gateway_test.go:1545: a buffered body that is not UTF-8: 502 upstream, cut false, outcome charset
+    gateway_test.go:1545: a type with charset utf-7, and the OpenAI key in UTF-7: 502 upstream, cut false, outcome charset
+    gateway_test.go:1545: a buffered reply whose read breaks: 502 upstream, cut false, outcome upstream_read
+    gateway_test.go:1545: a clean buffered Chat reply: 200, cut false, outcome ok
+    gateway_test.go:1545: a Responses stream that splits the OpenAI key across two deltas: 200, cut true, outcome reflect
+    gateway_test.go:1545: a Chat stream that splits the OpenAI key across two deltas: 200, cut true, outcome reflect
+    gateway_test.go:1545: a Responses stream whose read ends just after the closing quote of the key's first half: 200, cut true, outcome reflect
+    gateway_test.go:1545: a Chat stream whose read ends just after the closing quote of the key's first half: 200, cut true, outcome reflect
+    gateway_test.go:1545: a Responses stream that breaks after its first event: 200, cut true, outcome upstream_cut
+    gateway_test.go:1545: a Chat stream that breaks mid-event: 200, cut true, outcome upstream_cut
+    gateway_test.go:1545: a clean Responses stream: 200, cut false, outcome ok
+    gateway_test.go:1655: a stream with no newline at its end that splits the key across two events: at each of 454 read boundaries, cut with no part of the key passed
+    gateway_test.go:1655: a stream that splits the key across two events: at each of 456 read boundaries, cut with no part of the key passed
+    gateway_test.go:1700: a stream request's reply labelled application/json, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1700: lines that end in a bare CR, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1700: each event's data on two data lines, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1700: the last delta on a line past maxLine, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1700: the last delta with a sibling choices that is a number, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1700: the last text delta with a thinking that is a number, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1700: the last delta with a Delta after it, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1700: a stream request's reply labelled application/json, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1700: lines that end in a bare CR, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1700: each event's data on two data lines, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1700: the last delta on a line past maxLine, a canary split across two events: cut, its first half passed true, its second false
+    gateway_test.go:1700: the last delta with a sibling choices that is a number, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1700: the last text delta with a thinking that is a number, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1700: the last delta with a Delta after it, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1732: a delta line inside a document with no delta, the real key on either side: cut, its first half passed false, its second false
+    gateway_test.go:1732: a delta split over two data lines, between the halves, the real key on either side: cut, its first half passed false, its second false
+    gateway_test.go:1732: a delta line inside a document with no delta, a canary on either side: cut, its first half passed false, its second false
+    gateway_test.go:1732: a delta split over two data lines, between the halves, a canary on either side: cut, its first half passed false, its second false
+    gateway_test.go:1779: the real key split between content_block_start's text and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1779: a canary split between content_block_start's text and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1779: the real key split between content_block_start's thinking and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1779: a canary split between content_block_start's thinking and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1779: the real key split between message_start's content and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1779: a canary split between message_start's content and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1779: the real key split between response.created's output and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1779: a canary split between response.created's output and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1779: the real key split between output_item.added's arguments and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1779: a canary split between output_item.added's arguments and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1779: the real key split between output_item.added's content and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1779: a canary split between output_item.added's content and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1779: the real key split between content_part.added's text and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1779: a canary split between content_part.added's text and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1820: a decoy that starts with n, split across two text deltas after a backslash: cut
+    gateway_test.go:1820: a decoy that starts with n, split across two thinking deltas after a backslash: cut
+    gateway_test.go:1850: the real key \u-escaped in the error event: cut, with no part of it passed
+    gateway_test.go:1850: the real key \u-escaped in the message_start event: cut, with no part of it passed
+    gateway_test.go:1850: a canary \u-escaped in the error event: cut, with no part of it passed
+    gateway_test.go:1850: a canary \u-escaped in the message_start event: cut, with no part of it passed
+    gateway_test.go:1882: the real key with \u002d for its first '-', cut after the escape's byte 1 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row
+    gateway_test.go:1882: the real key with \u002d for its first '-', cut after the escape's byte 2 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row
+    gateway_test.go:1882: the real key with \u002d for its first '-', cut after the escape's byte 3 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row
+    gateway_test.go:1882: the real key with \u002d for its first '-', cut after the escape's byte 4 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row
+    gateway_test.go:1882: the real key with \u002d for its first '-', cut after the escape's byte 5 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row
+    gateway_test.go:1882: the real key with \n in its middle, cut after the escape's byte 1 between two partial_json deltas: cut false, 387 bytes reached the agent, 52 of the secret's in a row
+    gateway_test.go:1882: the real key with \u0073 for its first byte, cut after the escape's byte 1 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row
+    gateway_test.go:1882: the real key with \u0073 for its first byte, cut after the escape's byte 2 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row
+    gateway_test.go:1882: the real key with \u0073 for its first byte, cut after the escape's byte 3 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row
+    gateway_test.go:1882: the real key with \u0073 for its first byte, cut after the escape's byte 4 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row
+    gateway_test.go:1882: the real key with \u0073 for its first byte, cut after the escape's byte 5 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row
+    gateway_test.go:1882: a canary with \u002d for its first '-', cut after the escape's byte 1 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row
+    gateway_test.go:1882: a canary with \u002d for its first '-', cut after the escape's byte 2 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row
+    gateway_test.go:1882: a canary with \u002d for its first '-', cut after the escape's byte 3 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row
+    gateway_test.go:1882: a canary with \u002d for its first '-', cut after the escape's byte 4 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row
+    gateway_test.go:1882: a canary with \u002d for its first '-', cut after the escape's byte 5 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row
+    gateway_test.go:1882: a canary with \n in its middle, cut after the escape's byte 1 between two partial_json deltas: cut false, 392 bytes reached the agent, 54 of the secret's in a row
+    gateway_test.go:1882: a canary with \u0073 for its first byte, cut after the escape's byte 1 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row
+    gateway_test.go:1882: a canary with \u0073 for its first byte, cut after the escape's byte 2 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row
+    gateway_test.go:1882: a canary with \u0073 for its first byte, cut after the escape's byte 3 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row
+    gateway_test.go:1882: a canary with \u0073 for its first byte, cut after the escape's byte 4 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row
+    gateway_test.go:1882: a canary with \u0073 for its first byte, cut after the escape's byte 5 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row
+    gateway_test.go:1908: the real key as base64 with a space in it: buffered 502 upstream; stream cut, with no half of it passed
+    gateway_test.go:1908: the real key as hex in mixed case: buffered 502 upstream; stream cut, with no half of it passed
+    gateway_test.go:1908: the real key as hex with a space between bytes: buffered 502 upstream; stream cut, with no half of it passed
+    gateway_test.go:1908: the real key as percent-encoding in mixed case: buffered 502 upstream; stream cut, with no half of it passed
+    gateway_test.go:1908: the real key as the raw key split by a line break: buffered 502 upstream; stream cut, with no half of it passed
+    gateway_test.go:1908: the real key as base64 wrapped at 64 columns: buffered 502 upstream; stream cut, with no half of it passed
+--- FAIL: TestReplyChecks (2.94s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	3.476s
+FAIL

@@ -1,0 +1,81 @@
+# Issue #10, second pass: each mutant of the rule that skips the hex view for a body's next JSON-unescaped form, of
+# the one-pass JSON decoder's count in an array, and of a text column's cap in the dump view, fails the test that pins
+# it, and the tree as it is passes. Fake keys only (canary.Mint, and FuzzOracle's fixed key); the tests name each case
+# by its escapes or a canary's place, never by a value.
+#
+#   results/canary/speed/mutants.sh
+#
+# go1.26.11 darwin/arm64, Apple M5 Pro, on 66ba12b with this change (after the rebase onto #97 and #98), at
+# 2026-12-01T08:50:31Z; the first six mutants were first run on a263dd2 with this change, with the same results.
+# TestRequestCanaryHexEscapes hides the session key's hex in a body as sent behind \b, \f, \u, \x or \X, also on the
+# second decode, after a first with only \\ (and a \n): each mutant lets such a body reach the vendor (200), or, for \x,
+# gives a body that is not JSON the schema's 400 where the canary's 403 is due. FuzzDecodeOracle's two seeds with a '}'
+# where an array's next element would start fail when the decoder counts an element there, which its first fuzz run
+# found: the token walk's More is false at a '}', so the walk counted none.
+# The last two are from the review: no test pinned the cap on a text column in dumps, the loop a Set reads the dump
+# view with, since TestScanLarge's check that one '|' opens one column read a test helper that went a byte at a time.
+# Now that check reads dumps, and two FuzzOracle seeds put the key's first piece past a column's 258 bytes, after text
+# and after bytes that look like xxd hex: a column with no cap keeps that piece and joins it to the next line's xxd
+# text, where the oracle finds nothing. The first mutant stops dumps' loop over a column's text counting it, the second
+# stops dump counting the bytes it reads itself.
+
+## mutant: \u left neutral
+#  internal/gateway/views.go: sed 's/c == 'b' || c == 'f' || c == 'u' || c|0x20 == 'x'/c == 'b' || c == 'f' || c|0x20 == 'x'/'
+    gateway_test.go:1422: \u: 200 , upstream reached: true
+    gateway_test.go:1422: \\ \u: 200 , upstream reached: true
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.493s
+FAIL
+## mutant: \b left neutral
+#  internal/gateway/views.go: sed 's/c == 'b' || c == 'f' || c == 'u' || c|0x20 == 'x'/c == 'f' || c == 'u' || c|0x20 == 'x'/'
+    gateway_test.go:1422: \n \\ \b: 200 , upstream reached: true
+    gateway_test.go:1422: \b: 200 , upstream reached: true
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.529s
+FAIL
+## mutant: \f left neutral
+#  internal/gateway/views.go: sed 's/c == 'b' || c == 'f' || c == 'u' || c|0x20 == 'x'/c == 'b' || c == 'u' || c|0x20 == 'x'/'
+    gateway_test.go:1422: \f: 200 , upstream reached: true
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.520s
+FAIL
+## mutant: \x and \X left neutral
+#  internal/gateway/views.go: sed 's/c == 'b' || c == 'f' || c == 'u' || c|0x20 == 'x'/c == 'b' || c == 'f' || c == 'u'/'
+    gateway_test.go:1422: \x: 400 field, upstream reached: false
+    gateway_test.go:1422: \X: 400 field, upstream reached: false
+    gateway_test.go:1422: \\ \x: 200 , upstream reached: true
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.566s
+FAIL
+## mutant: Reset keeps a ResetHex skip
+#  internal/canary/canary.go: sed 's/	s.split, s.sameHex = \[nViews\]bool{}, false/	s.split = [nViews]bool{}/'
+    gateway_test.go:1422: \\ \u: 200 , upstream reached: true
+    gateway_test.go:1422: \\ \x: 200 , upstream reached: true
+    gateway_test.go:1422: \n \\ \b: 200 , upstream reached: true
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.536s
+FAIL
+## mutant: an array counts an element at a '}'
+#  internal/schema/json.go: sed 's/		if d.space() == len(d.b) || d.b\[d.i\] == '}' {/		if d.space() == len(d.b) {/'
+        json_oracle_test.go:53: caps 14, 3: refused for too many values, the oracle for invalid character '}' looking for beginning of value
+        json_oracle_test.go:53: caps 0, 2: refused for too many values, the oracle for invalid character '}' after array element
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.405s
+FAIL
+## mutant: dumps counts no text toward a column's cap
+#  internal/canary/canary.go: sed 's/^\t\t\t\tn--$/\t\t\t\t\/\/ n--/'
+    canary_test.go:406: the dump view kept 65537 bytes after one '|'
+        onepass_test.go:126: canary 0, one write: hit true, the oracle false
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/canary	0.465s
+FAIL
+## mutant: dump counts no byte toward a column's cap
+#  internal/canary/canary.go: sed 's/^\t\t\tl.text--$/\t\t\t\/\/ l.text--/'
+        onepass_test.go:126: canary 0, one write: hit true, the oracle false
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/canary	0.439s
+FAIL
+## no mutant
+ok  	github.com/dbabi/agent-gateway/internal/gateway	0.547s
+ok  	github.com/dbabi/agent-gateway/internal/schema	0.379s
+ok  	github.com/dbabi/agent-gateway/internal/canary	0.481s

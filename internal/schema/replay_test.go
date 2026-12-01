@@ -295,4 +295,15 @@ func TestReplayPins(t *testing.T) {
 			t.Errorf("%s was recorded with %s, but scripts/e2e-cli.sh pins %s %s: record the corpus again (scripts/e2e-cli.sh -record)", f, r.CLI, name, pins[name])
 		}
 	}
+	// CI's e2e job (#13) installs the CLIs these pins name: it greps them out of the script and names no version of its
+	// own, so the corpus, this test and the job have one pin each to keep up. The script stops if a CLI is not its pin.
+	ci, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := regexp.MustCompile(`grep [^\n]*'\^\(CLAUDE\|CODEX\)_[^\n]* scripts/e2e-cli\.sh`).Match(ci)
+	if names := bytes.Contains(ci, cc[1]) || bytes.Contains(ci, cx[1]); !reads || names {
+		t.Errorf(".github/workflows/ci.yml reads the pins from scripts/e2e-cli.sh: %v, and names %s or %s itself: %v; want true, false",
+			reads, cc[1], cx[1], names)
+	}
 }

@@ -1,0 +1,32 @@
+# Issue #14: scripts/docker-quickstart.sh off the Lima VM. The script itself was not run here: it binds fixed ports and
+# needs a Docker of its own, and CI's docker job, which runs it on ubuntu-26.04, is its evidence. These are its lines,
+# run on an Apple M5 Pro, macOS, /bin/bash 3.2.
+#
+## before: the script's copy of the sources, its first step after the cleanup, on a host with no /src, as a runner has
+#   SRC=$(mktemp -d /tmp/agent-gateway-fix-ci/src.XXXXXX); cp -r /src/go.mod /src/cmd /src/internal /src/Dockerfile /src/examples "$SRC"/; echo "exit $?"
+cp: /src/go.mod: No such file or directory
+cp: /src/cmd: No such file or directory
+cp: /src/internal: No such file or directory
+cp: /src/Dockerfile: No such file or directory
+cp: /src/examples: No such file or directory
+exit 1
+#
+## after: the script's new lines (ROOT, the sudo choice, the docker wrapper, the copy and the chown), verbatim, in
+## /tmp/agent-gateway-fix-ci/fakerepo/scripts/t.sh, a fake repo, started from /tmp. docker and sudo are fakes on PATH
+## that print what they get; the first fake docker answers `docker info`, the second refuses it, as the daemon does a
+## login whose docker group is not active yet.
+#   PATH=<fake docker>:$PATH /bin/bash /tmp/agent-gateway-fix-ci/fakerepo/scripts/t.sh
+== a login that reaches the daemon
+ROOT=/tmp/agent-gateway-fix-ci/fakerepo; copied: cmd Dockerfile examples go.mod internal
+docker build -q -t agent-gateway /tmp/agent-gateway-fix-ci/src.koei2X
+chown exit 0
+#   PATH=<fake docker that refuses docker info, fake sudo>:$PATH /bin/bash /tmp/agent-gateway-fix-ci/fakerepo/scripts/t.sh
+== a login that can't (permission denied)
+ROOT=/tmp/agent-gateway-fix-ci/fakerepo; copied: cmd Dockerfile examples go.mod internal
+sudo: docker build -q -t agent-gateway /tmp/agent-gateway-fix-ci/src.nhPvwV
+sudo: chown 503:20 /tmp/agent-gateway-fix-ci/out.Fnc6pn/a.txt
+chown exit 0
+#
+# The first try of these lines wrote "${SUDO[@]}", which bash before 4.4 reads as unbound under set -u when the array
+# is empty: "t.sh: line 13: SUDO[@]: unbound variable". The script now writes ${SUDO[@]+"${SUDO[@]}"}, as
+# scripts/e2e-cli.sh does for its PIDS, so it runs in any bash.

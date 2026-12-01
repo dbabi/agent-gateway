@@ -15,8 +15,8 @@ This page lists every field, with its type, its default and the check that refus
 | Part | State |
 |---|---|
 | The config file and the checks on this page | Built, with unit tests in [internal/config/config_test.go](../../internal/config/config_test.go). [Testing](Testing.md) has the results. |
-| Changing the config while the gateway runs | Built: `SIGHUP` reloads the sessions, their caps, the policy, the proxy allowlist and most caps, with no live stream or tunnel cut ([#17](https://github.com/dbabi/agent-gateway/issues/17)). See [Reload on `SIGHUP`](#reload-on-sighup). Everything else takes a restart. |
-| A policy per session | Not built. One policy applies to every session. Planned ([#16](https://github.com/dbabi/agent-gateway/issues/16)). |
+| Changing the config while the gateway runs | Built: `SIGHUP` reloads the sessions, the policy each names, their caps, the default policy, the proxy allowlist and most caps, with no live stream or tunnel cut ([#17](https://github.com/dbabi/agent-gateway/issues/17)). See [Reload on `SIGHUP`](#reload-on-sighup). Everything else takes a restart, `policies` too. |
+| A policy per session | Built: [`policies`](#policies) names more policies, and a session in the config file, or one the admin socket adds, may name one of them ([#16](https://github.com/dbabi/agent-gateway/issues/16)). Every other session gets `policy`. |
 | Sessions added while the gateway runs, with a time limit | Built, on Linux: the [admin socket](#the-admin-socket) adds, revokes and lists sessions, each with an optional TTL ([#15](https://github.com/dbabi/agent-gateway/issues/15)). Added sessions live in memory only. |
 | Sockets of each added session's own, which take only its key | Built, on Linux: with [`session_dir`](#session-sockets-session_dir-and-relay_uids), each session the admin socket adds gets its own `gw.sock` and `proxy.sock` ([#82](https://github.com/dbabi/agent-gateway/issues/82)). |
 
@@ -79,14 +79,14 @@ Open bug: this check misses a stray `}` or `]` after the object, and anything th
 `kill -HUP <pid of serve>` makes `serve` read its config file again, with the checks `check` runs and the environment it started with ([#17](https://github.com/dbabi/agent-gateway/issues/17)). It first [reopens the audit log](#audit_log).
 Run `check` on the new file first: a reload that fails is refused.
 
-- A reload applies `sessions`, `session_requests` and `session_conns` to every session, `policy`, `proxy.allow`, and the caps `max_body_bytes`, `max_reply_bytes`, `max_bodies`, `body_timeout_s` and `proxy_idle_s`.
+- A reload applies `sessions`, with the `policy` each names, `session_requests` and `session_conns` to every session, `policy`, `proxy.allow`, and the caps `max_body_bytes`, `max_reply_bytes`, `max_bodies`, `body_timeout_s` and `proxy_idle_s`.
 - They apply to the requests, tunnels and sessions that start after it. A request or stream in flight keeps the caps it started with, its reply cap included. A tunnel open stays open, with its idle timeout, even if the reload took its entry off `proxy.allow`.
-- The policy applies to every request whose body is in after the reload, one that began before it too: the policy plays no part once a request is forwarded, and a body that trickles in for up to `body_timeout_s` would otherwise be checked under the policy the reload replaced.
+- The policy, a session's own of [`policies`](#policies) too, applies to every request whose body is in after the reload, one that began before it too: the policy plays no part once a request is forwarded, and a body that trickles in for up to `body_timeout_s` would otherwise be checked under the policy the reload replaced.
 - A session's requests and tunnels in flight count against its new `session_requests` and `session_conns`: a lower cap holds back new ones until enough of them end.
 - The sessions the admin socket added stay, with their own sockets, and so do the tombs.
-- A config session that the file still holds, with the same key and canaries, stays as it is. One whose canaries change and whose key stays is served on: its key still works, what it has in flight counts against its caps, and the canaries the file drops stay in a tomb.
+- A config session that the file still holds, with the same key, canaries and policy, stays as it is. One whose canaries or policy change and whose key stays is served on: its key still works, under the policy the file names now, what it has in flight counts against its caps, and the canaries the file drops stay in a tomb.
 - One that the file drops, or gives a new key, ends, as a revoke ends an added session: its old key is refused at once, and its tomb keeps its values taken, and forbidden in the audit log, for an hour. A request of the old key whose body is still coming is refused once the body is in, with 401 `session`. On a shared listener, its streams and tunnels in flight run on: for a leaked key, restart `serve` too ([FAQ](FAQ.md#what-if-an-agent-leaks-its-session-key)).
-- Everything else needs a restart: `listen`, `proxy_listen`, `socket_mode`, `audit_log`, `audit_max_bytes`, `audit_keep`, `upstreams` (a new key in a `key_file` too), `unsafe_test_hosts`, `deny_prefixes`, `proxy.nat64_prefixes`, `proxy.require_session`, `admin_listen`, `admin_uids`, `session_dir`, `relay_uids`, `caps.max_conns` and `caps.session_sockets_conns`.
+- Everything else needs a restart: `listen`, `proxy_listen`, `socket_mode`, `audit_log`, `audit_max_bytes`, `audit_keep`, `upstreams` (a new key in a `key_file` too), `unsafe_test_hosts`, `deny_prefixes`, `proxy.nat64_prefixes`, `proxy.require_session`, `admin_listen`, `admin_uids`, `session_dir`, `relay_uids`, `caps.max_conns`, `caps.session_sockets_conns` and `policies`. A session the admin socket added keeps the policy it was added with, so a reload that changed a named policy would leave it the old one under the same name.
 
 A reload is all or nothing.
 A file that fails a check, that changes a field only a restart applies, or whose sessions use a name the admin socket added, or a value of an added session or a tomb, is refused whole, and the config before it stays.
@@ -114,7 +114,8 @@ Limits:
 | `admin_uids` | list of numbers | none: at least one is required with `admin_listen` | The uids that may use the admin socket |
 | `session_dir` | string | `""`: no session sockets | Where each session the admin socket adds gets [its own two sockets](#session-sockets-session_dir-and-relay_uids), which take only its key |
 | `relay_uids` | list of numbers | none: at least one is required with `session_dir` | The uids that may connect to a session socket |
-| `policy` | object | everything closed | What a request may use beyond the closed schemas |
+| `policy` | object | everything closed | What a request may use beyond the closed schemas: the default policy |
+| `policies` | object | `{}` | More [policies](#policies), by name. A session that names one gets it instead of `policy`. |
 | `caps` | object | see [caps](#caps) | Size, time and connection caps |
 | `proxy` | object | `{"allow": [], "require_session": true}` | The proxy's allowlist, and whether a CONNECT needs a session key |
 | `deny_prefixes` | list of strings | `[]` | More networks that no DNS answer may be in, such as `168.63.129.16/32`. See [`deny_prefixes`](#deny_prefixes). |
@@ -304,6 +305,7 @@ A session in the config file lives as long as the gateway runs. The [admin socke
 | `name` | string | none: required | A unique name. The audit log records it. |
 | `key` | string | none: required | The session key: 24 to 512 characters from `A-Z`, `a-z`, `0-9`, `_` and `-` |
 | `canaries` | list of strings | `[]` | More canaries, with the same rules as `key` |
+| `policy` | string | `""`: the default, `policy` | The name of one of [`policies`](#policies), which this session's requests get instead of `policy` |
 
 `agent-gateway mint` prints a new session key.
 It is 108 characters long: the fixed prefix `sk-ant-api03-`, 93 random characters from the system's secure random source, and a fixed `AA`.
@@ -315,6 +317,7 @@ So it looks like an Anthropic API key. An agent takes it for one, and stock secr
 | Each key and canary is 24 to 512 URL-safe characters | `config: sessions: session agent-1: value 1 is not 24 to 512 URL-safe characters (mint one with agent-gateway mint)`. Value 0 is the key, value 1 is the first canary, and so on. |
 | No key or canary appears twice, in any session | `config: sessions: session agent-2: value 0 is used twice` |
 | No key or canary equals a real key | `config: session agent-1: a real upstream key used as a session value` |
+| A `policy` names an entry of `policies` | `config: sessions: session agent-1: policy "serch" is not in policies` |
 
 ### How an agent sends its key
 
@@ -372,7 +375,7 @@ Every reply has `"ok"`. An error reply also has `"error"`, which names a session
 | Request | Reply |
 |---|---|
 | `{"op":"hello"}` | `{"features":["admin","body_shares","own_addrs"],"ok":true,"proto":1,"test_hosts":0,"version":"dev"}`. `features` lists what this gateway offers: the admin socket, a share of the body slots for each session (#29) and the refusal of the box's own addresses (#83), then `session_sockets` (#82) when `session_dir` is set, and last `deny_bounds` (#97) when `audit_max_bytes` is set too. `test_hosts` counts the `unsafe_test_hosts` names, so a caller can refuse a test gateway. |
-| `{"op":"session.add","name":"wp-0123456789ab","key":"<key>","canaries":[],"ttl_s":0}` | `{"ok":true}`. `canaries` and `ttl_s` may be left out. The same name with the same key and canaries again gets `{"ok":true}` too, and changes nothing, its expiry included. With `session_dir`, the ack comes once the session's two [sockets](#session-sockets-session_dir-and-relay_uids) listen. |
+| `{"op":"session.add","name":"wp-0123456789ab","key":"<key>","canaries":[],"ttl_s":0,"policy":"search"}` | `{"ok":true}`. `canaries`, `ttl_s` and `policy` may be left out. `policy` names one of [`policies`](#policies), which the session's requests then get; without it, they get `policy`. The same name with the same key, canaries and policy again gets `{"ok":true}` too, and changes nothing, its expiry included. With `session_dir`, the ack comes once the session's two [sockets](#session-sockets-session_dir-and-relay_uids) listen. |
 | `{"op":"session.revoke","name":"wp-0123456789ab"}` | `{"ok":true}`, also for a name that is unknown or already ended |
 | `{"op":"session.list"}` | `{"ok":true,"sessions":[{"expires":"2026-12-01T00:00:00.000Z","name":"t-1"},{"name":"wp-0123456789ab"}]}`: the live sessions the admin socket added, sorted by name, with `expires` only for one with a TTL. Never a key, a canary or an ended session. `[]` when there are none. |
 
@@ -384,8 +387,9 @@ The caller picks the key. warmpool mints its own in the same shape as `agent-gat
 | `unknown op` | `op` is none of the four |
 | `the gateway is stopping` | `serve` is shutting down |
 | `ttl_s: want 0 (no expiry) to 2592000` | `ttl_s` is below 0 or past 30 days |
+| `policy: want the name of one of the config's policies` | `policy` names no entry of [`policies`](#policies). The reply does not quote it. |
 | `a session name is 1 to 48 of a-z, 0-9 and -` | The name breaks `^[a-z0-9-]{1,48}$` |
-| `session wp-1: the name is taken` | A live session has that name, with another key or other canaries, or the name is in the config file. A name whose TTL ran out stays taken until the sweep a second later ends it. |
+| `session wp-1: the name is taken` | A live session has that name, with another key, other canaries or another policy (or none where it has one), or the name is in the config file. A name whose TTL ran out stays taken until the sweep a second later ends it. To change a session's policy, revoke it and add it again with a new key and new canaries: the old ones stay taken while its [tomb](#ttl-revoke-and-tombs) lasts. |
 | `session wp-1: value 0 is not 24 to 512 URL-safe characters (mint one with agent-gateway mint)` | A key or canary breaks the [sessions](#sessions) rule |
 | `session wp-1: value 1 is used twice` | The value is used twice in the request, or a live session or a tomb holds it (see below) |
 | `session wp-1: value 0 is a real upstream key` | The value is an upstream's real key |
@@ -406,7 +410,7 @@ The caller picks the key. warmpool mints its own in the same shape as `agent-gat
 
 | Record | When |
 |---|---|
-| `{"session":"wp-0123456789ab","ttl_s":0,"type":"session_add","uid":0}` | A new session. A repeated add writes none, so a caller that adds everything again after it reconnects writes nothing. |
+| `{"session":"wp-0123456789ab","ttl_s":0,"type":"session_add","uid":0}` | A new session. A repeated add writes none, so a caller that adds everything again after it reconnects writes nothing. An add that names a policy also has `policy`, its name: `"policy":"search"`. |
 | `{"session":"wp-0123456789ab","type":"session_revoke","uid":0}` | A revoke that ended a session |
 | `{"session":"t-1","type":"session_expire"}` | The sweep ended a session whose TTL ran out |
 
@@ -493,7 +497,7 @@ A session's two sockets share two quotas on the records they write ([#97](https:
 
 ## `policy`
 
-One policy applies to every session.
+`policy` is the default policy: every session that names none of its own gets it. [`policies`](#policies) names more.
 With no `policy` field, everything it can open stays closed: no server tools, no URL images or documents, no MCP servers, the built-in model list and the built-in betas.
 
 | Field | Type | Default | What it opens |
@@ -592,6 +596,36 @@ It knows a built-in list, `Betas` in [internal/schema/schema.go](../../internal/
 - `extra_betas` applies to Anthropic only. On a request to `/openai`, the only `OpenAI-Beta` value the gateway forwards is `responses=experimental`.
 
 The other vendor's beta header is dropped: a request to `/openai` sends OpenAI no `anthropic-beta`, and a request to `/anthropic` sends Anthropic no `OpenAI-Beta`.
+
+## `policies`
+
+`policies` names more policies, so one agent can use a server tool while another cannot ([#16](https://github.com/dbabi/agent-gateway/issues/16)).
+A session that names one gets it instead of `policy`: a session in the config file by its [`policy`](#sessions) field, and a session the admin socket adds by `policy` in its [`session.add`](#calls-and-replies).
+Every other session gets `policy`.
+
+```json
+"policy": {},
+"policies": {"search": {"server_tools": ["web_search"]}},
+"sessions": [
+  {"name": "agent-1", "key": "<agent-gateway mint>"},
+  {"name": "agent-2", "key": "<agent-gateway mint>", "policy": "search"}
+]
+```
+
+Here `agent-2` may use web search, and `agent-1` gets 403 `server_tool` for it.
+
+- Each entry has the fields of [`policy`](#policy), with the same defaults and checks. An error names the entry, as in `config: policies.search.server_tools: "web_crawl": want one of ...`.
+- A named policy is whole: it takes nothing from `policy`. A field it leaves out stays closed, or keeps its built-in value, whatever `policy` sets. So with `policy.models` set, a named policy without `models` gets the built-in model list.
+- It picks the betas too: a session whose policy opens `web_fetch` may send `web-fetch-2025-09-10`, and the others get 400 `beta_header` for it.
+- A policy covers the model API only. The proxy's allowlist and the caps are the same for every session.
+- A session keeps its policy for its life. To change an added session's, revoke it and add it again with a new key and new canaries: the old ones stay taken while its [tomb](#ttl-revoke-and-tombs) lasts. To change a config session's, edit its `policy` in the file and [reload](#reload-on-sighup). To change a policy itself, edit the file and restart: a reload refuses a change to `policies`.
+- `check` does not warn about a policy that no session names: the admin socket may name it later.
+
+| Rule | Error |
+|---|---|
+| Each entry has a name. `""` would be the default's. | `config: policies: each policy needs a name` |
+| A session's `policy` names an entry | `config: sessions: session agent-2: policy "serch" is not in policies` |
+| An entry holds only the fields of `policy` | `config: json: unknown field "server_tool"` |
 
 ## `caps`
 

@@ -1,0 +1,36 @@
+# The merge of origin/main fa0b17b (#106) into issue-11-ci 55a598e, before its commit.
+# go1.26.11 darwin/arm64, load averages 19.62 26.02 25.20 at the start.
+
+# scripts/check.sh > out 2>&1; echo $?   (exit 0; no pipe, so the exit status is the script's)
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	17.948s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	2.928s
+ok  	github.com/dbabi/agent-gateway/internal/audit	3.380s
+ok  	github.com/dbabi/agent-gateway/internal/canary	6.203s
+ok  	github.com/dbabi/agent-gateway/internal/config	1.913s
+ok  	github.com/dbabi/agent-gateway/internal/egress	13.628s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	42.294s
+ok  	github.com/dbabi/agent-gateway/internal/schema	8.004s
+ok  	github.com/dbabi/agent-gateway/internal/session	2.044s
+shellcheck: ok
+
+# GOPROXY=file://$(go env GOMODCACHE)/cache/download go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+# exit 0, no output
+# GOOS=linux staticcheck ./...   (the same v0.8.2, go installed from the module cache into a temp GOBIN; staticcheck 2026.2.2 (0.8.2))
+# exit 0, no output
+# GOOS=linux go vet ./...
+# exit 0, no output
+
+# go test -list . ./...   (darwin)
+# 122 top-level tests, 9 fuzz tests and 8 benchmarks, in 9 packages; TestPeerUID (peer_linux_test.go) makes 123 on Linux.
+# The Test, Fuzz and Benchmark funcs are the union of both sides': every one of either side is here, and no other.
+
+# go test -run '^$' -fuzz '^FuzzSSEText$' -fuzztime 20s ./internal/gateway/
+fuzz: elapsed: 21s, execs: 1853469 (25745/sec), new interesting: 19 (total: 720)
+PASS
+# go test -run '^$' -fuzz '^FuzzUnescapeJSON$' -fuzztime 10s ./internal/gateway/
+fuzz: elapsed: 11s, execs: 612151 (43206/sec), new interesting: 30 (total: 267)
+PASS
+# FuzzSSEText's reference, sdkText, reads each event with the view's own deltaText, so it reads a Chat call's name as
+# main's #106 now does: only in a delta with no arguments text.

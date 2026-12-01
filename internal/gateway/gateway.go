@@ -61,7 +61,7 @@ var DefaultCaps = Caps{MaxBody: 32 << 20, MaxReply: 64 << 20, MaxBodies: 6, Body
 
 // Server is the model-API handler.
 type Server struct {
-	Policy    *schema.Policy
+	Policy    *schema.Policy // the default: a session's own policy (#16), if it has one, replaces it
 	Sessions  *session.Store
 	Upstreams map[string]Upstream // "anthropic", "openai"
 	Transport http.RoundTripper   // pinned dialing (egress.Dialer.Transport); tests use their own
@@ -136,11 +136,12 @@ func (s *Server) share(ss *session.Session) chan struct{} {
 	return ss.Share(max(n/2, 1))
 }
 
-// Reload makes c the caps of each request that starts after it, and p the policy of each request whose body is in
-// after it (#17): the policy plays no part once a request is forwarded, and read at the start, it would hold for a
-// body that trickles in for up to body_timeout_s after a reload that tightened it. A request in flight keeps the caps
-// it started with, its reply cap too, and gives a body slot it holds back to the slots it took it from, so for as long
-// as its body takes, a max_bodies that the reload lowered can leave more bodies in flight than it allows.
+// Reload makes c the caps of each request that starts after it, and p the default policy of each request whose body
+// is in after it (#17), as a session's own (#16) is that of the session its key finds then: the policy plays no part
+// once a request is forwarded, and read at the start, it would hold for a body that trickles in for up to
+// body_timeout_s after a reload that tightened it. A request in flight keeps the caps it started with, its reply cap
+// too, and gives a body slot it holds back to the slots it took it from, so for as long as its body takes, a
+// max_bodies that the reload lowered can leave more bodies in flight than it allows.
 func (s *Server) Reload(p *schema.Policy, c Caps) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -157,7 +158,7 @@ type req struct {
 	path    string
 	session *session.Session
 	own     *own           // the session's own socket the request came on, or nil on a shared listener
-	policy  *schema.Policy // the policy once the body is in
+	policy  *schema.Policy // the policy once the body is in: the session's own (#16), or the default
 	caps    Caps           // the caps at the request's start, which it keeps to its end
 	start   time.Time
 	read    bool // the body was read whole: only then may the connection serve another request
@@ -244,6 +245,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, o *own) {
 			s.mu.Lock()
 			q.policy = s.Policy
 			s.mu.Unlock()
+			// a session's own policy replaces the default (#16), as the session its key finds now has it: a reload
+			// may have given it another
+			if ss := s.Sessions.Find(k); ss != nil && ss.Policy != nil {
+				q.policy = ss.Policy
+			}
 			c, rj = schema.Validate(ep, body, q.policy)
 			slot = s.requestCanary(r, q.session, ep.Vendor, c.Body) // the costliest check, so within the slot too
 		}
@@ -354,10 +360,19 @@ func (s *Server) requestCanary(r *http.Request, ss *session.Session, vendor stri
 		return h
 	}
 	// the body as the vendor's JSON parser reads it (escapes such as \n decoded), and as a tool reads the tool-call
-	// arguments in it (decoded again)
-	for _, v := range unescapedViews(body) {
-		sc.Reset()
-		sc.Write(v)
+	// arguments in it (decoded again), as unescapedViews has them. A form decoded with escapes that leave the hex digits
+	// as they were has the hex view of the form before, which was read already.
+	for range 2 {
+		if bytes.IndexByte(body, '\\') < 0 {
+			break
+		}
+		var sameHex bool
+		if body, sameHex = unescape(body); sameHex {
+			sc.ResetHex()
+		} else {
+			sc.Reset()
+		}
+		sc.Write(body)
 		if h := sc.Hit(); h != "" {
 			return h
 		}
@@ -763,8 +778,10 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 	rc := http.NewResponseController(w)
 	rc.Flush()
 	// the joined text of the delta events, what the client reads once it joins them: as each event's JSON decodes it,
-	// for text, and decoded again (jm2, js2), as a tool reads partial_json and arguments, which are JSON
+	// for text, and decoded again (jm2, js2), as a tool reads partial_json and arguments, which are JSON. The tool
+	// decodes them joined, so an escape split between two deltas waits in unesc for the second (#12).
 	var joined sseText
+	var unesc unescaper
 	jm, js := newMatcher(key), q.session.Scanner()
 	jm2, js2 := newMatcher(key), q.session.Scanner()
 	us := q.session.Scanner() // the events that go out, JSON-unescaped
@@ -784,19 +801,19 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 			}
 			_, jfound := jm.feed(text)
 			js.Write(text)
-			txt := unescapeJSON(text)
+			txt := unesc.feed(text, end)
 			_, jfound2 := jm2.feed(txt)
 			js2.Write(txt)
-			// while the joined text ends in what could start the key, its events wait: the event that would
-			// complete it is cut, and the ones before it never reached the agent either. Only whole events go out,
-			// since the joined view reads an event only at its end: the rest of an event waits for it.
+			// while the joined text ends in what could start the key, or in an escape still open, its events wait: the
+			// event that would complete it is cut, and the ones before it never reached the agent either. Only whole
+			// events go out, since the joined view reads an event only at its end: the rest of an event waits for it.
 			pending = append(pending, out...)
 			e := min(joined.end-n, int64(len(pending)))
 			switch {
 			case end:
 				pending = append(pending, m.rest()...)
 				e = int64(len(pending)) // nothing can complete the key any more
-			case len(jm.tail) > 0 || len(jm2.tail) > 0:
+			case len(jm.tail) > 0 || len(jm2.tail) > 0 || len(unesc.open) > 0:
 				e = 0
 			}
 			// what goes out, as the client's JSON parser reads each event, delta or not (message_start, error), and

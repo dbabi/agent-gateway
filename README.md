@@ -10,8 +10,9 @@ gateway over a Unix socket or loopback. The gateway:
   cut before the agent sees it.
 - **enforces closed request schemas.** Every object in a Messages, Responses or Chat Completions request has a fixed
   set of allowed keys. URL images, URL PDFs, `mcp_servers`, `container`, `previous_response_id`, file ids and
-  vendor-side server tools (web search, web fetch, code execution, ...) are refused unless the policy allows them.
-  Unknown fields and betas get the vendor's own 400 wording, so Claude Code retries without them.
+  vendor-side server tools (web search, web fetch, code execution, ...) are refused unless the policy allows them. A
+  session may name a policy of its own, so one agent can search the web while another cannot. Unknown fields and betas
+  get the vendor's own 400 wording, so Claude Code retries without them.
 - **caps sizes and connections.** It caps body bytes (as sent and gunzipped), JSON depth and value count, reply bytes,
   body read time, bodies checked at once, connections per listener and across all session sockets, and in-flight
   requests and tunnels per session.
@@ -91,7 +92,7 @@ Every command and its output are under [results/](results/).
 | Claude Code 2.1.332 and Codex 0.172.0, unmodified, each run a turn with a tool call through the gateway against a stand-in that checks the injected key | both exit 0. All 4 upstream requests carried the real key (checked by fingerprint), and none the other vendor's auth header. The script now also fails if the stand-in saw the placeholder in any request ([#71](https://github.com/dbabi/agent-gateway/issues/71)), a check these runs predate. Claude Code sent 4 unknown betas, got the vendor-style 400 for each, and retried without them. | [results/e2e-cli/](results/e2e-cli/), [results/harness/placeholder-check/](results/harness/placeholder-check/) |
 | The same CLIs' request shapes, scrubbed of text | replay corpus of 4 requests, checked against the default policy on every `go test` | [internal/schema/testdata/replay/](internal/schema/testdata/replay/) |
 | Docker quickstart in a Lima VM (Ubuntu 24.04, Docker 29.1.3): Claude Code in a `--network none` container | exit 0 in 0.73 s for a tool turn. Proxy: allowlisted host 200, unlisted 403, LLM vendor 403, no session key 407. Direct egress fails (curl exit 6). Canary in a prompt 403, URL image 403. This run predates the SNI check (#36), which changed the proxy probes, and the stand-in's own image (#69), so it is due a re-run. | [results/docker-quickstart/](results/docker-quickstart/) |
-| Gateway overhead and scan cost (`go test -bench`, M5 Pro, a host shared with other agents' builds and VMs, so treat these times as upper bounds) | a small request, at load average 36 to 63: 211 to 302 µs through the gateway vs 104 to 172 µs straight to the stand-in, so about 0.1 ms added. Request checks (schema plus canary scans), at load 57 to 69, on a body that still holds an escape after one JSON decode and so gets a third scan ([#32](https://github.com/dbabi/agent-gateway/issues/32)): 0.22 to 0.29 ms for 8 KiB, 23 to 31 ms for 1 MiB, 0.35 to 0.61 s for 16 MiB (28.7 to 49.8 MB/s). One pass over the bytes for every canary and view made them 3.7 to 4.4 times as fast ([#10](https://github.com/dbabi/agent-gateway/issues/10)); the schema check now takes as long as the scans (see STATUS.md). | [results/bench/](results/bench/), [results/canary/one-pass/bench.txt](results/canary/one-pass/bench.txt) |
+| Gateway overhead and scan cost (`go test -bench`, M5 Pro, a host shared with other agents' builds and VMs, so treat these times as upper bounds) | a small request, at load average 36 to 63: 211 to 302 µs through the gateway vs 104 to 172 µs straight to the stand-in, so about 0.1 ms added. Request checks (schema plus canary scans), at load 14 to 21, on a body that still holds an escape after one JSON decode and so gets a third scan ([#32](https://github.com/dbabi/agent-gateway/issues/32)): 41 to 44 µs for 8 KiB, 3.2 to 3.4 ms for 1 MiB, 47 to 53 ms for 16 MiB (330 to 366 MB/s, past the 200 MB/s that [#10](https://github.com/dbabi/agent-gateway/issues/10) asks for). That is 4.4 to 5.9 times as fast as before (62.5 to 74.9 MB/s at load 10 to 19), since the JSON is decoded in one pass and each canary view reads the body in a loop of its own. | [results/bench/](results/bench/), [results/canary/speed/](results/canary/speed/) |
 
 The first e2e run found that Codex 0.172 sends `{"type":"tool_search","execution":"client"}`, a search Codex runs
 itself over its own deferred tools. The gateway now admits exactly that shape. A server-run `tool_search` is still
@@ -112,8 +113,10 @@ One JSON file. Unknown fields are refused, and real keys never go in it: each up
     "anthropic": {"key_env": "ANTHROPIC_API_KEY"},
     "openai": {"key_file": "/run/secrets/openai"}
   },
-  "sessions": [{"name": "agent-1", "key": "<agent-gateway mint>", "canaries": ["<a decoy GITHUB_TOKEN>"]}],
+  "sessions": [{"name": "agent-1", "key": "<agent-gateway mint>", "canaries": ["<a decoy GITHUB_TOKEN>"]},
+               {"name": "agent-2", "key": "<agent-gateway mint>", "policy": "search"}],
   "policy": {"server_tools": [], "url_images": false, "url_documents": false, "mcp_servers": false},
+  "policies": {"search": {"server_tools": ["web_search"]}},
   "caps": {"max_body_bytes": 33554432, "max_reply_bytes": 67108864, "session_requests": 8, "session_conns": 32},
   "proxy": {"allow": ["registry.npmjs.org:443", "pypi.org:443", "files.pythonhosted.org:443"]}
 }
@@ -123,16 +126,20 @@ A listener must be a Unix socket or a loopback IP literal. The config refuses `0
 `localhost` (what a name resolves to is not the config's to decide). `unsafe_test_hosts` maps names to loopback for
 stand-in upstreams in tests. Never use it in production.
 
-`SIGHUP` reloads the file: its sessions, policy, proxy allowlist and caps but `max_conns` and
-`session_sockets_conns`, for what starts after it. Live streams and tunnels run on, and the sessions added over the
-admin socket stay. A file that fails a check, or changes anything else, is refused whole, and the old config stays
-([Configuration](docs/wiki/Configuration.md#reload-on-sighup)).
+`policy` is the default policy. `policies` names more, each a whole policy of its own, and a session that names one
+in `policy` gets it instead: above, `agent-2` may use web search and `agent-1` may not
+([Configuration](docs/wiki/Configuration.md#policies)).
+
+`SIGHUP` reloads the file: its sessions, the policy each names, the default policy, the proxy allowlist and the caps
+but `max_conns` and `session_sockets_conns`, for what starts after it. Live streams and tunnels run on, and the
+sessions added over the admin socket stay. A file that fails a check, or changes anything else, `policies` too, is
+refused whole, and the old config stays ([Configuration](docs/wiki/Configuration.md#reload-on-sighup)).
 
 `"admin_listen": "unix:/path"` with `"admin_uids": [0]` adds the admin socket (mode 0600 always), where a caller whose
-uid is listed adds, revokes and lists sessions, one JSON line each way; with it, `listen` and `sessions` may be empty
-([Configuration](docs/wiki/Configuration.md#the-admin-socket)). `"session_dir": "/run/agent-gateway/s"` with
-`"relay_uids": [0]` gives each session added there `<session_dir>/<name>/gw.sock` and `proxy.sock`, which take only
-that session's key, from those uids
+uid is listed adds, revokes and lists sessions, one JSON line each way, and an add may name one of `policies`; with it,
+`listen` and `sessions` may be empty ([Configuration](docs/wiki/Configuration.md#the-admin-socket)).
+`"session_dir": "/run/agent-gateway/s"` with `"relay_uids": [0]` gives each session added there
+`<session_dir>/<name>/gw.sock` and `proxy.sock`, which take only that session's key, from those uids
 ([Configuration](docs/wiki/Configuration.md#session-sockets-session_dir-and-relay_uids)).
 
 Endpoints: `POST /anthropic/v1/messages[?beta=true]`, `POST /anthropic/v1/messages/count_tokens`,

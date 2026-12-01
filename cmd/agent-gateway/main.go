@@ -325,9 +325,10 @@ wait:
 
 // reload reads cur's file again, on SIGHUP (#17), and applies its sessions, their caps, its proxy allowlist and its
 // other caps to the requests, tunnels and sessions that start after it, while those in flight keep their own, and its
-// policy to every request whose body is in after it. The sessions the admin socket added stay. A file that fails a
-// check, or that changes anything else, which only a restart applies, is refused whole, and cur stays. It returns the
-// config in force, whose Sessions is still the store that serves.
+// default policy, and the one each session names (#16), to every request whose body is in after it. The sessions the
+// admin socket added stay, with the policy each was added with. A file that fails a check, or that changes anything
+// else, which only a restart applies, policies too, is refused whole, and cur stays. It returns the config in force,
+// whose Sessions is still the store that serves.
 func reload(cur *config.Config, al *audit.Log, gw *gateway.Server, proxies []*egress.Proxy) *config.Config {
 	n, err := config.Load(cur.Path, os.Getenv)
 	if err == nil {
