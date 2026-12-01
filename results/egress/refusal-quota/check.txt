@@ -37,3 +37,17 @@ ok  	github.com/dbabi/agent-gateway/internal/gateway	33.945s
 ok  	github.com/dbabi/agent-gateway/internal/schema	12.098s
 ok  	github.com/dbabi/agent-gateway/internal/session	6.407s
 shellcheck: ok
+
+# again after the merge with #97's canary change: scripts/check.sh > out 2>&1; echo $?   (exit 0; load averages 15.97 21.01 23.99 at the start)
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	18.381s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.724s
+ok  	github.com/dbabi/agent-gateway/internal/audit	3.115s
+ok  	github.com/dbabi/agent-gateway/internal/canary	4.088s
+ok  	github.com/dbabi/agent-gateway/internal/config	2.718s
+ok  	github.com/dbabi/agent-gateway/internal/egress	13.882s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	27.436s
+ok  	github.com/dbabi/agent-gateway/internal/schema	8.724s
+ok  	github.com/dbabi/agent-gateway/internal/session	3.587s
+shellcheck: ok
