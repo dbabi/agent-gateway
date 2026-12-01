@@ -1,0 +1,230 @@
+# #12 after the rebase onto origin/main 66ba12b (#97 and #98): the regression tests run again on 66ba12b's code
+# (before), on each of the nine mutants of the branch's two commits, and on the branch head (after).
+# d183c3e and 294cbca, the two commits before the rebase, are 9d491a8 and 467abee after it: views.go and
+# views_test.go are the same in each pair, and the rest of internal/gateway differs only by #97's and #98's changes.
+# before: internal/gateway/views.go, gateway.go and views_test.go as at 66ba12b (git show), through go test -overlay,
+# with 467abee's gateway_test.go. 467abee's TestSSEText case needs the new unescaper, so views_test.go is 66ba12b's:
+# nocarry and namealways run 467abee's TestSSEText against the old decode and the old names. The clean streams with
+# a split escape pass on 66ba12b, which holds nothing: they catch a hold that cuts or never lets go (mutA, mutB).
+# Each mutant replaces one file of 467abee through go test -overlay, with a copy made by perl in /tmp; the working
+# tree is never touched:
+#   nocarry (views.go): feed never keeps an escape open, so each read's text is decoded alone, as on 66ba12b
+#   nohold (gateway.go): an open escape holds no event
+#   noparity (views.go): a backslash that ends a \\ counts as an open escape too
+#   short (views.go): the search for an open escape is one byte short, so a "\u" and three hex digits is missed
+#   nolast (views.go): an escape still open at the stream's end is never decoded
+#   mutA (gateway.go): an open escape cuts the stream as reflect
+#   mutB (gateway.go): once an escape was open, every event waits for the stream's end
+#   namealways (views.go): a Chat call's name counts beside its arguments too, as on 66ba12b
+#   namenever (views.go): no Chat call's name counts
+# Only the lines of failing cases are kept, sorted (a Logf line is a passing case's), and the audit log a failed count
+# prints is left out. Verdicts: before fails (25 cases and the alert count), each mutant fails, after passes.
+# Also on 467abee: scripts/check.sh exit 0, staticcheck v0.8.2 exit 0 with no finding, and scripts/e2e-cli.sh PASS
+# under sandbox-exec with a profile that denies every connection but loopback, with CLAUDE= and CODEX= naming the
+# pinned binaries (DECISIONS 16) and GW_PORT=18320 PROXY_PORT=18321 UP_PORT=18329: results/e2e-cli/20261201T074143Z/.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages about 21 to 25 (a host shared with other agents' builds), run at
+# 2026-12-01T07:37Z. Fake keys only; the tests report counts and outcomes, never the bytes.
+
+== before: 66ba12b's code
+# go test -race -count=1 -overlay before.json -run 'TestSSEText$|TestReplyChecks$|TestUnescapeJSON$' ./internal/gateway/
+exit 1
+gateway_test.go:1745: chat-namedargs-decoy-stream: cut false, and 20 bytes of the secret in a row reached the agent
+gateway_test.go:1745: chat-namedargs-key-stream: cut false, and 41 bytes of the secret in a row reached the agent
+gateway_test.go:1745: chat-namedcallargs-key-stream: cut false, and 41 bytes of the secret in a row reached the agent
+gateway_test.go:1996: a canary with \n in its middle, cut after the escape's byte 1 between two partial_json deltas: cut false, 392 bytes reached the agent, 54 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: a canary with \u002d for its first '-', cut after the escape's byte 1 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: a canary with \u002d for its first '-', cut after the escape's byte 2 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: a canary with \u002d for its first '-', cut after the escape's byte 3 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: a canary with \u002d for its first '-', cut after the escape's byte 4 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: a canary with \u002d for its first '-', cut after the escape's byte 5 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: a canary with \u0073 for its first byte, cut after the escape's byte 1 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: a canary with \u0073 for its first byte, cut after the escape's byte 2 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: a canary with \u0073 for its first byte, cut after the escape's byte 3 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: a canary with \u0073 for its first byte, cut after the escape's byte 4 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: a canary with \u0073 for its first byte, cut after the escape's byte 5 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: the real key with \n in its middle, cut after the escape's byte 1 between two partial_json deltas: cut false, 387 bytes reached the agent, 52 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:1996: the real key with \u002d for its first '-', cut after the escape's byte 1 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:1996: the real key with \u002d for its first '-', cut after the escape's byte 2 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:1996: the real key with \u002d for its first '-', cut after the escape's byte 3 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:1996: the real key with \u002d for its first '-', cut after the escape's byte 4 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:1996: the real key with \u002d for its first '-', cut after the escape's byte 5 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:1996: the real key with \u0073 for its first byte, cut after the escape's byte 1 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:1996: the real key with \u0073 for its first byte, cut after the escape's byte 2 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:1996: the real key with \u0073 for its first byte, cut after the escape's byte 3 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:1996: the real key with \u0073 for its first byte, cut after the escape's byte 4 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:1996: the real key with \u0073 for its first byte, cut after the escape's byte 5 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:2079: 20 alerts, want 23: (the audit log it prints is left out)
+--- FAIL: TestReplyChecks (4.69s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	5.095s
+FAIL
+
+== nocarry
+# go test -race -count=1 -overlay nocarry.json -run 'TestSSEText$|TestReplyChecks$|TestUnescapeJSON$' ./internal/gateway/
+exit 1
+gateway_test.go:1996: a canary with \n in its middle, cut after the escape's byte 1 between two partial_json deltas: cut false, 392 bytes reached the agent, 54 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: a canary with \u002d for its first '-', cut after the escape's byte 1 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: a canary with \u002d for its first '-', cut after the escape's byte 2 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: a canary with \u002d for its first '-', cut after the escape's byte 3 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: a canary with \u002d for its first '-', cut after the escape's byte 4 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: a canary with \u002d for its first '-', cut after the escape's byte 5 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: a canary with \u0073 for its first byte, cut after the escape's byte 1 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: a canary with \u0073 for its first byte, cut after the escape's byte 2 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: a canary with \u0073 for its first byte, cut after the escape's byte 3 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: a canary with \u0073 for its first byte, cut after the escape's byte 4 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: a canary with \u0073 for its first byte, cut after the escape's byte 5 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: the real key with \n in its middle, cut after the escape's byte 1 between two partial_json deltas: cut false, 387 bytes reached the agent, 52 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:1996: the real key with \u002d for its first '-', cut after the escape's byte 1 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:1996: the real key with \u002d for its first '-', cut after the escape's byte 2 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:1996: the real key with \u002d for its first '-', cut after the escape's byte 3 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:1996: the real key with \u002d for its first '-', cut after the escape's byte 4 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:1996: the real key with \u002d for its first '-', cut after the escape's byte 5 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:1996: the real key with \u0073 for its first byte, cut after the escape's byte 1 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:1996: the real key with \u0073 for its first byte, cut after the escape's byte 2 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:1996: the real key with \u0073 for its first byte, cut after the escape's byte 3 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:1996: the real key with \u0073 for its first byte, cut after the escape's byte 4 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:1996: the real key with \u0073 for its first byte, cut after the escape's byte 5 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row, outcome ok, want reflect
+views_test.go:151: cut between two deltas after byte 20, in reads of 1: not decoded as the whole is; the key whole false, the decoy true
+--- FAIL: TestReplyChecks (4.59s)
+--- FAIL: TestSSEText (0.09s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	5.250s
+FAIL
+
+== nohold
+# go test -race -count=1 -overlay nohold.json -run 'TestSSEText$|TestReplyChecks$|TestUnescapeJSON$' ./internal/gateway/
+exit 1
+gateway_test.go:1996: a canary with \u0073 for its first byte, cut after the escape's byte 1 between two partial_json deltas: cut true, 151 bytes reached the agent, 2 of the secret's in a row, outcome canary_reply, want canary_reply
+gateway_test.go:1996: a canary with \u0073 for its first byte, cut after the escape's byte 2 between two partial_json deltas: cut true, 152 bytes reached the agent, 2 of the secret's in a row, outcome canary_reply, want canary_reply
+gateway_test.go:1996: a canary with \u0073 for its first byte, cut after the escape's byte 3 between two partial_json deltas: cut true, 153 bytes reached the agent, 2 of the secret's in a row, outcome canary_reply, want canary_reply
+gateway_test.go:1996: a canary with \u0073 for its first byte, cut after the escape's byte 4 between two partial_json deltas: cut true, 154 bytes reached the agent, 2 of the secret's in a row, outcome canary_reply, want canary_reply
+gateway_test.go:1996: the real key with \u0073 for its first byte, cut after the escape's byte 1 between two partial_json deltas: cut true, 151 bytes reached the agent, 2 of the secret's in a row, outcome reflect, want reflect
+gateway_test.go:1996: the real key with \u0073 for its first byte, cut after the escape's byte 2 between two partial_json deltas: cut true, 152 bytes reached the agent, 2 of the secret's in a row, outcome reflect, want reflect
+gateway_test.go:1996: the real key with \u0073 for its first byte, cut after the escape's byte 3 between two partial_json deltas: cut true, 153 bytes reached the agent, 2 of the secret's in a row, outcome reflect, want reflect
+gateway_test.go:1996: the real key with \u0073 for its first byte, cut after the escape's byte 4 between two partial_json deltas: cut true, 154 bytes reached the agent, 2 of the secret's in a row, outcome reflect, want reflect
+--- FAIL: TestReplyChecks (3.79s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	4.587s
+FAIL
+
+== noparity
+# go test -race -count=1 -overlay noparity.json -run 'TestSSEText$|TestReplyChecks$|TestUnescapeJSON$' ./internal/gateway/
+exit 1
+views_test.go:151: cut between two deltas after byte 171, in reads of 1: not decoded as the whole is; the key whole true, the decoy true
+--- FAIL: TestSSEText (0.16s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	4.854s
+FAIL
+
+== short
+# go test -race -count=1 -overlay short.json -run 'TestSSEText$|TestReplyChecks$|TestUnescapeJSON$' ./internal/gateway/
+exit 1
+gateway_test.go:1996: a canary with \u002d for its first '-', cut after the escape's byte 5 between two partial_json deltas: cut false, 395 bytes reached the agent, 105 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: a canary with \u0073 for its first byte, cut after the escape's byte 5 between two partial_json deltas: cut false, 395 bytes reached the agent, 107 of the secret's in a row, outcome ok, want canary_reply
+gateway_test.go:1996: the real key with \u002d for its first '-', cut after the escape's byte 5 between two partial_json deltas: cut false, 390 bytes reached the agent, 100 of the secret's in a row, outcome ok, want reflect
+gateway_test.go:1996: the real key with \u0073 for its first byte, cut after the escape's byte 5 between two partial_json deltas: cut false, 390 bytes reached the agent, 102 of the secret's in a row, outcome ok, want reflect
+views_test.go:151: cut between two deltas after byte 24, in reads of 1: not decoded as the whole is; the key whole false, the decoy true
+--- FAIL: TestReplyChecks (4.53s)
+--- FAIL: TestSSEText (0.11s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	5.286s
+FAIL
+
+== nolast
+# go test -race -count=1 -overlay nolast.json -run 'TestSSEText$|TestReplyChecks$|TestUnescapeJSON$' ./internal/gateway/
+exit 1
+views_test.go:151: cut between two deltas after byte 1, in reads of 1: not decoded as the whole is; the key whole true, the decoy true
+--- FAIL: TestSSEText (0.08s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	5.077s
+FAIL
+
+== mutA
+# go test -race -count=1 -overlay mutA.json -run 'TestSSEText$|TestReplyChecks$|TestUnescapeJSON$' ./internal/gateway/
+exit 1
+gateway_test.go:1996: a canary with \n in its middle, cut after the escape's byte 1 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:1996: a canary with \u002d for its first '-', cut after the escape's byte 1 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:1996: a canary with \u002d for its first '-', cut after the escape's byte 2 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:1996: a canary with \u002d for its first '-', cut after the escape's byte 3 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:1996: a canary with \u002d for its first '-', cut after the escape's byte 4 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:1996: a canary with \u002d for its first '-', cut after the escape's byte 5 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:1996: a canary with \u0073 for its first byte, cut after the escape's byte 1 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:1996: a canary with \u0073 for its first byte, cut after the escape's byte 2 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:1996: a canary with \u0073 for its first byte, cut after the escape's byte 3 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:1996: a canary with \u0073 for its first byte, cut after the escape's byte 4 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:1996: a canary with \u0073 for its first byte, cut after the escape's byte 5 between two partial_json deltas: cut true, 0 bytes reached the agent, 0 of the secret's in a row, outcome reflect, want canary_reply
+gateway_test.go:2038: a clean stream with \n split after its byte 1 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:2038: a clean stream with \n split after its byte 1 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:2038: a clean stream with \u0041 split after its byte 1 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:2038: a clean stream with \u0041 split after its byte 1 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:2038: a clean stream with \u0041 split after its byte 2 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:2038: a clean stream with \u0041 split after its byte 2 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:2038: a clean stream with \u0041 split after its byte 3 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:2038: a clean stream with \u0041 split after its byte 3 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:2038: a clean stream with \u0041 split after its byte 4 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:2038: a clean stream with \u0041 split after its byte 4 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:2038: a clean stream with \u0041 split after its byte 5 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+gateway_test.go:2038: a clean stream with \u0041 split after its byte 5 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome reflect; want ok
+--- FAIL: TestReplyChecks (3.95s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	4.777s
+FAIL
+
+== mutB
+# go test -race -count=1 -overlay mutB.json -run 'TestSSEText$|TestReplyChecks$|TestUnescapeJSON$' ./internal/gateway/
+exit 1
+gateway_test.go:2038: a clean stream with \n split after its byte 1 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:2038: a clean stream with \n split after its byte 1 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:2038: a clean stream with \u0041 split after its byte 1 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:2038: a clean stream with \u0041 split after its byte 1 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:2038: a clean stream with \u0041 split after its byte 2 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:2038: a clean stream with \u0041 split after its byte 2 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:2038: a clean stream with \u0041 split after its byte 3 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:2038: a clean stream with \u0041 split after its byte 3 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:2038: a clean stream with \u0041 split after its byte 4 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:2038: a clean stream with \u0041 split after its byte 4 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:2038: a clean stream with \u0041 split after its byte 5 between two Chat arguments deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+gateway_test.go:2038: a clean stream with \u0041 split after its byte 5 between two partial_json deltas: both deltas before the end false (unexpected EOF), then unexpected EOF, as sent false, outcome upstream_cut; want ok
+--- FAIL: TestReplyChecks (64.24s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	65.045s
+FAIL
+
+== namealways
+# go test -race -count=1 -overlay namealways.json -run 'TestSSEText$|TestReplyChecks$|TestUnescapeJSON$' ./internal/gateway/
+exit 1
+gateway_test.go:1745: chat-namedargs-decoy-stream: cut false, and 20 bytes of the secret in a row reached the agent
+gateway_test.go:1745: chat-namedargs-key-stream: cut false, and 41 bytes of the secret in a row reached the agent
+gateway_test.go:1745: chat-namedcallargs-key-stream: cut false, and 41 bytes of the secret in a row reached the agent
+gateway_test.go:2079: 20 alerts, want 23: (the audit log it prints is left out)
+views_test.go:89: CRLF, chunks of 1: "one {\"a\":two three four five six sevenx eight ninex ten", ""; want "one {\"a\":two three four five six seven eight nine ten", ""
+--- FAIL: TestReplyChecks (4.87s)
+--- FAIL: TestSSEText (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	5.519s
+FAIL
+
+== namenever
+# go test -race -count=1 -overlay namenever.json -run 'TestSSEText$|TestReplyChecks$|TestUnescapeJSON$' ./internal/gateway/
+exit 1
+gateway_test.go:1745: chat-callname-key-stream: cut false, and 41 bytes of the secret in a row reached the agent
+gateway_test.go:1745: chat-toolname-decoy-stream: cut false, and 20 bytes of the secret in a row reached the agent
+gateway_test.go:1745: chat-toolname-key-stream: cut false, and 41 bytes of the secret in a row reached the agent
+gateway_test.go:2079: 20 alerts, want 23: (the audit log it prints is left out)
+views_test.go:89: CR, chunks of 1: "one {\"a\":two three four five six eight ten", ""; want "one {\"a\":two three four five six seven eight nine ten", ""
+--- FAIL: TestReplyChecks (4.90s)
+--- FAIL: TestSSEText (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	5.594s
+FAIL
+
+== after: the branch head
+# go test -race -count=1 -v -run 'TestSSEText$|TestReplyChecks$|TestUnescapeJSON$' ./internal/gateway/
+exit 0
+#12 cut cases cut with nothing passed: 11 as reflect (the real key), 11 as canary_reply (a canary)
+clean streams with a split escape, both deltas before the end, as sent: 12 of 12
+--- PASS: TestReplyChecks (4.80s)
+--- PASS: TestUnescapeJSON (0.00s)
+--- PASS: TestSSEText (0.23s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	6.421s

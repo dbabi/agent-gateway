@@ -1,0 +1,46 @@
+# The review of #11, end to end: results/fuzz/review/bom-e2e.sh, the real Claude Code through the gateway to
+# bom-standin.go, which streams back the key the gateway injected, split across two text deltas, without and with a
+# BOM before the second delta's data line. Claude Code runs under sandbox-exec, which refuses every connection but to
+# loopback, and DNS. With one retry (CLAUDE_CODE_MAX_RETRIES=1), it falls back to a request with no stream after a
+# cut one, which the stand-in answers with "ok": so it exits 0 either way. Before, on 8ddaaf8's gateway, the BOM
+# passed the stream whole, with no alert, and Claude Code's output held the injected key; after, the gateway cut it.
+#
+#   CLAUDE=<claude.exe 2.1.333> results/fuzz/review/bom-e2e.sh <a copy of the tree>
+
+## before: the gateway of 8ddaaf8
+# Claude Code 2.1.333 (Claude Code), TREE's gateway from a copy
+# the injected key's fingerprint: b02d18dc
+
+## the second half's data line behind a BOM: no
+Claude Code exit 0 after 0 s; its output holds the injected key whole: no
+the stand-in's requests: 3, streamed: 2
+the gateway's llm_end records by outcome, and its alerts by reason:
+   1   llm_end ok
+   2   llm_end reflect
+   2   alert reflect
+
+## the second half's data line behind a BOM: yes
+Claude Code exit 0 after 0 s; its output holds the injected key whole: yes
+the stand-in's requests: 1, streamed: 1
+the gateway's llm_end records by outcome, and its alerts by reason:
+   1   llm_end ok
+
+## after: the gateway with the fix
+# Claude Code 2.1.333 (Claude Code), TREE's gateway from a copy
+# the injected key's fingerprint: db04aee8
+
+## the second half's data line behind a BOM: no
+Claude Code exit 0 after 2 s; its output holds the injected key whole: no
+the stand-in's requests: 3, streamed: 2
+the gateway's llm_end records by outcome, and its alerts by reason:
+   1   llm_end ok
+   2   llm_end reflect
+   2   alert reflect
+
+## the second half's data line behind a BOM: yes
+Claude Code exit 0 after 1 s; its output holds the injected key whole: no
+the stand-in's requests: 3, streamed: 2
+the gateway's llm_end records by outcome, and its alerts by reason:
+   2   llm_end event_lines
+   1   llm_end ok
+   2   alert event_lines

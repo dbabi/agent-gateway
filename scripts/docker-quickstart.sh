@@ -1,29 +1,54 @@
 #!/usr/bin/env bash
-# docker-quickstart.sh: the README quickstart, measured. Run inside the agent-gateway Lima VM (scripts/vm/lima.yaml),
-# where the repo is mounted read-only at /src:
+# docker-quickstart.sh: the README quickstart, measured. Run it inside the agent-gateway Lima VM (scripts/vm/lima.yaml),
+# where the repo is mounted read-only at /src, or on a CI runner, as ci.yml's docker job does:
 #
 #   limactl shell agent-gateway bash /src/scripts/docker-quickstart.sh /tmp/agent-gateway-quickstart
+#   scripts/docker-quickstart.sh "$RUNNER_TEMP/docker-quickstart"
 #
 # It builds the gateway, stand-in and agent images, runs the gateway with the stand-in (fake-upstream, from the
 # Dockerfile's own stage for it) in its network namespace, then runs Claude Code in a --network none container whose
-# only ways out are the gateway's two sockets. Every key is fake and every request stays inside the VM.
+# only ways out are the gateway's two sockets. Every key is fake, and every probe and request stays inside the VM or
+# the runner.
 set -euo pipefail
 OUT=${1:?usage: docker-quickstart.sh OUTDIR}
 mkdir -p "$OUT"
 die() { echo "FAIL: $*" >&2; exit 1; }
-# the docker group is new in this login, so docker runs through sudo
+REAL_ANTHROPIC='' REAL_OPENAI='' SESSION='' # made below
+# scrub deletes every file in OUT that holds a key, so no key stays in the results, nor in CI's upload of them, and
+# fails if one did. It runs before the checks, and again at the exit, however the script ends: a step that fails after
+# Claude Code's output is written skips the checks.
+scrub() {
+  local f k held=0
+  for f in "$OUT"/*; do
+    for k in "$REAL_ANTHROPIC" "$REAL_OPENAI" "$SESSION"; do
+      if [ -n "$k" ] && grep -qsF -- "$k" "$f"; then rm -f "$f"; echo "FAIL: $f held a key value; it is deleted" >&2; held=1; break; fi
+    done
+  done
+  return $held
+}
+ROOT=$(cd "$(dirname "$0")/.." && pwd) # the repo: /src in the VM
+# docker runs through sudo only if this login can't reach the daemon: in the VM, the docker group is new in this login,
+# and a runner's user is in it already
+SUDO=()
+command docker info >/dev/null 2>&1 || SUDO=(sudo)
 # shellcheck disable=SC2032,SC2033
-docker() { command sudo docker "$@"; }
+docker() { command ${SUDO[@]+"${SUDO[@]}"} docker "$@"; }
 names=(agent-gateway-gw agent-gateway-up)
 cleanup() {
   docker rm -f "${names[@]}" >/dev/null 2>&1 || true
   docker volume rm agent-gateway-sock agent-gateway-audit agent-gateway-conf >/dev/null 2>&1 || true
 }
-trap cleanup EXIT
+finish() {
+  local rc=$?
+  scrub || rc=1
+  cleanup
+  exit "$rc"
+}
+trap finish EXIT
 cleanup
 
 SRC=$(mktemp -d /tmp/agent-gateway-src.XXXXXX)
-cp -r /src/go.mod /src/cmd /src/internal /src/Dockerfile /src/examples "$SRC"/
+cp -r "$ROOT/go.mod" "$ROOT/cmd" "$ROOT/internal" "$ROOT/Dockerfile" "$ROOT/examples" "$SRC"/
 t0=$(date +%s)
 docker build -q -t agent-gateway "$SRC" >/dev/null
 docker build -q --target fake-upstream -t agent-gateway-fake-upstream "$SRC" >/dev/null
@@ -87,13 +112,9 @@ set -e
 docker cp agent-gateway-gw:/var/lib/agent-gateway/audit.jsonl "$OUT/audit.jsonl"
 docker cp agent-gateway-gw:/var/lib/agent-gateway/upstream.jsonl "$OUT/upstream.jsonl"
 docker logs agent-gateway-gw >"$OUT/gateway.log" 2>&1
-command sudo chown "$(id -u):$(id -g)" "$OUT"/*
+command ${SUDO[@]+"${SUDO[@]}"} chown "$(id -u):$(id -g)" "$OUT"/* # docker cp through sudo writes as root
 docker run --rm agent-gateway version >"$OUT/version.txt"
-for f in "$OUT"/*; do
-  for k in "$REAL_ANTHROPIC" "$REAL_OPENAI" "$SESSION"; do
-    if grep -qF -- "$k" "$f"; then die "$f holds a key value"; fi
-  done
-done
+scrub || exit 1
 cat "$OUT/probes.out"
 want=$(printf '%s\n' "== TLS in a tunnel to the allowlisted stand-in (it names the host, so it passes; the stand-in is not TLS):" "200 000" \
   "== plain HTTP in a tunnel to the allowlisted stand-in (not TLS, so refused):" "200 403" "== a host not on the list:" "403 000" \

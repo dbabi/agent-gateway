@@ -1,0 +1,46 @@
+# Issue #11: a mutant of the code each new fuzz test fuzzes, applied to this branch's tree (base origin/main 66ba12b),
+# then that fuzz test for at most 60 s, as fuzz.yml runs it. Each was caught at its seeds, before any fuzzing, and
+# the input Go wrote was deleted. The inputs name the session keys {key} and {other}, so no key is in an input or a
+# message. The file was put back after each mutant. Apple M5 Pro, go1.26.11 darwin/arm64.
+#
+#   go test -run='^$' -fuzz='^<target>$' -fuzztime=60s ./<package>
+#
+== M1-line-lost-across-reads (internal/gateway/views.go): s.line = append(s.line, b[:i]...)  ->  s.line = append(s.line[:0], b[:i]...)
+--- FAIL: FuzzSSEText (0.26s)
+        views_test.go:118: "event: content_block_delta\r\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"one \"}}\r\n\r\n" cut at [0 2 16]: "", "", end 112; in one read "one ", "", end 112
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.502s
+== M2-surrogate-pair-skip (internal/gateway/views.go): i += 2 + n2  ->  i += 1 + n2
+--- FAIL: FuzzUnescapeJSON (0.20s)
+        views_test.go:70: "\\ud83d\\ude00 smile": the view is "😀0 smile", encoding/json reads "😀 smile"
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.446s
+== M3-slash-dropped (internal/gateway/views.go): out = append(out, b[i])
+		}  ->  if b[i] != '/' {
+				out = append(out, b[i])
+			}
+		}
+--- FAIL: FuzzUnescapeJSON (0.32s)
+        views_test.go:70: "a\\nb\\tc\\rd\\\"e\\\\f\\/g": the view is "a\nb\tc\rd\"e\\fg", encoding/json reads "a\nb\tc\rd\"e\\f/g"
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.929s
+== M4-keyless-connect (internal/egress/proxy.go): if s == nil && p.RequireSession {  ->  if s == nil && !p.RequireSession {
+--- FAIL: FuzzProxyHead (0.49s)
+        egress_test.go:1579: "CONNECT pub.example:443 HTTP/1.0\r\n\r\n": a 200, on s1's socket false
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.893s
+== M5-refusal-echoes-target (internal/egress/proxy.go): p.refuse(c, s, o, "", 403, "not_allowlisted", "")  ->  p.refuse(c, s, o, "", 403, "not_allowlisted", req.RequestURI)
+--- FAIL: FuzzProxyHead (0.41s)
+        egress_test.go:1583: "CONNECT 127.0.0.1:22 HTTP/1.1\r\nHost: 127.0.0.1:22\r\nProxy-Authorization: Bearer {key}\r\n\r\n": a 403 refusal with a code or what off the list
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.720s
+== M6-other-key-on-own-socket (internal/egress/proxy.go): if o != nil && s != o.ss {  ->  if o != nil && s == nil {
+--- FAIL: FuzzProxyHead (0.20s)
+        egress_test.go:1579: "CONNECT two.example:443 HTTP/1.1\r\nHost: two.example:443\r\nProxy-Authorization: bearer {other}\r\n\r\n\x16\x03\x01\x00": a 200, on s1's socket true
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.475s
+== M7-vendor-unanswered (internal/egress/proxy.go): p.refuse(c, s, o, e.String(), 403, "llm_vendor", "")  ->  _ = 0
+--- FAIL: FuzzProxyHead (0.17s)
+        egress_test.go:1571: "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\nProxy-Authorization: Bearer {key}\r\n\r\n": a head that parses (true) and an answer of 0 bytes
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.638s

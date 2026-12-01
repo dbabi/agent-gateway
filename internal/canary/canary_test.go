@@ -402,7 +402,7 @@ func TestScanLarge(t *testing.T) {
 		t.Fatal("a hit in a large clean write")
 	}
 	// a '|' in a JSON body, which has no line breaks, starts one text column, not the rest of the body
-	if h := dumped(nil, []byte(`{"a":"x | y `+strings.Repeat("z", piece)+`"}`), &line{}); len(h) > maxText {
+	if h, _ := (&line{}).dumps(nil, []byte(`{"a":"x | y `+strings.Repeat("z", piece)+`"}`)); len(h) > maxText {
 		t.Fatalf("the dump view kept %d bytes after one '|'", len(h))
 	}
 }

@@ -1,0 +1,8 @@
+2026/12/01 07:41:39 WARNING unsafe_test_hosts: upstream.test resolves to loopback with no check; never use this in production
+2026/12/01 07:41:39 gateway on tcp:127.0.0.1:18320
+2026/12/01 07:41:39 gateway on unix:/tmp/agent-gateway-e2e.5CfXWY/gw.sock
+2026/12/01 07:41:39 proxy on tcp:127.0.0.1:18321, 1 entries
+2026/12/01 07:41:43 DENY gw_58ce9b207fb98af8 status=400 what=beta_header ptr=
+2026/12/01 07:41:43 DENY gw_18d0573000950e89 status=400 what=beta_header ptr=
+2026/12/01 07:41:43 DENY gw_33a726b5d0761e1e status=400 what=beta_header ptr=
+2026/12/01 07:41:43 DENY gw_8a1339899063cca5 status=400 what=beta_header ptr=

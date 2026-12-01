@@ -235,7 +235,7 @@ Once the body is in, `readBody` lifts the read deadline, so a long reply is not 
 `schema.Validate` in [internal/schema/schema.go](../../internal/schema/schema.go) runs these checks in order:
 
 1. A `GET` has no body. A `POST` body is valid UTF-8.
-2. `decodeLimited` in [internal/schema/json.go](../../internal/schema/json.go) walks the JSON tokens before it builds anything. The body must be one JSON object with no repeated key at any depth. It may nest at most 64 levels and hold at most 262144 values. Numbers stay exact, so the vendor reads the same body that the gateway checked.
+2. `decodeLimited` in [internal/schema/json.go](../../internal/schema/json.go) reads the JSON once, and counts its values and levels as it builds the tree, so no tree grows past the caps. The body must be one JSON object with no repeated key at any depth. It may nest at most 64 levels and hold at most 262144 values. It reads strings and numbers as encoding/json does, and numbers stay exact, so the vendor reads the same body that the gateway checked. `FuzzDecodeOracle` checks it against the token walk and encoding/json decode it replaced ([#10](https://github.com/dbabi/agent-gateway/issues/10)).
 3. Six fields are refused, whatever their value: `mcp_servers`, `container`, `previous_response_id`, `conversation`, `background` and `prompt`. Each makes the vendor reach out, or keep state that a later request can name.
 4. `urlScan` refuses the keys `url`, `image_url`, `file_url` and `file_id` at any depth. A `data:` URL in `url` or `image_url` passes. The scan skips a client tool's JSON schema and a `tool_use`'s arguments, each at its own position only (a `tools` key in `tool_choice` or a citation opens nothing). The agent runs those tools itself, and their traffic goes through the proxy. It also skips output format schemas, and the replayed results of a server tool that the policy allows, where a later turn sends them back: message content and its citations, input items and their annotations.
 5. The endpoint's closed schema (`anthropicBody`, `responsesBody` or `chatBody`) lists each object a request may hold. For each object, it lists the keys allowed and what each value must be.
@@ -299,10 +299,11 @@ Only the header checked goes to the vendor: a request to `/openai` drops `anthro
 3. If that still holds a backslash, the body decoded a second time. That is how a tool reads OpenAI's tool-call arguments: a JSON document inside a JSON string.
 
 The three scans use one `canary.Set` from `Session.Scanner`, which looks for all of the session's canaries at once, and `Reset` it between them.
+A form decoded with no `\b`, `\f`, `\u`, `\x` or `\X` escape has the hex digits of the form before it, `0x` prefixes and all: no other escape holds a hex digit or stands for one, or for an `x` after a `0`. So for that form the Set skips its hex view (`ResetHex`), which read the same digits in the form before.
 A hit gets 403 `canary`.
 The audit record names the canary, `key` or `canaries[0]`, and never holds its value.
 
-A Set in [internal/canary/canary.go](../../internal/canary/canary.go) reads the data in five views, in one pass over the bytes for all of its canaries:
+A Set in [internal/canary/canary.go](../../internal/canary/canary.go) reads the data in five views, which all of its canaries share:
 
 | View | Finds the canary |
 |---|---|
@@ -312,8 +313,8 @@ A Set in [internal/canary/canary.go](../../internal/canary/canary.go) reads the 
 | Base64 | In standard or URL-safe base64, at each of the 3 byte offsets, with whitespace and padding dropped. So the base64 of a whole file that holds the canary matches too, wrapped at any column. |
 | Hex | In hex of either case, with separators and `0x` or `\x` prefixes dropped |
 
-Each view drops the bytes outside its alphabet. A table gives each byte's class, and one loop adds the byte to every view that keeps it.
-The numbered and hex dump views move their place in the line only at a newline, a `:` or a `|`, and read every byte only while they are at a line's start or in a dump.
+Each view drops the bytes outside its alphabet. A table gives each byte's class, and each view reads a 64 KiB piece of the data in a loop of its own while the piece is in the cache, with no branch where it can: the raw view, then the hex view from what the raw view kept, where the piece holds no `0x`.
+The numbered view keeps just what the raw view keeps while no line starts with a number, and the base64 view while the piece holds no `+` or `/`. Until then each is the raw view: it reads no byte, and it is searched with the raw view. The numbered view reads only the start of each line, and the hex dump view only from a `:` or a `|` on.
 From one write to the next, each view keeps a tail of the bytes left, and every canary shares it.
 Each tail is one byte shorter than the longest pattern: the hex form of the longest canary, which is twice its length.
 The hex view's tail is one byte longer, for a `0x` before a value's last digit that a write or a 64 KiB piece cuts between the `0` and the `x`: the `x` drops that `0` from the tail, which still holds the rest of the value.
@@ -323,13 +324,12 @@ So a canary split across two writes is still found.
 The scanner reads in 64 KiB pieces, so a large body costs about as much memory as a small one.
 Each view's bytes are then searched once for every canary's patterns. Every pattern is at least 24 bytes long, so the search reads an 8-byte gram every 17 to 64 bytes and looks it up in a table of each pattern's grams at the offsets such a read can land on. Only a pattern whose gram is there is compared in full.
 Until it has searched 1 KiB, a Set searches pattern by pattern instead, so a short scan, such as one of a few headers, builds no table.
-Where no line starts with a number, the numbered view keeps what the raw view keeps, so it is not searched apart from it.
 The scan is a detection aid, not a guarantee: a cipher, compression or a reversed string gets past it.
 
 | Known limit | Issue |
 |---|---|
 | Other letters or digits between the pieces hide a split canary, such as the file name that `grep -n` prints before each line when it reads several files. So do line numbers or a hex dump around the canary's base64 or hex: only the raw canary is read through them. | — |
-| Each of the body's three forms is built whole and scanned on its own. On a 16 MiB body the scans and the schema check each take longer than the 87 ms that 200 MB/s leaves for the whole check, so the request checks run well short of the 200 MB/s that #10 asks for. | [#10](https://github.com/dbabi/agent-gateway/issues/10) |
+| Each JSON-unescaped form of the body is built whole before it is scanned, so a body that holds an escaped backslash takes up to two more copies of its size while it is checked. | — |
 
 ### 9. Vendor key
 
@@ -423,7 +423,7 @@ Two encodings sit between those bytes and what the agent reads.
 | View | Function | What it undoes |
 |---|---|---|
 | JSON-unescaped | `unescapeJSON` | JSON string escapes: `\n`, `\t`, `\r`, `\b`, `\f`, `\"`, `\\`, `\/` and `\uXXXX`, with surrogate pairs joined. An escape such as `\n` or `\u002d` inside a value breaks the raw form of a key. A buffered reply and a request body are decoded once and, while escapes are left, a second time (`unescapedViews`): OpenAI's tool-call arguments are a JSON document inside a JSON string. |
-| SSE-joined | `sseText.feed`, `deltaText` | The split into events. It joins the text of the delta events, as the agent's SDK does: Anthropic's `delta.text`, `delta.partial_json` and `delta.thinking`, OpenAI Responses' string `delta`, and Chat Completions' `choices[].delta.content`, `delta.refusal`, `tool_calls[].function.name` and `.arguments`, and the deprecated `function_call.name` and `.arguments`. It reads the text a start event opens a block with too, since the SDKs start the block's text with it and append the deltas: Anthropic's `content_block_start` and `message_start` content (`text`, `thinking`), and Responses' `response.created` output, `response.output_item.added` item (`arguments`, `content[].text`) and `response.content_part.added` part. A done event, which repeats a whole block, is not read. Each field is read alone and by its exact name, the last of two members with one name counting, as a JavaScript or Python client reads it: a field of another type, such as a number for `choices`, hides no other. |
+| SSE-joined | `sseText.feed`, `deltaText` | The split into events. It joins the text of the delta events, as the agent's SDK does: Anthropic's `delta.text`, `delta.partial_json` and `delta.thinking`, OpenAI Responses' string `delta`, and Chat Completions' `choices[].delta.content`, `delta.refusal`, `tool_calls[].function.arguments` and the deprecated `function_call.arguments`, and each call's `name` in a delta with no arguments text, where OpenAI sends it, at the call's start: the SDKs keep a call's name apart from its arguments, so a name repeated beside each arguments delta would split them. It reads the text a start event opens a block with too, since the SDKs start the block's text with it and append the deltas: Anthropic's `content_block_start` and `message_start` content (`text`, `thinking`), and Responses' `response.created` output, `response.output_item.added` item (`arguments`, `content[].text`) and `response.content_part.added` part. A done event, which repeats a whole block, is not read. Each field is read alone and by its exact name, the last of two members with one name counting, as a JavaScript or Python client reads it: a field of another type, such as a number for `choices`, hides no other. |
 
 The SSE-joined view reads the stream as the SSE spec and the SDKs do, whatever the upstream's framing.
 A line ends at CR, LF or CRLF.
@@ -433,6 +433,8 @@ An event that the two read as different text cuts the stream (`event_lines`): no
 That is a delta line inside a document that has none, or a delta split over lines that are no JSON alone.
 Data that is not one JSON document fails an SDK's parse, so only the line-by-line reading counts there.
 Vendors send one `data:` line per event.
+A line that starts with a BOM cuts the stream too (`event_lines`).
+Claude Code and the TypeScript SDKs drop one BOM at a line's start, and the Python SDKs keep it, so such a line is a `data:` line, or the empty line that ends an event, for one and no field for the other ([results/fuzz/review/](../../results/fuzz/review/)).
 A line, or an event's data, longer than 4 MiB cuts the stream (`event_bytes`): the view could not read it.
 
 Where each check runs:
@@ -449,6 +451,8 @@ Where each check runs:
 The SSE-joined text is checked as the client reads it, which suits text and thinking deltas.
 It is checked decoded once more too, as a tool reads `partial_json` and tool-call arguments, which are JSON.
 That second decode alone would turn a backslash in plain text and the letter after it into one character, so a decoy that starts with `n`, `t`, `r`, `b` or `f` right after a backslash would be missed.
+A tool decodes `partial_json` and arguments once it has joined the deltas, so the second decode reads them joined too: an escape split across two deltas, such as `\u00` at the end of one and `2d` at the start of the next, waits for the next read's text (`unescaper`), and the stream's events wait with it.
+A surrogate pair split so decodes as two U+FFFD, not as its one rune: neither can be part of a key or a canary, which are ASCII.
 
 The events of a stream go out whole, and each is checked, just before it goes out, with its JSON escapes decoded once and twice, as a buffered reply is.
 That covers the events that carry no delta, such as `message_start`, `error` and `response.completed`, which the client's JSON parser decodes too.
@@ -461,7 +465,7 @@ In a stream, bytes wait in the gateway in three cases:
 - The raw matcher holds back a tail that could start the real key.
 - Only whole events go out. The SSE-joined view reads an event only when the empty line that ends it arrives, so the rest of an event waits for it.
   A read that ends inside an event passes none of that event. A client acts on an event only at its end too.
-- While the SSE-joined text, in either of its two forms, ends in what could start the real key, nothing more goes out.
+- While the SSE-joined text, in either of its two forms, ends in what could start the real key, or in an escape still open, nothing more goes out.
   If the next event completes the key, the stream is cut, and the held bytes never reach the agent.
   If it does not, the held bytes go out.
 
@@ -506,14 +510,13 @@ When the vendor has answered, or the agent has gone away before it did, the requ
 | `charset` | The vendor's `Content-Type` named a charset other than `utf-8`, or a buffered body held a NUL byte or was not UTF-8. |
 | `reply_bytes` | The reply passed `caps.max_reply_bytes`. |
 | `event_bytes` | A stream's line, or an event's data, passed 4 MiB, more than the SSE-joined view holds. |
-| `event_lines` | A stream's event has `data:` lines that read as one text joined and as another one by one. |
+| `event_lines` | A stream's event has `data:` lines that read as one text joined and as another one by one, or a line of the stream starts with a BOM. |
 | `upstream_read` | Reading a buffered reply failed. |
 | `upstream_cut` | The vendor's stream broke, so the agent's broke too. |
 | `client_gone` | The agent stopped reading, or went away mid-stream, or before the vendor answered, which cancels the vendor request. That last record has no `status`. An agent that went away before the head went out gets no reply at all: the connection is aborted, since net/http also takes a client that only half-closed, and may still read, for gone. |
 
 | Known limit | Issue |
 |---|---|
-| A JSON escape split across two `partial_json` deltas is not decoded. | [#12](https://github.com/dbabi/agent-gateway/issues/12) |
 | The SSE-joined view joins every delta in the order it comes, as one text. An SDK keeps each content block's, choice's and field's text apart, reads only the events it knows, and of a delta only the field its type names. So a key split across two deltas of one block is whole for the SDK and not for the view when text the SDK keeps apart comes between them: a delta of another block, a `refusal` between `content` deltas, a `thinking` inside a text delta, or an unknown event. Vendors send one block at a time. | none yet |
 
 ## The CONNECT proxy
@@ -734,11 +737,11 @@ A line about an upstream error leaves the error's text out if it holds a secret:
 | [internal/session/session.go](../../internal/session/session.go) | Sessions by session key, their slots, and the sessions added and ended at run time | `NewStore`, `Store.Find`, `Store.Owner`, `Store.Add`, `Store.Revoke`, `Store.Sweep`, `Session.Scanner`, `Session.TryLLM`, `Session.TryConn`, `Session.Share` |
 | [internal/schema/schema.go](../../internal/schema/schema.go) | The routes, the closed schemas and the beta list | `Endpoints`, `Validate`, `urlScan`, `CheckBetas`, `Betas` |
 | [internal/schema/policy.go](../../internal/schema/policy.go) | What a policy can open, and the model allowlist | `Policy`, `Families`, `DefaultModels` |
-| [internal/schema/json.go](../../internal/schema/json.go) | The JSON depth and value caps | `decodeLimited`, `walkJSON`, `MaxDepth`, `MaxValues` |
+| [internal/schema/json.go](../../internal/schema/json.go) | The JSON decode, with the depth and value caps | `decodeLimited`, `decoder.str`, `MaxDepth`, `MaxValues` |
 | [internal/gateway/gateway.go](../../internal/gateway/gateway.go) | The request path and the reply relay | `Server.Handler`, `Server.SessionHandler`, `Server.serve`, `readBody`, `requestCanary`, `deny`, `send`, `relay`, `alert`, `wrongSession`, `DefaultCaps` |
 | [internal/gateway/reflect.go](../../internal/gateway/reflect.go) | The reflect matcher for the real key | `newMatcher`, `feed`, `rest`, `contains` |
-| [internal/gateway/views.go](../../internal/gateway/views.go) | The JSON-unescaped and SSE-joined views | `unescapeJSON`, `unescapedViews`, `sseText.feed`, `deltaText` |
-| [internal/canary/canary.go](../../internal/canary/canary.go) | Minting canaries, and scanning for them | `Mint`, `Valid`, `New`, `NewSet`, `Set.Hit` |
+| [internal/gateway/views.go](../../internal/gateway/views.go) | The JSON-unescaped and SSE-joined views | `unescapeJSON`, `unescape`, `unescapedViews`, `unescaper.feed`, `sseText.feed`, `deltaText` |
+| [internal/canary/canary.go](../../internal/canary/canary.go) | Minting canaries, and scanning for them | `Mint`, `Valid`, `New`, `NewSet`, `Set.Hit`, `Set.ResetHex` |
 | [internal/egress/check.go](../../internal/egress/check.go) | Address checks, the check of the box itself, and allowlist entries | `CheckAddr`, `Private4`, `Private6`, `hostCheck`, `ownAddrs`, `ParseDeny`, `ParseEntry` |
 | [internal/egress/dial.go](../../internal/egress/dial.go) | DNS in the process, and pinned dialing | `Dialer.Addrs`, `Dialer.Dial`, `Dialer.Transport` |
 | [internal/egress/proxy.go](../../internal/egress/proxy.go) | The CONNECT proxy | `Proxy.Serve`, `Proxy.ServeSession`, `Proxy.serveConn`, `proxyKey`, `tunnel`, `refuse` |

@@ -1,0 +1,31 @@
+# The merge of origin/main 6a958c7 (#106, #109 and #110) into issue-16-session-policy 2091053, before its commit.
+# go1.26.11 darwin/arm64, load averages 15.47 22.44 26.16 at the start.
+
+# scripts/check.sh > out 2>&1; echo $?   (exit 0; no pipe, so the exit status is the script's)
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	18.163s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.802s
+ok  	github.com/dbabi/agent-gateway/internal/audit	3.288s
+ok  	github.com/dbabi/agent-gateway/internal/canary	5.440s
+ok  	github.com/dbabi/agent-gateway/internal/config	2.755s
+ok  	github.com/dbabi/agent-gateway/internal/egress	13.427s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	25.491s
+ok  	github.com/dbabi/agent-gateway/internal/schema	6.942s
+ok  	github.com/dbabi/agent-gateway/internal/session	3.307s
+shellcheck: ok
+
+# GOPROXY=file://$(go env GOMODCACHE)/cache/download go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+# exit 0, no output
+# GOOS=linux staticcheck ./...   (the same v0.8.2, go installed from the module cache into a temp GOBIN; staticcheck 2026.2.2 (0.8.2))
+# exit 0, no output
+# GOOS=linux go vet ./...
+# exit 0, no output
+
+# go test -list . ./...   (darwin)
+# 126 top-level tests, 10 fuzz tests and 8 benchmarks, in 9 packages; TestPeerUID (peer_linux_test.go) makes 127 on Linux.
+# The Test, Fuzz and Benchmark funcs are the union of both sides': every one of either side is here, and no other.
+
+# The code merged with no conflict: the diff against origin/main is #16's own, file for file (admin.go, admin_test.go,
+# config.go, config_test.go, gateway.go, gateway_test.go, session.go, session_test.go). gateway.go's serve still
+# passes the session's policy to schema.Validate, whose one-pass decode came with #110, and to schema.CheckBetas.

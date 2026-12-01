@@ -322,10 +322,19 @@ func (s *Server) requestCanary(r *http.Request, ss *session.Session, vendor stri
 		return h
 	}
 	// the body as the vendor's JSON parser reads it (escapes such as \n decoded), and as a tool reads the tool-call
-	// arguments in it (decoded again)
-	for _, v := range unescapedViews(body) {
-		sc.Reset()
-		sc.Write(v)
+	// arguments in it (decoded again), as unescapedViews has them. A form decoded with escapes that leave the hex digits
+	// as they were has the hex view of the form before, which was read already.
+	for range 2 {
+		if bytes.IndexByte(body, '\\') < 0 {
+			break
+		}
+		var sameHex bool
+		if body, sameHex = unescape(body); sameHex {
+			sc.ResetHex()
+		} else {
+			sc.Reset()
+		}
+		sc.Write(body)
 		if h := sc.Hit(); h != "" {
 			return h
 		}
@@ -731,8 +740,10 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 	rc := http.NewResponseController(w)
 	rc.Flush()
 	// the joined text of the delta events, what the client reads once it joins them: as each event's JSON decodes it,
-	// for text, and decoded again (jm2, js2), as a tool reads partial_json and arguments, which are JSON
+	// for text, and decoded again (jm2, js2), as a tool reads partial_json and arguments, which are JSON. The tool
+	// decodes them joined, so an escape split between two deltas waits in unesc for the second (#12).
 	var joined sseText
+	var unesc unescaper
 	jm, js := newMatcher(key), q.session.Scanner()
 	jm2, js2 := newMatcher(key), q.session.Scanner()
 	us := q.session.Scanner() // the events that go out, JSON-unescaped
@@ -752,19 +763,19 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 			}
 			_, jfound := jm.feed(text)
 			js.Write(text)
-			txt := unescapeJSON(text)
+			txt := unesc.feed(text, end)
 			_, jfound2 := jm2.feed(txt)
 			js2.Write(txt)
-			// while the joined text ends in what could start the key, its events wait: the event that would
-			// complete it is cut, and the ones before it never reached the agent either. Only whole events go out,
-			// since the joined view reads an event only at its end: the rest of an event waits for it.
+			// while the joined text ends in what could start the key, or in an escape still open, its events wait: the
+			// event that would complete it is cut, and the ones before it never reached the agent either. Only whole
+			// events go out, since the joined view reads an event only at its end: the rest of an event waits for it.
 			pending = append(pending, out...)
 			e := min(joined.end-n, int64(len(pending)))
 			switch {
 			case end:
 				pending = append(pending, m.rest()...)
 				e = int64(len(pending)) // nothing can complete the key any more
-			case len(jm.tail) > 0 || len(jm2.tail) > 0:
+			case len(jm.tail) > 0 || len(jm2.tail) > 0 || len(unesc.open) > 0:
 				e = 0
 			}
 			// what goes out, as the client's JSON parser reads each event, delta or not (message_start, error), and

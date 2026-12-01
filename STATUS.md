@@ -1,8 +1,9 @@
 # Status
 
-Updated 2026-11-30. v0 is done and public at https://github.com/dbabi/agent-gateway. CI (unit on amd64 and arm64, lint,
-docker build) runs on every push, and the `main` ruleset requires `test` and `lint`. The 12 high-priority findings of
-the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are the medium-priority #41 to #50, #51 (caps past
+Updated 2026-12-01. v0 is done and public at https://github.com/dbabi/agent-gateway. CI (unit on amd64 and arm64, lint,
+docker build and the Docker quickstart, #14, and `scripts/e2e-cli.sh` on Linux with the pinned CLIs, #13) runs on
+every push, and the `main` ruleset requires `test` and `lint`. A nightly workflow fuzzes every fuzz test for 30 minutes
+(#11). The 12 high-priority findings of the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are the medium-priority #41 to #50, #51 (caps past
 their most are refused), #52 (a second `serve` no longer takes a running gateway's socket), #53 (shutdown keeps its
 10 s budget with every connection slot held), #55, #56 and #57 (`scripts/e2e-cli.sh -record` records only a passing
 run), each with a regression test that failed before its fix, and so are #40 and #54. Of the low-priority ones, #68 is
@@ -29,6 +30,10 @@ on Linux, an admin socket adds, revokes and lists sessions while the gateway run
 take only its key (`results/session/session-sockets/`); and those sockets bound the records their refusals and alerts
 write (`results/session/deny-bounds/`). Its `hello` lists `admin`, `body_shares` and `own_addrs`, then `session_sockets`
 with `session_dir`, and `deny_bounds` with `audit_max_bytes` too: every feature warmpool's egress design asks of it.
+Of milestone 3, #12 is fixed: the joined stream view decodes a JSON escape split across two `partial_json` deltas,
+and holds the events while one is open (`results/gateway/split-escape/`).
+Its review's two fixes: a clean stream with a split escape must arrive whole, before its end, and a Chat call's name
+repeated beside each arguments delta no longer splits them (`results/gateway/review-fixes/12-mutants.txt`).
 Of milestone 4, #15, #82 and #97 are done (above), and so is #16: a session in the config file, or one added over the
 admin socket, may name one of the config's `policies`, and every other session gets `policy`
 (`results/session/policy/`).
@@ -41,9 +46,13 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   run with the script's check that no request carried the session key (#71), on the branch for #85, passed:
   `results/e2e-cli/20261201T032018Z/`.
   Evidence: `scripts/e2e-cli.sh` and `results/e2e-cli/20261130T014605Z/`; again on main 99a4968, after the
-  high-priority fixes: `results/e2e-cli/20261130T194608Z/`.
+  high-priority fixes: `results/e2e-cli/20261130T194608Z/`. Every run there was on macOS: CI's `e2e` job (#13) runs
+  the script on Linux, with Claude Code from npm and Codex from its GitHub release at the pinned versions, and keeps
+  each run as the CI run's artifact. No CI run of it has happened yet. Its key check deletes every run file that holds
+  a key, not just the first (`results/ci/key-scrub/e2e.txt`).
 - **The replay corpus** (`internal/schema/testdata/replay/`, 5 scrubbed requests) passes the default policy on every
-  `go test`. `TestReplayPins` ties it to the CLI versions pinned in `scripts/e2e-cli.sh`.
+  `go test`. `TestReplayPins` ties it to the CLI versions pinned in `scripts/e2e-cli.sh`, and checks that CI's `e2e`
+  job reads its pins there (`results/ci/e2e/`).
 - **Tests cover every schema refusal, cap and canary case**: URL image and PDF (both vendors), `mcp_servers`,
   `container`, `previous_response_id`, `background`, file ids, server tools (both vendors, inside Codex namespaces,
   search results and `tool_choice.tools`, state named in an allowed one's config, and each family's blocks and items on
@@ -51,20 +60,25 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   count, encodings, body and gunzipped-body caps, read timeout, reply caps (buffered and streamed), per-session request
   and tunnel caps, bodies checked at once (a second body waits for the slot), the box-wide connection cap, and listener
   limits. Canaries are tested raw, split, split across numbered lines (`cat -n`, `nl`, `grep -n` with context lines), in
-  `xxd` (`-e` too) and `hexdump -C` dumps (also after a piped command), base64, hex, JSON-escaped, in a forwarded
-  header, in a tool input, in a reply body, and in a stream, and the one-pass scanner is fuzzed against the one it
-  replaced (`results/canary/one-pass/`). The real key is tested reflected in a body, base64, hex, the other forms the
-  canary scan reads, a header (its name too, and split across two), and split across SSE events. A buffered reply that
-  is not UTF-8, which an SDK could read as UTF-16, is refused, and so is a type with another charset. The audit log is
-  checked for secret values, and an audit failure fails closed, in the gateway and in the proxy. The log rotates at its
-  size cap, and a rotation that fails fails closed too (`results/audit/rotation/`). Run `scripts/check.sh`
-  (`results/check-20261130.txt`).
+  `xxd` (`-e` too) and `hexdump -C` dumps (also after a piped command), base64, hex, JSON-escaped (also with the escape
+  split across two `partial_json` deltas), in a forwarded header, in a tool input, in a reply body, and in a stream, and
+  behind each JSON escape that can change its hex. The one-pass scanner is fuzzed against the one it replaced
+  (`results/canary/one-pass/`, `results/canary/speed/`), and so is the one-pass JSON decode
+  (`results/schema/one-pass/`). The real key is tested reflected in a body, base64, hex, the other forms the canary
+  scan reads, a header (its name too, and split across two), split across SSE events, and JSON-escaped with the escape
+  split across two deltas. A buffered reply that is not UTF-8, which an SDK could read as UTF-16, is refused, and so is
+  a type with another charset. The audit log is checked for secret values, and an audit failure fails closed, in the
+  gateway and in the proxy. The log rotates at its size cap, and a rotation that fails fails closed too
+  (`results/audit/rotation/`). Run `scripts/check.sh` (`results/check-20261130.txt`).
 - **The Docker quickstart from README.md, measured in a Lima VM**: Claude Code in a `--network none` container reached
   the stand-in only through the gateway's sockets, and the proxy and gateway probes all answered as expected. Re-run
   on main 99a4968 with the SNI check (#36): TLS that names the allowlisted host passes, plain HTTP in a tunnel is
   refused (`not_tls`). Evidence: `scripts/docker-quickstart.sh` and `results/docker-quickstart/20261130T194701Z/`. The VM was deleted afterwards. To run it again:
   `limactl start --name agent-gateway scripts/vm/lima.yaml`, then the command at the top of the script. It is due a
   run: since #69 the stand-in runs from its own image (`docker build --target fake-upstream`), which no run has built.
+  CI's `docker` job now runs the script after each push and on each pull request, on the runner's own Docker (#14),
+  and keeps its output as the CI run's artifact. No CI run of it has happened yet. Its key check does the same, and
+  runs again at the script's exit, however it ends (`results/ci/key-scrub/docker.txt`).
 - **Sessions at run time, over the admin socket** (Linux, #15): a session is added with the caller's key, listed,
   served on the model API and the proxy, and refused at once after its revoke or its TTL. No added key reaches the
   audit log, and a peer outside `admin_uids` gets no reply. Evidence: `results/session/admin-socket/` (#15's tests, six
@@ -84,6 +98,15 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   wrote 88,008 records and 103,634 alerts, and the session's own key was served within 43 ms throughout. Evidence:
   `results/session/deny-bounds/` (12 mutants each caught) and the e2e run `results/e2e-cli/20261201T053639Z/`, which
   covers the shared listeners only.
+- **Fuzzing** (#11): ten fuzz tests. Three are new with #11, for the SSE view (`FuzzSSEText`), JSON unescaping
+  (`FuzzUnescapeJSON`) and the proxy's request head (`FuzzProxyHead`), and one with #10, for the one-pass JSON decode
+  (`FuzzDecodeOracle`). Each of #11's three caught a mutant of the code it fuzzes, and fuzzed for 2 minutes on 4
+  workers with no crash (`results/fuzz/`). `.github/workflows/fuzz.yml` fuzzes every one for 30 minutes a night from
+  the last night's corpus: a crash fails the run and uploads its input. Its first nightly run is still to come. The
+  review of #11 found two holes its fuzzers could not see, now fixed: a stream line behind a BOM, which Claude Code
+  reads and the view did not, so a key split around one reached it whole, now cuts the stream; and a proxy refusal
+  whose target spells a key keeps its record, without the target. Each fuzzer now fails on its hole
+  (`results/fuzz/review/`).
 - **A policy per session** (#16): `policies` names more policies, each whole, with the checks `policy` gets. A config
   session names one by `policy`, and so does a `session.add`; every other session gets `policy`. With the default
   closed, web_search and web_fetch's beta pass for a session whose policy opens them and are refused for the others,
@@ -93,22 +116,15 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   policy only.
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks of a
   16 MiB body that still holds an escape after one JSON decode, so gets a third scan
-  ([#32](https://github.com/dbabi/agent-gateway/issues/32)), run at 29 to 58 MB/s on a host at load average 47 to 69,
-  3.7 to 4.4 times as fast as before one pass over the bytes for every canary and view
-  ([#10](https://github.com/dbabi/agent-gateway/issues/10), `results/canary/one-pass/bench.txt`).
+  ([#32](https://github.com/dbabi/agent-gateway/issues/32)), run at 330 to 366 MB/s on a host at load average 14 to
+  21, past the 200 MB/s that [#10](https://github.com/dbabi/agent-gateway/issues/10) asks for, and 4.4 to 5.9 times as
+  fast as before (62.5 to 74.9 MB/s at load 10 to 19): the JSON is decoded in one pass, and each canary view reads the
+  body in a loop of its own (DECISIONS 66, `results/bench/gateway-20261201T071858Z.txt`, `results/canary/speed/`).
 
 ## Next (in priority order)
 
-1. **Make the request checks reach 200 MB/s** ([#10](https://github.com/dbabi/agent-gateway/issues/10)). One pass over
-   the bytes for every canary and view is done (DECISIONS 57), but a 16 MiB body is checked at 49 to 58 MB/s on a host
-   at load average 47 to 69, 3.5 to 4 times short. 200 MB/s leaves 87 ms for that body, and each half takes more alone:
-   `schema.Validate` walks the JSON with encoding/json's tokens for its caps and then decodes it again (177 to 258 ms),
-   and the canary scans build each of the body's three forms whole and scan it on its own (141 to 226 ms). Next: one
-   pass for the caps and the decode, and the unescaped forms scanned as they are decoded. About a day.
-2. **Prometheus metrics**: requests, denials by `what`, upstream latency, open tunnels (brief: later).
-3. **Unescape across event boundaries**: a JSON escape split across two `partial_json` deltas is not decoded in the
-   joined-stream view (DECISIONS 6).
-4. **Run against the real vendors**, once the owner provides keys. Everything so far used fake keys and stand-ins.
+1. **Prometheus metrics**: requests, denials by `what`, upstream latency, open tunnels (brief: later).
+2. **Run against the real vendors**, once the owner provides keys. Everything so far used fake keys and stand-ins.
 
 ## Blocked / for the owner
 
