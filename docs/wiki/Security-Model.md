@@ -96,7 +96,7 @@ Neither should hold a secret value. The audit log checks every line, and a refus
 |---|---|---|---|
 | The agent, steered by a prompt injection. This is the most likely attacker. Every tool and package the agent runs counts as the agent. | To read or send out the real key. To send its session key or a canary out. To make the vendor fetch a URL or reach an MCP server. To reach the LAN or the cloud metadata address. | It never holds a real key. Closed schemas refuse URL sources, MCP servers and server tools. The canary scan refuses its session key and canaries. The proxy opens tunnels only to allowlisted hosts, at public addresses, and only for TLS that names them. | — |
 | A broken or hostile upstream, or something between it and the gateway | To put the real key or a canary in front of the agent | Reply checks on headers, buffered replies and streams. Replies must not be compressed. | [#12]. Text that the SDK keeps apart, put between two parts of a key, hides it from the joined view, and a stream may pass part of a key in a form only the canary scan reads before it is cut ([By design](#by-design)). |
-| Another process or user on the box | To use the gateway or the proxy without a session key, or to stall them | Unix socket modes. A session key on both the gateway and the proxy. Caps per session and per listener. A bound on the records of refusals made before a session is known. | Request headers that never finish hold a gateway connection for 30 s, with no key. |
+| Another process or user on the box | To use the gateway or the proxy without a session key, or to stall them | Unix socket modes. A session key on both the gateway and the proxy. Caps per session and per listener. A bound on the records of the model API's refusals made before a session is known. | Request headers that never finish hold a gateway connection for 30 s, with no key. Each proxy `407` gets an audit record of its own, with no rate bound. |
 | Someone on the network | To reach the gateway, or to answer its DNS lookups | It listens only on Unix sockets and loopback. Every DNS answer must be a public address. TLS checks the vendor's host name. | [#64] |
 
 ## Trust boundaries
@@ -123,7 +123,7 @@ The agent reaches both over a Unix socket or loopback. In the Docker quickstart,
 | Gateway to vendor | The checked request and the real key | HTTPS only. TLS checks the vendor's host name. Pinned dialing to public addresses. Proxy variables in the gateway's own environment are ignored. The reply is asked for uncompressed. |
 | Vendor to agent | Replies, buffered or streamed | Reply checks for the real key and the canaries, a size cap, and dropped headers. See [Replies](#replies). |
 | Agent to registries | `CONNECT` tunnels | The session key, the allowlist, the refusal of LLM vendor hosts, public addresses only, pinned dialing, and an audit record before the tunnel opens. The first record must be a TLS ClientHello that names the host, and so must a second one after a HelloRetryRequest. Nothing else the client sends is read. See [Proxy tunnels](#proxy-tunnels). |
-| Gateway to audit log | One JSON line per decision. Past 10 a second, refusals made before a session is known share one line a second. | A file with mode `0600`, opened for append. A line that holds a key or canary is redacted. If an `allow` record cannot be written, nothing is forwarded and no tunnel opens. |
+| Gateway to audit log | One JSON line per decision. Past 10 a second, the model API's refusals made before a session is known share one line a second. | A file with mode `0600`, opened for append. A line that holds a key or canary is redacted. If an `allow` record cannot be written, nothing is forwarded and no tunnel opens. |
 
 The gateway trusts:
 
@@ -209,7 +209,7 @@ The idle timeout, `caps.proxy_idle_s` (default 300), closes a tunnel in which no
 | Unix sockets are made under umask `0177`, then set to `socket_mode` (default `0600`). Group bits are allowed, other bits never. A socket file already at the path is replaced only if a dial to it is refused. | Other users connecting. A second `serve` taking a running gateway's socket. | [#66] |
 | At most `caps.max_conns` (default 64) connections at once on each model-API listener. Request headers must come within 30 s, at most 64 KiB, and a body within `caps.body_timeout_s` after them. A refusal sent before the body is read closes the connection, without waiting for the body. | One client holding a connection for good | With no key, a client can still hold every connection, 30 s at a time, with request headers it never finishes. |
 | Unknown config fields are refused. Real keys come only from `key_env` or `key_file`. A cap below 0 or past its most is refused before it is used. | A misspelled field that is silently ignored. A real key in the config file. A cap so large that it overflows and turns itself off. | [#66], [#70] |
-| The audit log is one JSON-lines file, mode `0600`, opened for append. Records hold names, codes, sizes and SHA-256 hashes. A line that holds a real key, session key or canary, raw or JSON-escaped, is written as `audit_redacted` instead, and so is one that holds a session key or canary split by other bytes, in base64 or in hex. Past 10 a second, refusals made before a session is known are only counted. | Secret values in the audit log, and a client with no key filling its disk | [#20] |
+| The audit log is one JSON-lines file, mode `0600`, opened for append. Records hold names, codes, sizes and SHA-256 hashes. A line that holds a real key, session key or canary, raw or JSON-escaped, is written as `audit_redacted` instead, and so is one that holds a session key or canary split by other bytes, in base64 or in hex. Past 10 a second, the model API's refusals made before a session is known are only counted. With `audit_max_bytes` and `audit_keep` set, the log rotates, so its files hold at most (`audit_keep` + 1) × `audit_max_bytes`, and each rotation logs a line to stderr. | Secret values in the audit log. With rotation, a full disk. | A proxy `407` with no key gets a record of its own, with no rate bound. A flood of them fills the disk, or, with rotation, turns the files over in minutes and drops the oldest records: only the stderr lines show it. [#20] |
 
 ## What was measured
 
@@ -261,7 +261,7 @@ These limits come from [DECISIONS.md](../../DECISIONS.md), [STATUS.md](../../STA
 | Decoding a JSON escape split across two `partial_json` deltas. Today the joined view misses it. | [#12] |
 | Metrics. Today the audit log is the only signal. | [#18] |
 | A hash chain over the audit log. Today anyone who can write the file can edit or truncate it, and nothing shows. | [#20] |
-| Audit log rotation: reopen the log on `SIGHUP`. Today the log grows without limit. | [#19] |
+| A reopen of the audit log on `SIGHUP`, so that logrotate can rotate it. Today the gateway rotates the log itself, by size, if `audit_max_bytes` is set ([#85]). Without it, the log grows without limit. | [#19] |
 | The end-to-end runs and the Docker quickstart in CI, and a nightly fuzz job. Today the runs are by hand, and the fuzz tests run only their seed inputs. | [#13], [#14], [#11] |
 | Signed release binaries and a container image. Today you build from source. | [#22] |
 
@@ -311,7 +311,7 @@ Before you start:
 While it runs:
 
 8. Run `agent-gateway check -config gw.json` after every config change. It does not catch every bad config yet ([#65], [#66]).
-9. Watch the audit log's size. Nothing rotates it, so it grows without limit ([#19]).
+9. Set `audit_max_bytes` and `audit_keep`, or watch the audit log's size. Without them, nothing rotates it, and it grows without limit ([#85], [#19]).
 10. Read the refusals and alerts. This counts the audit records by type, decision, `what` or `code`, and outcome. Replace `audit.jsonl` with the path that `audit_log` names:
 
     ```sh
@@ -420,3 +420,4 @@ The problems listed on this page are already known.
 [#69]: https://github.com/dbabi/agent-gateway/issues/69
 [#70]: https://github.com/dbabi/agent-gateway/issues/70
 [#71]: https://github.com/dbabi/agent-gateway/issues/71
+[#85]: https://github.com/dbabi/agent-gateway/issues/85

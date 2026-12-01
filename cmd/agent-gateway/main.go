@@ -110,7 +110,7 @@ type listening func(network string, ln net.Listener)
 
 // serve runs the gateway and the proxy on c's listeners until ctx ends or they have all stopped.
 func serve(ctx context.Context, c *config.Config, ready listening) error {
-	al, err := audit.Open(c.AuditLog)
+	al, err := audit.Open(c.AuditLog, c.AuditMaxBytes, c.AuditKeep)
 	if err != nil {
 		return fmt.Errorf("audit log: %w", err)
 	}

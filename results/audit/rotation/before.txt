@@ -1,0 +1,32 @@
+# go test -count=1 -run 'TestRotate|TestParse' -v ./internal/audit/ ./internal/config/
+# before the fix: internal/audit/audit.go and internal/config/config.go as at 6e5aaa8 (main), with this branch's
+# tests, swapped in with go test -overlay (each file mapped to git show 6e5aaa8:<file>). Neither test package
+# builds: Open takes only a path, and Config has no AuditMaxBytes or AuditKeep. The config file itself is refused
+# with unknown field "audit_max_bytes": see check.txt.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 51.21 57.73 71.08
+# github.com/dbabi/agent-gateway/internal/audit [github.com/dbabi/agent-gateway/internal/audit.test]
+internal/audit/audit_test.go:101:21: too many arguments in call to Open
+	have (string, number, number)
+	want (string)
+internal/audit/audit_test.go:123:51: too many arguments in call to Open
+	have (string, number, number)
+	want (string)
+internal/audit/audit_test.go:136:20: too many arguments in call to Open
+	have (string, number, number)
+	want (string)
+internal/audit/audit_test.go:143:24: too many arguments in call to Open
+	have (string, number, number)
+	want (string)
+internal/audit/audit_test.go:200:20: too many arguments in call to Open
+	have (string, number, number)
+	want (string)
+FAIL	github.com/dbabi/agent-gateway/internal/audit [build failed]
+# github.com/dbabi/agent-gateway/internal/config [github.com/dbabi/agent-gateway/internal/config.test]
+internal/config/config_test.go:62:7: c.AuditMaxBytes undefined (type *Config has no field or method AuditMaxBytes)
+internal/config/config_test.go:62:35: c.AuditKeep undefined (type *Config has no field or method AuditKeep)
+internal/config/config_test.go:63:38: c.AuditMaxBytes undefined (type *Config has no field or method AuditMaxBytes)
+internal/config/config_test.go:63:55: c.AuditKeep undefined (type *Config has no field or method AuditKeep)
+internal/config/config_test.go:66:58: c.AuditMaxBytes undefined (type *Config has no field or method AuditMaxBytes)
+internal/config/config_test.go:66:86: c.AuditKeep undefined (type *Config has no field or method AuditKeep)
+FAIL	github.com/dbabi/agent-gateway/internal/config [build failed]
+FAIL
