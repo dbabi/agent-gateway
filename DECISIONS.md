@@ -292,9 +292,10 @@ Each decision, and why. Newest last.
     before it applies `..`, so with `/opt/bin` a link to `/app/bin`, `/opt/bin/../run/gw.sock` is
     `/app/run/gw.sock`, while its cleaned form, which this fix bound at first, is `/opt/run/gw.sock`. A path that holds
     a NUL is refused: a bind reads it only up to the NUL. Port 0 is never a repeat: each such listener gets a port of
-    its own. Limit: two names of one file through a symlink or a `..`, or in two cases on a file system that ignores
-    case, as macOS's does by default, pass, and the second bind stops `serve` with `is in use`. Folding case on macOS
-    would refuse two files on a volume that keeps case apart (`results/config/dup-listeners/`).
+    its own. Limit: two names of one file through a symlink or a `..`, or in two cases or two Unicode normalization
+    forms on a file system that ignores both, as macOS's APFS does by default, pass, and the second bind stops `serve`
+    with `is in use`. Folding case on macOS would refuse two files on a volume that keeps case apart
+    (`results/config/dup-listeners/`).
 43. **`check` refuses a config that cannot serve** (#66). Four configs passed `check`, then failed every client. A
     `socket_mode` with no owner write, such as `0400`, or with group bits but no group write, such as `0640`, locked
     out the clients it named: a connect to a Unix socket needs write permission on it. An IP literal as `base_url` got

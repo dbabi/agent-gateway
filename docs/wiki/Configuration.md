@@ -120,7 +120,7 @@ An address is compared, and bound, with its IPv4-mapped form unmapped and its zo
 A path is bound as written, and compared with `//` and `/./` read as `/`, so `unix:/run//./gw.sock` is `/run/gw.sock`.
 `..` is not folded: the kernel follows a symlink before it applies `..`, so `/opt/bin/../run/gw.sock` is `/opt/run/gw.sock` only if `/opt/bin` is not a symlink.
 Port 0, which takes a free port, is never a repeat: each such listener gets a port of its own.
-Two names of one file are not compared when a symlink or a `..` makes them one, or when they differ only in case on a file system that ignores case, as macOS's does by default (`/run/gw.sock` and `/run/GW.sock`). The second bind then stops `serve` with `is in use`.
+Two names of one file are not compared when a symlink or a `..` makes them one, or when they differ only in case or in Unicode normalization on a file system that ignores both, as macOS's APFS does by default (`/run/gw.sock` and `/run/GW.sock`, or `é` as one code point and as `e` and a combining accent). The second bind then stops `serve` with `is in use`.
 
 At `serve`:
 

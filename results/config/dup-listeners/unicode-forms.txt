@@ -1,0 +1,13 @@
+# bash results/config/dup-listeners/unicode-forms.sh ./agent-gateway   (after go build ./cmd/agent-gateway at fa31619)
+# One socket path in two Unicode forms passes check, and serve stops at its second bind: APFS, macOS's default file
+# system, ignores the form as it ignores case. The config compares bytes; DECISIONS 42 and Configuration.md name
+# the limit. cat -v shows the path's UTF-8 bytes: M-CM-) is U+00E9, and eM-LM-^A is e and U+0301.
+# Apple M5 Pro, macOS 26.7.3, APFS
+
+# listen ["unix:DIR/gw\u00e9.sock"], proxy_listen ["unix:DIR/gwe\u0301.sock"]
+$ agent-gateway check -config gw.json
+config ok: 1 listeners, 1 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway serve -config gw.json
+serve exit 1, its stderr:
+  agent-gateway: DIR/gweM-LM-^A.sock is in use: another listener serves it
