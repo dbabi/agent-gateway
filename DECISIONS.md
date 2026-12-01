@@ -553,6 +553,6 @@ Each decision, and why. Newest last.
     API's quota is that token bucket now too, where it counted 10 records in each second: both come to 10 a second, and
     the bucket can't let 20 through across a second's edge. `serve` writes the proxy's last count before the stop
     record, as it does the model API's. Evidence: `results/egress/refusal-quota/` (before and after, and 7 mutants, each
-    caught by a named test) and the e2e run `results/e2e-cli/20261201T053236Z/`. Limits: one quota covers all the shared
-    proxy listeners, so a flood of 407s hides the records of other 407s, though not their count. Like the model API's,
-    it has no config field.
+    caught by a named test) and the e2e runs `results/e2e-cli/20261201T053236Z/`, and `20261201T053924Z/` after the
+    merge with #97's branch and main's #94. Limits: one quota covers all the shared proxy listeners, so a flood of 407s
+    hides the records of other 407s, though not their count. Like the model API's, it has no config field.
