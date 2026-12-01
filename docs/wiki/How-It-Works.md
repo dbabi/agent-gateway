@@ -128,8 +128,11 @@ The server has no write timeout, which would cut a long stream. `readBody` lifts
 
 A listener is a Unix socket, or a loopback IP literal with a port.
 `config.Parse` refuses any other address, even `localhost`, and `bind` checks again.
+`config.Parse` also refuses a listener named twice, in one list or across both. It compares an address in the form it binds, unmapped and with no zone, and a path with `//` and `/./` read as `/`. Port 0 is never a repeat.
+A path binds as written: after a symlink, `..` leads where the kernel goes, not where the text says.
 `bind` creates a socket that only its owner can use, then sets `socket_mode` (default `0600`).
-`socket_mode` may open the socket to its group, never to others.
+`socket_mode` may open the socket to its group, never to others. It must give the owner write permission, and the group too if it has any group bit, since a connect needs it.
+`config.Parse` also refuses a socket path too long to bind: one that, as written and with its NUL, does not fit the socket address (104 bytes on macOS, 108 on Linux). It refuses a path that holds a NUL too, since a bind would cut the path there.
 A socket file already at the path is replaced only if a dial to it is refused, so no process serves it. If a listener answers, `bind` fails with `is in use`, and the running gateway keeps its socket.
 `serve` binds every listener before it serves any, so a `serve` that fails to bind one serves nothing and removes only the sockets it made.
 
@@ -245,6 +248,7 @@ Once the body is in, `readBody` lifts the read deadline, so a long reply is not 
 |---|---|---|---|
 | A key outside the closed schema | `field` | 400, `Extra inputs are not permitted` | nothing |
 | A value of the wrong type, or outside its list | `field` | 400 | nothing |
+| A `tool_search_call` or `tool_search_output` item with no `execution` | `field` | 400, `Field required` | nothing |
 | A body that fails check 1 or 2 | `field` | 400 | nothing |
 | One of the six fields of check 3 | `field` | 403 | `policy.mcp_servers`, for Anthropic's `mcp_servers` only |
 | The URL of an image or a document | `url_field` | 403 | `policy.url_images`, `policy.url_documents` |
@@ -257,11 +261,13 @@ Once the body is in, `readBody` lifts the read deadline, so a long reply is not 
 
 Codex runs its own `tool_search` over its own tools, and sends `{"type":"tool_search","execution":"client"}`.
 Only a `tool_search` entry with `"execution":"client"` passes as a client tool. Any other `tool_search` is a server tool.
+Codex sends back the tools a search found in a `tool_search_output` item, each with `"defer_loading": true`, and they are checked as a tools list.
 
 A later turn sends back the blocks and items that an allowed server tool made, as the vendor sent them: search results, code output, citations.
 Each has a closed schema of its own, by family: `anthropicReplays`, `anthropicCites`, `responsesReplays` and `responsesAnnotations` in [internal/schema/schema.go](../../internal/schema/schema.go).
 A type the client itself sends, such as Codex's `tool_search_call`, is checked as the client's first.
 OpenAI's server-run search shares those types: with `tool_search` allowed, a `tool_search_call` or `tool_search_output` may say `"execution":"server"` and have no `call_id`.
+Either item must say `execution`: one that says none may be taken for the vendor's own search, so it is refused with 400 `field`, whatever the policy.
 A block or item of a family that the policy does not allow is refused like any unknown type.
 
 One policy applies to every session. A policy per session is planned ([#16](https://github.com/dbabi/agent-gateway/issues/16)).
@@ -355,7 +361,8 @@ The session key, the agent's `Authorization` header, cookies and every other hea
 - TLS checks the vendor's host name.
 - It waits up to 10 minutes for the reply's headers, and takes at most 64 KiB of them.
 
-`base_url` must use `https`.
+`base_url` must use `https`, and its host must be a name: the dialer refuses an IP literal, so `config.Parse` does too.
+The name follows the host rules of `proxy.allow`, in ASCII, with a final dot allowed: net/http maps a non-ASCII host to ASCII before it dials, so fullwidth digits would reach the dialer as an IP literal, and `.` would ask DNS for the root.
 Plain `http` is allowed only for a name in `unsafe_test_hosts`.
 That field maps names to loopback for a stand-in upstream in tests, with no DNS and no check. Never use it in production.
 
@@ -572,6 +579,7 @@ A target that fails gets 403 `not_allowlisted`, and its record leaves the target
 ### DNS check of every answer
 
 `Dialer.Addrs` in [internal/egress/dial.go](../../internal/egress/dial.go) resolves the name in the gateway process, with Go's resolver, within 10 s.
+It asks for the name with a final dot, such as `registry.npmjs.org.`, so the resolver tries that name alone: no search domain from `resolv.conf` answers for it.
 Every answer must be public. One answer that is not refuses the whole name.
 
 `CheckAddr` refuses these addresses:
@@ -656,10 +664,6 @@ An error on either side closes both.
 
 The tunnel is idle when no byte has moved either way for `caps.proxy_idle_s` (default 5 minutes). Then both sides close. Both directions share the time of the last byte moved: a read or write deadline that runs out while the other direction still moves is set again, so a long one-way download or upload is not cut.
 A `connect_end` record then gives the bytes sent up and down, and the time in ms.
-
-| Known limit | Issue |
-|---|---|
-| Lookups use the name as written, so a search domain in `resolv.conf` can answer for it. | [#64](https://github.com/dbabi/agent-gateway/issues/64) |
 
 ## The audit log
 

@@ -1,0 +1,46 @@
+# go test -count=1 -run '^FuzzValidate$' -v ./internal/schema/
+# before (#62): internal/schema as at c945bf7 (main), with TestValidate's two turn-2 bodies (web_search on Anthropic,
+# turn2, and on OpenAI, oa2) added to FuzzValidate as seeds #3 and #4, as the diff below adds them. The target validates
+# with every family allowed, then scans for URL keys under the default policy, so a turn 2 that replays a search
+# result, as the vendor sent it, fails it. Fake ids only.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 46.66 34.16 25.68
+
+diff --git a/internal/schema/schema_test.go b/internal/schema/schema_test.go
+index 49f5a0d..106c142 100644
+--- a/internal/schema/schema_test.go
++++ b/internal/schema/schema_test.go
+@@ -202,2 +202,16 @@ func FuzzValidate(f *testing.F) {
+ 	f.Add(`{"model":"gpt-5.4-mini","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:,x"}}]}]}`, 3)
++	// #62: TestValidate's turn-2 bodies, as seeds
++	f.Add(`{"model":"claude-opus-5-5","max_tokens":1,"tools":[{"type":"web_search_20260209","name":"web_search"}],"messages":[
++		{"role":"user","content":"news?"},
++		{"role":"assistant","content":[{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"news"}},
++			{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result","url":"https://example.com/a",
++				"title":"A","encrypted_content":"e","page_age":"1 day"}]},
++			{"type":"text","text":"A happened.","citations":[{"type":"web_search_result_location","url":"https://example.com/a",
++				"title":"A","encrypted_index":"i","cited_text":"A"}]}]},
++		{"role":"user","content":"more?"}]}`, 0)
++	f.Add(`{"model":"gpt-5.5","tools":[{"type":"web_search"}],"input":[{"role":"user","content":"news?"},
++		{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"news","sources":[{"type":"url","url":"https://example.com/a"}]}},
++		{"type":"message","role":"assistant","content":[{"type":"output_text","text":"A happened.","annotations":[{"type":"url_citation",
++			"url":"https://example.com/a","title":"A","start_index":0,"end_index":1}]}]},
++		{"role":"user","content":"more?"}]}`, 2)
+ 	eps := []Endpoint{Endpoints["/anthropic/v1/messages"], Endpoints["/anthropic/v1/messages/count_tokens"], Endpoints["/openai/v1/responses"],
+
+=== RUN   FuzzValidate
+=== RUN   FuzzValidate/seed#0
+=== RUN   FuzzValidate/seed#1
+=== RUN   FuzzValidate/seed#2
+=== RUN   FuzzValidate/seed#3
+    schema_test.go:236: passed a URL key at /messages/1/content/1/content/0/url
+=== RUN   FuzzValidate/seed#4
+    schema_test.go:236: passed a URL key at /input/1/action/sources/0/url
+--- FAIL: FuzzValidate (0.00s)
+    --- PASS: FuzzValidate/seed#0 (0.00s)
+    --- PASS: FuzzValidate/seed#1 (0.00s)
+    --- PASS: FuzzValidate/seed#2 (0.00s)
+    --- FAIL: FuzzValidate/seed#3 (0.00s)
+    --- FAIL: FuzzValidate/seed#4 (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.569s
+FAIL

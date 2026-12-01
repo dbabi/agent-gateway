@@ -1,0 +1,22 @@
+# go test -count=1 -run '^TestParseRefuses$' -v ./internal/config/
+# with the sessions check disabled: config.go:207 changed to `if false && len(f.Sessions) == 0 {`, so Parse accepts a
+# config with no sessions. Not committed.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 17.46 28.19 33.17
+
+## the test before the fix (as in before.txt): it still passes, since its no-sessions case is refused for "x"
+=== RUN   TestParseRefuses
+    config_test.go:108: no sessions:             config: json: unknown field "x"
+--- PASS: TestParseRefuses (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/config	0.471s
+(the 25 other cases' lines, the same as in before.txt, left out)
+
+## the test after the fix (#70): it fails, since the config with "sessions":[] is accepted
+=== RUN   TestParseRefuses
+    config_test.go:111: no sessions:             <nil>
+    config_test.go:113: no sessions: <nil>, want "config: sessions: at least one session is required"
+--- FAIL: TestParseRefuses (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/config	0.508s
+FAIL
+(the 25 other cases' lines, each refused for its own reason as in after.txt, left out)

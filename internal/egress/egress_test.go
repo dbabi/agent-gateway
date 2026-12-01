@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -114,10 +115,12 @@ func TestParseEntry(t *testing.T) {
 	}
 }
 
-// resolver answers from a map; a missing name is NXDOMAIN, "fail." a resolver error.
+// resolver answers from a map, by the name with its final dot cut; a missing name is NXDOMAIN, "fail.example" a
+// resolver error.
 type resolver map[string][]string
 
 func (r resolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	host = strings.TrimSuffix(host, ".")
 	if host == "fail.example" {
 		return nil, errors.New("server misbehaving")
 	}
@@ -173,6 +176,86 @@ func TestAddrs(t *testing.T) {
 	var rf *Refused
 	if as, err := d.Addrs(context.Background(), "nat64.example"); !errors.As(err, &rf) || rf.Reason != NonPublic {
 		t.Errorf("an answer under nat64_prefixes that carries 169.254.169.254: %v %v", as, err)
+	}
+}
+
+// searchResolver resolves as Go's own resolver does with a resolv.conf search list (net's dnsConfig.nameList): a name
+// that ends in a dot is tried alone. Any other is tried under each search domain too: after the name itself if it has
+// at least ndots dots, before it if not. The first name with an answer wins. zone holds rooted names, and "*.<domain>."
+// answers for any name under the domain. It records the names it is asked for, and the names it tries.
+type searchResolver struct {
+	search       []string
+	ndots        int
+	zone         map[string]string
+	asked, tried []string
+}
+
+func (r *searchResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	r.asked = append(r.asked, host)
+	names := []string{host}
+	if !strings.HasSuffix(host, ".") {
+		names = nil
+		for _, s := range r.search {
+			names = append(names, host+"."+s+".")
+		}
+		if strings.Count(host, ".") >= r.ndots {
+			names = append([]string{host + "."}, names...)
+		} else {
+			names = append(names, host+".")
+		}
+	}
+	for _, n := range names {
+		r.tried = append(r.tried, n)
+		if a, ok := r.zone[n]; ok {
+			return []netip.Addr{netip.MustParseAddr(a)}, nil
+		}
+		for k, a := range r.zone {
+			if domain, ok := strings.CutPrefix(k, "*"); ok && strings.HasSuffix(n, domain) {
+				return []netip.Addr{netip.MustParseAddr(a)}, nil
+			}
+		}
+	}
+	return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+}
+
+// TestRootedLookup: Addrs asks the resolver for the name rooted, with a final dot, so no resolv.conf search domain
+// answers for it (#64). Unrooted, the resolver tries <name>.<search domain> too: after the name with the default
+// ndots:1, so a name that does not exist resolves under a search domain's wildcard, and before it with ndots:5 (the
+// Kubernetes default), so the wildcard answers even for a name that exists, and a private one refuses it.
+func TestRootedLookup(t *testing.T) {
+	zone := map[string]string{"pub.example.": "93.184.216.34", "*.corp.test.": "93.184.216.99", "*.lan.test.": "10.0.0.1"}
+	for _, k := range []struct {
+		host   string
+		ndots  int
+		search string
+		want   string // the one address, or why the name is refused
+	}{
+		{"only-search.example", 1, "corp.test", NoSuchName}, // it exists only as only-search.example.corp.test
+		{"pub.example", 5, "corp.test", "93.184.216.34"},    // not the wildcard's 93.184.216.99
+		{"pub.example", 5, "lan.test", "93.184.216.34"},     // not non_public for the wildcard's 10.0.0.1
+		{"pub.example.", 1, "corp.test", "93.184.216.34"},   // already rooted: asked as it is
+	} {
+		r := &searchResolver{search: []string{k.search}, ndots: k.ndots, zone: zone}
+		as, err := (&Dialer{Resolver: r, own: boxAddrs}).Addrs(context.Background(), k.host)
+		got := fmt.Sprint(as)
+		var rf *Refused
+		if errors.As(err, &rf) {
+			got = rf.Reason
+		} else if len(as) == 1 {
+			got = as[0].String()
+		}
+		t.Logf("%-20s ndots:%d search %-9s asked %q, tried %q: %s", k.host, k.ndots, k.search, r.asked, r.tried, got)
+		rooted := strings.TrimSuffix(k.host, ".") + "."
+		if got != k.want || !slices.Equal(r.asked, []string{rooted}) || !slices.Equal(r.tried, []string{rooted}) {
+			t.Errorf("%s with ndots:%d and search %s: %s, asked %q, tried %q; want %s, with only %q asked and tried",
+				k.host, k.ndots, k.search, got, r.asked, r.tried, k.want, rooted)
+		}
+	}
+	// a Fixed name is looked up as written, and never asked of the resolver
+	r := &searchResolver{zone: zone}
+	d := &Dialer{Resolver: r, Fixed: map[string][]netip.Addr{"stand-in.test": {netip.MustParseAddr("127.0.0.1")}}, own: boxAddrs}
+	if as, err := d.Addrs(context.Background(), "stand-in.test"); err != nil || len(as) != 1 || len(r.asked) != 0 {
+		t.Errorf("a fixed name: %v %v, asked %q", as, err, r.asked)
 	}
 }
 

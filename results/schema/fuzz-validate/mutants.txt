@@ -1,0 +1,53 @@
+# Mutants (#62): each change below was made to this branch for one run, then undone. The new seeds and the walk catch
+# each one. The old target could catch none of them: it allowed every family, and its 3 seeds held no server tool and
+# no turn 2. The "=== RUN" and passing seed lines are left out. Fake ids only.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 46.66 34.16 25.68
+
+## A: FuzzValidateFamilies also runs the old target's urlScan(top, root(), nil, &Policy{}) on what it passed.
+## go test -count=1 -run '^FuzzValidateFamilies$' -v ./internal/schema/   (seeds #34 and #35 are turn2 and oa2)
+    schema_test.go:244: passed a URL key at /messages/1/content/1/content/0/url
+    schema_test.go:244: passed a URL key at /input/1/action/sources/0/url
+--- FAIL: FuzzValidateFamilies (0.01s)
+    --- FAIL: FuzzValidateFamilies/seed#34 (0.00s)
+    --- FAIL: FuzzValidateFamilies/seed#35 (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.624s
+FAIL
+
+## B: schema.go's tools() lets every server tool through, whatever the policy
+## (if allowed == nil || !allowed(f) becomes if false).
+## go test -count=1 -run '^FuzzValidate$' -v ./internal/schema/   (the walk finds a tools entry that is not the client's own)
+    schema_test.go:229: passed what is not the client's own at [/tools/0]
+    schema_test.go:229: passed what is not the client's own at [/tools/0]
+    schema_test.go:229: passed what is not the client's own at [/input/0/tools/0/tools/0]
+    schema_test.go:229: passed what is not the client's own at [/tools/0]
+    schema_test.go:229: passed what is not the client's own at [/tools/0]
+    schema_test.go:229: passed what is not the client's own at [/tools/0]
+    schema_test.go:229: passed what is not the client's own at [/tools/0]
+    schema_test.go:229: passed what is not the client's own at [/tools/0]
+    schema_test.go:229: passed what is not the client's own at [/tools/0]
+    schema_test.go:229: passed what is not the client's own at [/tools/0]
+--- FAIL: FuzzValidate (0.01s)
+    --- FAIL: FuzzValidate/seed#21 (0.00s)
+    --- FAIL: FuzzValidate/seed#23 (0.00s)
+    --- FAIL: FuzzValidate/seed#24 (0.00s)
+    --- FAIL: FuzzValidate/seed#55 (0.00s)
+    --- FAIL: FuzzValidate/seed#56 (0.00s)
+    --- FAIL: FuzzValidate/seed#58 (0.00s)
+    --- FAIL: FuzzValidate/seed#59 (0.00s)
+    --- FAIL: FuzzValidate/seed#60 (0.00s)
+    --- FAIL: FuzzValidate/seed#61 (0.00s)
+    --- FAIL: FuzzValidate/seed#62 (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.552s
+FAIL
+
+## C: schema.go's message() takes a server tool's own block whatever the policy
+## (replayOf(m, anthropicReplays, allowed) becomes replayOf(m, anthropicReplays, func(string) bool { return true })).
+## go test -count=1 -run '^FuzzValidate$' -v ./internal/schema/   (the walk finds a block that is not the client's own)
+    schema_test.go:229: passed what is not the client's own at [/messages/0/content/0]
+--- FAIL: FuzzValidate (0.01s)
+    --- FAIL: FuzzValidate/seed#26 (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	1.907s
+FAIL
