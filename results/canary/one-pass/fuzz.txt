@@ -1,0 +1,76 @@
+# Issue #10: FuzzOracle, the one-pass canary.Set against the scanner it replaced (internal/canary/oracle_test.go),
+# for 3 minutes on every core. Both have the review's fix, a byte more in the hex view's tail, and the Set keeps one
+# tail for all its canaries. Each input is written in one write, in two at the fuzzer's cut, and in writes of 1 to 7
+# bytes; each canary must be found exactly when the oracle finds it, alone and in a Set from each canary in turn.
+# Fake canaries only: the fixed ones in onepass_test.go and the fuzzer's own, and the test names a canary by its
+# place, never by value.
+#
+#   go test -run '^$' -fuzz '^FuzzOracle$' -fuzztime 3m ./internal/canary/
+#
+# go version go1.26.11 darwin/arm64, Apple M5 Pro, on 2750beb with the review's fix, at 2026-12-01T03:59:26Z.
+# load before: 20:59  up 2 days,  9:21, 2 users, load averages: 20.60 26.53 37.67
+fuzz: elapsed: 1s, gathering baseline coverage: 0/406 completed
+fuzz: elapsed: 1s, gathering baseline coverage: 406/406 completed, now fuzzing with 18 workers
+fuzz: elapsed: 4s, execs: 30142 (10045/sec), new interesting: 2 (total: 408)
+fuzz: elapsed: 7s, execs: 81945 (17268/sec), new interesting: 4 (total: 410)
+fuzz: elapsed: 10s, execs: 149109 (22391/sec), new interesting: 4 (total: 410)
+fuzz: elapsed: 13s, execs: 194422 (15106/sec), new interesting: 4 (total: 410)
+fuzz: elapsed: 16s, execs: 226648 (10742/sec), new interesting: 4 (total: 410)
+fuzz: elapsed: 19s, execs: 270650 (14659/sec), new interesting: 4 (total: 410)
+fuzz: elapsed: 22s, execs: 300224 (9863/sec), new interesting: 4 (total: 410)
+fuzz: elapsed: 25s, execs: 385291 (28356/sec), new interesting: 5 (total: 411)
+fuzz: elapsed: 28s, execs: 403706 (6138/sec), new interesting: 5 (total: 411)
+fuzz: elapsed: 31s, execs: 447925 (14739/sec), new interesting: 6 (total: 412)
+fuzz: elapsed: 34s, execs: 481181 (11079/sec), new interesting: 6 (total: 412)
+fuzz: elapsed: 37s, execs: 549891 (22914/sec), new interesting: 6 (total: 412)
+fuzz: elapsed: 40s, execs: 579305 (9804/sec), new interesting: 6 (total: 412)
+fuzz: elapsed: 43s, execs: 634916 (18541/sec), new interesting: 6 (total: 412)
+fuzz: elapsed: 46s, execs: 758928 (41338/sec), new interesting: 6 (total: 412)
+fuzz: elapsed: 49s, execs: 790265 (10446/sec), new interesting: 6 (total: 412)
+fuzz: elapsed: 52s, execs: 840290 (16672/sec), new interesting: 8 (total: 414)
+fuzz: elapsed: 55s, execs: 880116 (13277/sec), new interesting: 9 (total: 415)
+fuzz: elapsed: 58s, execs: 913856 (11243/sec), new interesting: 9 (total: 415)
+fuzz: elapsed: 1m1s, execs: 952723 (12951/sec), new interesting: 9 (total: 415)
+fuzz: elapsed: 1m4s, execs: 992848 (13383/sec), new interesting: 9 (total: 415)
+fuzz: elapsed: 1m7s, execs: 1024039 (10393/sec), new interesting: 9 (total: 415)
+fuzz: elapsed: 1m10s, execs: 1053191 (9721/sec), new interesting: 9 (total: 415)
+fuzz: elapsed: 1m13s, execs: 1124013 (23611/sec), new interesting: 9 (total: 415)
+fuzz: elapsed: 1m16s, execs: 1175081 (17023/sec), new interesting: 9 (total: 415)
+fuzz: elapsed: 1m19s, execs: 1245896 (23603/sec), new interesting: 11 (total: 417)
+fuzz: elapsed: 1m22s, execs: 1272520 (8875/sec), new interesting: 12 (total: 418)
+fuzz: elapsed: 1m25s, execs: 1322921 (16795/sec), new interesting: 14 (total: 420)
+fuzz: elapsed: 1m28s, execs: 1376105 (17734/sec), new interesting: 14 (total: 420)
+fuzz: elapsed: 1m31s, execs: 1428958 (17618/sec), new interesting: 14 (total: 420)
+fuzz: elapsed: 1m34s, execs: 1481630 (17556/sec), new interesting: 14 (total: 420)
+fuzz: elapsed: 1m37s, execs: 1514688 (11020/sec), new interesting: 14 (total: 420)
+fuzz: elapsed: 1m40s, execs: 1561103 (15472/sec), new interesting: 14 (total: 420)
+fuzz: elapsed: 1m43s, execs: 1620617 (19839/sec), new interesting: 14 (total: 420)
+fuzz: elapsed: 1m46s, execs: 1681362 (20247/sec), new interesting: 14 (total: 420)
+fuzz: elapsed: 1m49s, execs: 1738813 (19145/sec), new interesting: 14 (total: 420)
+fuzz: elapsed: 1m52s, execs: 1792221 (17804/sec), new interesting: 14 (total: 420)
+fuzz: elapsed: 1m55s, execs: 1850504 (19428/sec), new interesting: 14 (total: 420)
+fuzz: elapsed: 1m58s, execs: 1915868 (21787/sec), new interesting: 14 (total: 420)
+fuzz: elapsed: 2m1s, execs: 1983051 (22397/sec), new interesting: 15 (total: 421)
+fuzz: elapsed: 2m4s, execs: 2044142 (20366/sec), new interesting: 15 (total: 421)
+fuzz: elapsed: 2m7s, execs: 2103813 (19890/sec), new interesting: 15 (total: 421)
+fuzz: elapsed: 2m10s, execs: 2158536 (18241/sec), new interesting: 15 (total: 421)
+fuzz: elapsed: 2m13s, execs: 2205812 (15755/sec), new interesting: 15 (total: 421)
+fuzz: elapsed: 2m16s, execs: 2275227 (23145/sec), new interesting: 15 (total: 421)
+fuzz: elapsed: 2m19s, execs: 2335958 (20230/sec), new interesting: 15 (total: 421)
+fuzz: elapsed: 2m22s, execs: 2397458 (20509/sec), new interesting: 15 (total: 421)
+fuzz: elapsed: 2m25s, execs: 2474845 (25798/sec), new interesting: 15 (total: 421)
+fuzz: elapsed: 2m28s, execs: 2532107 (19089/sec), new interesting: 16 (total: 422)
+fuzz: elapsed: 2m31s, execs: 2600136 (22676/sec), new interesting: 16 (total: 422)
+fuzz: elapsed: 2m34s, execs: 2669181 (23012/sec), new interesting: 19 (total: 425)
+fuzz: elapsed: 2m37s, execs: 2717928 (16253/sec), new interesting: 19 (total: 425)
+fuzz: elapsed: 2m40s, execs: 2793522 (25195/sec), new interesting: 19 (total: 425)
+fuzz: elapsed: 2m43s, execs: 2867475 (24638/sec), new interesting: 19 (total: 425)
+fuzz: elapsed: 2m46s, execs: 2921894 (18150/sec), new interesting: 20 (total: 426)
+fuzz: elapsed: 2m49s, execs: 2997379 (25163/sec), new interesting: 20 (total: 426)
+fuzz: elapsed: 2m52s, execs: 3056346 (19656/sec), new interesting: 20 (total: 426)
+fuzz: elapsed: 2m55s, execs: 3143153 (28934/sec), new interesting: 20 (total: 426)
+fuzz: elapsed: 2m58s, execs: 3224293 (27043/sec), new interesting: 21 (total: 427)
+fuzz: elapsed: 3m1s, execs: 3264556 (13413/sec), new interesting: 21 (total: 427)
+fuzz: elapsed: 3m1s, execs: 3264556 (0/sec), new interesting: 21 (total: 427)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/canary	183.496s

@@ -1,0 +1,36 @@
+# The merge of origin/main 63eb2fc (#94) into issue-10-canary-one-pass 755077d (PR #99), before its commit.
+# go1.26.11 darwin/arm64, load averages 23.31 24.38 25.58 at the start.
+
+# scripts/check.sh > out 2>&1; echo $?   (exit 0; no pipe, so the exit status is the script's)
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	8.129s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.567s
+ok  	github.com/dbabi/agent-gateway/internal/audit	2.623s
+ok  	github.com/dbabi/agent-gateway/internal/canary	5.638s
+ok  	github.com/dbabi/agent-gateway/internal/config	1.286s
+ok  	github.com/dbabi/agent-gateway/internal/egress	12.098s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	27.182s
+ok  	github.com/dbabi/agent-gateway/internal/schema	8.575s
+ok  	github.com/dbabi/agent-gateway/internal/session	2.654s
+shellcheck: ok
+
+# GOPROXY=file://$(go env GOMODCACHE)/cache/download go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+# exit 0, no output
+# GOOS=linux staticcheck ./...   (the same v0.8.2, go installed from the module cache into a temp GOBIN; staticcheck 2026.2.2 (0.8.2))
+# exit 0, no output
+# GOOS=linux go vet ./...
+# exit 0, no output
+
+# go test -list . ./...   (darwin)
+# 116 top-level tests, 6 fuzz tests and 8 benchmarks, in 9 packages; TestPeerUID (peer_linux_test.go) makes 117 on Linux.
+# The Test, Fuzz and Benchmark funcs are the union of both sides': every one of either side is here, and no other.
+
+# go test -race -count=3 ./internal/canary/ ./internal/gateway/ ./internal/audit/
+ok  	github.com/dbabi/agent-gateway/internal/canary	11.208s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	82.142s
+ok  	github.com/dbabi/agent-gateway/internal/audit	1.792s
+
+# go test -run '^TestCanaryScanUnderBodyCap$' -count=100 -v ./internal/gateway/   (no -race: the one-pass scans are
+# fastest there, so the window this test samples is smallest; it fails if no sample finds a scan)
+# 100 of 100 passed. Across the runs, the fewest samples was 266, and the fewest with a goroutine in requestCanary 89.

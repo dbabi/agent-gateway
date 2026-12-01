@@ -518,9 +518,56 @@ Each decision, and why. Newest last.
     across headers with other letters or digits between its parts, such as another header's value, is missed
     (results/gateway/review-fixes/61-mutants.txt).
 
+## 2026-12-01: fast checks
+
+57. **One pass reads every view for every canary** (#10). Each of a session's canaries had a scanner, and each scanner
+    read every byte once for each of its 5 views, through a function call a byte, grew a new buffer in each view for
+    every 64 KiB, and ran `bytes.Contains` over all each view kept, 10 times a write (the raw value in 3 views, 6
+    base64 forms, the hex). A session with a decoy did all that twice for each of a request body's three forms (as
+    sent, and JSON-unescaped once and twice).
+    Now a `canary.Set` reads each write once: a table gives each byte's class, and one loop appends the byte to each of
+    the raw, numbered, base64 and hex views that keeps it. The line views move their place only at a newline, a `:` or a
+    `|`, and read every byte only while one is at a line's start or in a dump. All the canaries share the views and
+    their tails, one byte short of the longest pattern, and in the hex view as long as it (below). Each view's bytes are
+    then searched once for every canary's patterns: each is at least 24 bytes long, so the search reads an 8-byte gram
+    every 17 to 64 bytes, looks it up in a table of each pattern's grams at the offsets such a read can land on, and
+    compares a pattern in full only where its gram is. Until it has searched 1 KiB, a Set searches pattern by pattern,
+    so a short scan with a fresh scanner, such as the reply check's of a few headers (56), builds no table. The
+    gateway now `Reset`s one Set between a request's forms, and between a buffered reply's, where it made a new one for
+    each: `TestScanReset` checks that `Reset` forgets each line view's place, a text column that a `|` left open too.
+    Once a Set's buffers have grown, a write allocates nothing (`TestSetOnePass`; before, a 255 KiB write allocated 176
+    times with one canary and 2816 with 16: `results/canary/one-pass/before.txt`). The views, the 64 KiB pieces and the
+    points at which a write is searched are the old scanner's, so a Set finds what a scanner for each canary found, even
+    a value whose last digits a line number or an `xxd -e` group could still drop after the write, and one form more: a
+    value's hex with a `0x` before its last digit, cut between the `0` and the `x` by a write or by a 64 KiB piece of
+    one. The `x` drops the `0` from a tail one byte short of the hex, which then held one digit too few, so the old
+    scanner missed it. A piece needs no second write: the canary scan reads a request body in one, and the agent picks
+    the offset, so a body with no backslash, which gets no unescaped forms, and the `0` at offset 65535 took the session
+    key's hex to the vendor, on origin/main 6e5aaa8 too. Now the hex view keeps one byte more, for that `0`
+    (`TestScanStream`, `TestScanLarge` and `TestRequestCanary` fail without it: `results/canary/one-pass/hex-tail.txt`).
+    No other drop cuts a pattern short: a line number is at most 11 bytes, and the numbered view looks for the raw
+    value, half as long as the hex its tail is kept for, while the dump view's tail also holds the digits it may drop.
+    So one tail for all the canaries finds what each canary's own would. Before the byte it found more: the longest
+    canary's tail held a shorter canary's hex after that drop, where the shorter one's own tail did not, and 4
+    `FuzzOracle` seeds pin it (`results/canary/one-pass/shared-tail.txt`). The old scanner, with the byte added, is kept
+    as the oracle (`internal/canary/oracle_test.go`): `FuzzOracle` checks each canary against it, alone and in a Set, in
+    one write, in two and in writes of 1 to 7 bytes, and `TestOracleLarge` across a 64 KiB boundary. It ran for 3
+    minutes on every core, 3.26 million inputs, with no difference (`results/canary/one-pass/fuzz.txt`).
+    On a host shared with other agents' builds and VMs, at load average 57 to 69, `scripts/bench.sh` ran the request
+    checks of the 16 MiB body at 8.4 to 11.9 MB/s before (origin/main 6e5aaa8,
+    `results/bench/gateway-20261201T031103Z.txt`) and at 28.7 to 49.8 MB/s after
+    (`results/bench/gateway-20261201T031244Z.txt`). Measured in turns at load 47 to 69, so the load hit both sides
+    alike, the checks ran 3.7 to 4.4 times as fast, their canary scans 4 to 10 times, a buffered reply's checks 3.5 to
+    4.6 times, a stream's 2.3 to 3.7, and one Scanner over 1 MiB of text 2.9 to 6.8 times
+    (`results/canary/one-pass/bench.txt`, from `turns.sh`). Limit: the 200 MB/s the issue asks for is missed, by 3.5 to
+    4 times at that load (49.2 to 57.7 MB/s in turns). The body is 17.4 MB, so 200 MB/s leaves 87 ms for the whole
+    check, and each half takes more than that alone: `schema.Validate`, which walks the JSON with encoding/json's
+    tokens for its caps and then decodes it again, 177 to 258 ms, and the canary scans 141 to 226 ms, since each of
+    the body's three forms is still built whole and scanned on its own.
+
 ## 2026-12-01: bounds on the records of refusals
 
-57. **A session's sockets bound the records their refusals and alerts write** (#97). Nothing in the gateway bounded how
+58. **A session's sockets bound the records their refusals and alerts write** (#97). Nothing in the gateway bounded how
     many records one session's sockets wrote: one request per connection and warmpool's relay rate bounded them from
     outside. gw.sock's refusals made before a session is known were under the quota every shared listener shares (21),
     so one session's flood took the other sessions' records, and proxy.sock's refusals and every `wrong_session` alert

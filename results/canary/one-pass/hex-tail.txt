@@ -1,0 +1,66 @@
+# Issue #10, review: a value's hex with a 0x before its last digit, cut between the 0 and the x, by a write or by a
+# 64 KiB piece of one write. The x drops the 0 from the hex view's tail, which was one byte short of the hex and then
+# held one digit too few. The canary scan reads a request body in one write and the agent picks the offset, so a body
+# with no backslash and the 0 at offset 65535 took the session key's hex to the vendor. Fix: the hex view's tail keeps
+# one byte more. Also: TestScanReset checks that Reset forgets the dump view's place (s.dump).
+# go1.26.11 darwin/arm64, Apple M5 Pro. Fake keys only (canary.Mint); no test prints a key or its hex.
+#
+# The new tests: TestScanStream (the 0x form, cut at every byte and written a byte at a time), TestScanLarge (its 0 a
+# piece's last byte), TestScanReset (a '|' column left open, then Reset) and TestRequestCanary (the session key's hex
+# so, its 0 at body offset 65535: 403, upstream not reached). Each tree below is that tree with only these tests added
+# (TestSet's s.hits read as s.scans, the field's old name):
+#
+#   go test -count=1 -run 'TestScanStream|TestScanLarge|TestScanReset' -v ./internal/canary/
+#   go test -count=1 -run 'TestRequestCanary$' -v ./internal/gateway/
+
+## 2750beb, this branch before the fix
+    canary_test.go:334: form 11, cut at 216: missed
+--- FAIL: TestScanStream (0.02s)
+--- PASS: TestScanReset (0.00s)
+    canary_test.go:399: hex with a 0x before its last digit, a piece cut between the 0 and the x: missed
+--- FAIL: TestScanLarge (0.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/canary	0.273s
+FAIL
+    gateway_test.go:889: the key hex, 0x at 64 KiB: 200 , upstream reached: true
+--- FAIL: TestRequestCanary (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.496s
+FAIL
+
+## origin/main 6e5aaa8: the miss predates #10
+    canary_test.go:334: form 11, cut at 216: missed
+--- FAIL: TestScanStream (0.03s)
+--- PASS: TestScanReset (0.00s)
+    canary_test.go:399: hex with a 0x before its last digit, a piece cut between the 0 and the x: missed
+--- FAIL: TestScanLarge (0.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/canary	0.289s
+FAIL
+    gateway_test.go:889: the key hex, 0x at 64 KiB: 200 , upstream reached: true
+--- FAIL: TestRequestCanary (0.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.491s
+FAIL
+
+## After: this tree
+--- PASS: TestScanStream (0.02s)
+--- PASS: TestScanReset (0.00s)
+--- PASS: TestScanLarge (0.01s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/canary	0.498s
+--- PASS: TestRequestCanary (0.01s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	0.614s
+
+## TestScanReset on a mutant whose Reset keeps the dump view's place, then on this tree
+#   mutant: s.num, s.dump, s.prev = line{}, line{}, 0  ->  s.num, s.prev = line{}, 0
+#   go test -count=1 -overlay ov.json -run TestScanReset -v ./internal/canary/
+    canary_test.go:378: a text column outlived Reset
+--- FAIL: TestScanReset (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/canary	0.418s
+FAIL
+--- PASS: TestScanReset (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/canary	0.161s

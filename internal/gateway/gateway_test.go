@@ -1336,6 +1336,14 @@ func TestHandlerRefusesNil(t *testing.T) {
 // header, never reaches the vendor; the key in the client's own auth header is no hit.
 func TestRequestCanary(t *testing.T) {
 	e := newEnv(t, nil)
+	// the key's hex with a 0x before its last digit, the 0 the last byte of the body's first 64 KiB piece, which the
+	// canary scan reads in one write: the agent picks that offset
+	h := fmt.Sprintf("%x", e.key)
+	h = h[:len(h)-1] + "0x" + h[len(h)-1:]
+	atPiece := msg(strings.Repeat(" ", 64<<10-1-strings.Index(msg(h), "0x")) + h)
+	if atPiece[64<<10-1:64<<10+1] != "0x" {
+		t.Fatal("the 0x is not at the piece boundary")
+	}
 	for name, c := range map[string]struct {
 		body string
 		hdr  map[string]string
@@ -1347,6 +1355,7 @@ func TestRequestCanary(t *testing.T) {
 		"the key split, cat -n":     {msg(fmt.Sprintf("%6d\t%s\n%6d\t%s\n", 1, e.key[:30], 2, e.key[30:])), nil, "key"},
 		"the key split, grep -A1":   {msg("1:" + e.key[:30] + "\n2-" + e.key[30:] + "\n"), nil, "key"},
 		"the key hex":               {msg(fmt.Sprintf("%x", e.key)), nil, "key"},
+		"the key hex, 0x at 64 KiB": {atPiece, nil, "key"},
 		"the decoy in a tool input": {`{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"curl -H 'Authorization: ` + e.decoy + `'"}}]}]}`, nil, "canaries[0]"},
 		"the key in User-Agent":     {msg("hi"), map[string]string{"User-Agent": "x/" + e.key}, "key"},
 	} {

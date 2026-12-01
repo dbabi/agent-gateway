@@ -40,8 +40,8 @@ func TestMint(t *testing.T) {
 func TestSet(t *testing.T) {
 	a, b := Mint(), "ghp_"+strings.Repeat("Q7", 18)
 	s := NewSet([]string{"key", "canaries[0]", "bad"}, []string{a, b, "short"})
-	if len(s.scans) != 2 {
-		t.Fatalf("%d scanners, want 2: an invalid value scans nothing", len(s.scans))
+	if len(s.hits) != 2 {
+		t.Fatalf("%d scanners, want 2: an invalid value scans nothing", len(s.hits))
 	}
 	s.Write([]byte("nothing here"))
 	if h := s.Hit(); h != "" {
@@ -316,13 +316,16 @@ func TestScanAfterPipe(t *testing.T) {
 	}
 }
 
-// A large object is written in pieces: a canary cut at any point between two writes is still found.
+// A large object is written in pieces: a canary cut at any point between two writes is still found, even its hex with
+// a 0x before the last digit, cut between the 0 and the x.
 func TestScanStream(t *testing.T) {
 	c := Mint()
 	split := c[:50] + "\n" + c[50:] + "\n"
+	h := hex.EncodeToString([]byte(c))
 	for k, data := range []string{"pad " + c + " pad", base64.StdEncoding.EncodeToString([]byte("pad " + c)), "0x" + hex.EncodeToString([]byte(c)),
 		catN(split), `{"content":"` + catN(split) + `"}`, "1:" + c[:50] + "\n2-" + c[50:] + "\n", xxd([]byte(split)),
-		xxdE([]byte(split), 4), xxdE([]byte("x"+split), 8), piped(100, xxd([]byte(split))), hexdumpC([]byte(split))} {
+		xxdE([]byte(split), 4), xxdE([]byte("x"+split), 8), piped(100, xxd([]byte(split))), hexdumpC([]byte(split)),
+		h[:len(h)-1] + "0x" + h[len(h)-1:]} {
 		for cut := 0; cut <= len(data); cut++ {
 			s := New(c)
 			s.Write([]byte(data[:cut]))
@@ -365,6 +368,15 @@ func TestScanReset(t *testing.T) {
 	if s.Write([]byte(":" + c)); !s.Hit() {
 		t.Fatal("missed after Reset in a line number")
 	}
+	// a JSON body, which has no line break, can end in a text column that a '|' opened: after Reset the dump view is in
+	// none, so a canary's first piece on the next form's first line is no dump text, and joins no xxd text column after
+	// it (a fresh scanner finds no canary here)
+	s.Reset()
+	s.Write([]byte(`{"a":"x | y"}`))
+	s.Reset()
+	if s.Write([]byte(c[:40] + "\n" + xxd([]byte(c[40:])))); s.Hit() {
+		t.Fatal("a text column outlived Reset")
+	}
 }
 
 // One large write is scanned in pieces (a model request body is up to 32 MiB): a canary across a piece boundary, in
@@ -379,6 +391,12 @@ func TestScanLarge(t *testing.T) {
 				t.Fatalf("%q at %d of %d: missed", form[:8], at, len(data))
 			}
 		}
+	}
+	// hex with a 0x before its last digit, the 0 a piece's last byte: an agent picks that offset in a request body, and
+	// the hex view drops the 0 from its tail at the x
+	h := hex.EncodeToString([]byte(c))
+	if data := append(bytes.Repeat([]byte{' '}, piece-len(h)), h[:len(h)-1]+"0x"+h[len(h)-1:]...); !Scan(data, c) {
+		t.Fatal("hex with a 0x before its last digit, a piece cut between the 0 and the x: missed")
 	}
 	if Scan(bytes.Repeat([]byte("x"), 5*piece), c) {
 		t.Fatal("a hit in a large clean write")

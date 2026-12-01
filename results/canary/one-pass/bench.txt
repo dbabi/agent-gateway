@@ -1,0 +1,150 @@
+# Issue #10: the request and reply checks and the canary scans before and after one pass, measured in turns, so the
+# host's load hits both sides alike. Fake canaries only; no output below holds one.
+#
+#   results/canary/one-pass/turns.sh /tmp/agent-gateway-fix-before-10 3
+#
+# before is origin/main 6e5aaa8 (a scratch `git worktree add --detach`), with this change's
+# internal/gateway/bench_test.go laid over it with -overlay, so it has BenchmarkRequestCanary and BenchmarkRequestSchema
+# too; after is this change. Each round runs, for before and then after:
+#
+#   gateway-<side>.test -test.run '^$' -test.bench . -test.benchtime 2s -test.count 1
+#   canary-<side>.test  -test.run '^$' -test.bench BenchmarkScan -test.benchtime 1s -test.count 1
+#
+# BenchmarkRequestCanary is BenchmarkRequestChecks without schema.Validate, and BenchmarkRequestSchema is it without
+# the canary scans. BenchmarkScan is one Scanner over 1 MiB of each kind of text. The host was shared with other
+# agents' builds and VMs, at a load average of 47 to 69 over the last minute (18 cores), so every number here is low:
+# compare a row's two sides, not this file with another.
+#
+# In each round, BenchmarkRequestChecks/16384KiB, the issue's benchmark, ran 3.7 to 4.4 times as fast (11.2 to 14.8 ->
+# 49.2 to 57.7 MB/s over the rounds), its canary scans 4 to 10 times (12.5 to 18.4 -> 76.8 to 123.0), a buffered
+# reply's checks 3.5 to 4.6 times, a stream's 2.3 to 3.7, and one Scanner over 1 MiB 2.9 to 6.8 times. The schema
+# check, which this change leaves alone, moved only with the load, and so did the small request (RoundTrip). The body
+# is 17.4 MB, so 200 MB/s leaves 87 ms for its whole check: the schema check alone took 177 to 258 ms here (67.4 to
+# 98.3 MB/s), and the canary scans 141 to 226 ms.
+
+# before: 6e5aaa8, after: 6e5aaa8 and this tree's changes
+# go version go1.26.11 darwin/arm64, Apple M5 Pro
+## round 1, load: 58.16 61.92 74.70
+before BenchmarkRoundTrip/via-gateway-18         	    4545	    818134 ns/op
+before BenchmarkRoundTrip/direct-18              	    7312	    335061 ns/op
+before BenchmarkRequestChecks/8KiB-18            	    3430	    804468 ns/op	  10.63 MB/s
+before BenchmarkRequestChecks/1024KiB-18         	      31	  72515173 ns/op	  14.98 MB/s
+before BenchmarkRequestChecks/16384KiB-18        	       2	1558643125 ns/op	  11.15 MB/s
+before BenchmarkRequestCanary/8KiB-18            	    4783	    562570 ns/op	  15.21 MB/s
+before BenchmarkRequestCanary/1024KiB-18         	      39	  64094093 ns/op	  16.95 MB/s
+before BenchmarkRequestCanary/16384KiB-18        	       2	1390500646 ns/op	  12.50 MB/s
+before BenchmarkRequestSchema/8KiB-18            	   25989	     91876 ns/op	  93.10 MB/s
+before BenchmarkRequestSchema/1024KiB-18         	     244	   9946919 ns/op	 109.19 MB/s
+before BenchmarkRequestSchema/16384KiB-18        	      13	 184476712 ns/op	  94.19 MB/s
+before BenchmarkReplyChecks/buffered-18          	      28	  86005246 ns/op	  12.41 MB/s
+before BenchmarkReplyChecks/stream-18            	      13	 185963952 ns/op	   5.64 MB/s
+before BenchmarkScan/prose-18         	     100	  15694295 ns/op	  66.81 MB/s
+before BenchmarkScan/numbered-18      	      57	  19146653 ns/op	  54.77 MB/s
+before BenchmarkScan/numbered-table-18         	      63	  17252153 ns/op	  60.78 MB/s
+before BenchmarkScan/json-18                   	      93	  12431681 ns/op	  84.35 MB/s
+after BenchmarkRoundTrip/via-gateway-18         	    3902	    732946 ns/op
+after BenchmarkRoundTrip/direct-18              	   10000	    217003 ns/op
+after BenchmarkRequestChecks/8KiB-18            	   10000	    227651 ns/op	  37.58 MB/s
+after BenchmarkRequestChecks/1024KiB-18         	     100	  24759197 ns/op	  43.87 MB/s
+after BenchmarkRequestChecks/16384KiB-18        	       6	 351087903 ns/op	  49.49 MB/s
+after BenchmarkRequestCanary/8KiB-18            	   23498	     94319 ns/op	  90.69 MB/s
+after BenchmarkRequestCanary/1024KiB-18         	     297	  10281980 ns/op	 105.63 MB/s
+after BenchmarkRequestCanary/16384KiB-18        	      18	 141330468 ns/op	 122.95 MB/s
+after BenchmarkRequestSchema/8KiB-18            	   21380	    116333 ns/op	  73.53 MB/s
+after BenchmarkRequestSchema/1024KiB-18         	     226	  10475780 ns/op	 103.68 MB/s
+after BenchmarkRequestSchema/16384KiB-18        	      10	 257879146 ns/op	  67.38 MB/s
+after BenchmarkReplyChecks/buffered-18          	     141	  18577589 ns/op	  57.45 MB/s
+after BenchmarkReplyChecks/stream-18            	      48	  50434036 ns/op	  20.79 MB/s
+after BenchmarkScan/prose-18         	     435	   4003281 ns/op	 261.93 MB/s
+after BenchmarkScan/numbered-18      	     214	   6279914 ns/op	 166.98 MB/s
+after BenchmarkScan/numbered-table-18         	     178	   6024732 ns/op	 174.05 MB/s
+after BenchmarkScan/json-18                   	     506	   2570118 ns/op	 407.99 MB/s
+## round 2, load: 51.75 59.31 72.58
+before BenchmarkRoundTrip/via-gateway-18         	    2554	    898581 ns/op
+before BenchmarkRoundTrip/direct-18              	    8409	    253243 ns/op
+before BenchmarkRequestChecks/8KiB-18            	    3859	    695800 ns/op	  12.29 MB/s
+before BenchmarkRequestChecks/1024KiB-18         	      30	  87961521 ns/op	  12.35 MB/s
+before BenchmarkRequestChecks/16384KiB-18        	       2	1171853125 ns/op	  14.83 MB/s
+before BenchmarkRequestCanary/8KiB-18            	    4978	    504467 ns/op	  16.96 MB/s
+before BenchmarkRequestCanary/1024KiB-18         	      39	  62068804 ns/op	  17.50 MB/s
+before BenchmarkRequestCanary/16384KiB-18        	       3	 946523458 ns/op	  18.36 MB/s
+before BenchmarkRequestSchema/8KiB-18            	   22622	    101709 ns/op	  84.10 MB/s
+before BenchmarkRequestSchema/1024KiB-18         	     187	  11634439 ns/op	  93.35 MB/s
+before BenchmarkRequestSchema/16384KiB-18        	      14	 188735833 ns/op	  92.07 MB/s
+before BenchmarkReplyChecks/buffered-18          	      26	  84116077 ns/op	  12.69 MB/s
+before BenchmarkReplyChecks/stream-18            	      13	 183492644 ns/op	   5.72 MB/s
+before BenchmarkScan/prose-18         	     100	  11636874 ns/op	  90.11 MB/s
+before BenchmarkScan/numbered-18      	      62	  16299284 ns/op	  64.33 MB/s
+before BenchmarkScan/numbered-table-18         	      75	  16397278 ns/op	  63.95 MB/s
+before BenchmarkScan/json-18                   	     100	  14325144 ns/op	  73.20 MB/s
+after BenchmarkRoundTrip/via-gateway-18         	    3861	    757482 ns/op
+after BenchmarkRoundTrip/direct-18              	    9366	    306862 ns/op
+after BenchmarkRequestChecks/8KiB-18            	   12998	    204368 ns/op	  41.86 MB/s
+after BenchmarkRequestChecks/1024KiB-18         	      98	  25959788 ns/op	  41.84 MB/s
+after BenchmarkRequestChecks/16384KiB-18        	       8	 301358505 ns/op	  57.66 MB/s
+after BenchmarkRequestCanary/8KiB-18            	   23013	    120446 ns/op	  71.02 MB/s
+after BenchmarkRequestCanary/1024KiB-18         	     268	  11844177 ns/op	  91.70 MB/s
+after BenchmarkRequestCanary/16384KiB-18        	      16	 226274224 ns/op	  76.79 MB/s
+after BenchmarkRequestSchema/8KiB-18            	   21440	    106965 ns/op	  79.97 MB/s
+after BenchmarkRequestSchema/1024KiB-18         	     208	  14138851 ns/op	  76.82 MB/s
+after BenchmarkRequestSchema/16384KiB-18        	      12	 176713056 ns/op	  98.33 MB/s
+after BenchmarkReplyChecks/buffered-18          	     121	  19543202 ns/op	  54.61 MB/s
+after BenchmarkReplyChecks/stream-18            	      51	  53992329 ns/op	  19.42 MB/s
+after BenchmarkScan/prose-18         	     478	   2865374 ns/op	 365.95 MB/s
+after BenchmarkScan/numbered-18      	     420	   3164665 ns/op	 331.34 MB/s
+after BenchmarkScan/numbered-table-18         	     244	   5037278 ns/op	 208.16 MB/s
+after BenchmarkScan/json-18                   	     504	   2502482 ns/op	 419.02 MB/s
+## round 3, load: 49.76 56.93 70.48
+before BenchmarkRoundTrip/via-gateway-18         	    2736	    744458 ns/op
+before BenchmarkRoundTrip/direct-18              	   10000	    211218 ns/op
+before BenchmarkRequestChecks/8KiB-18            	    3510	    708286 ns/op	  12.08 MB/s
+before BenchmarkRequestChecks/1024KiB-18         	      33	 106225885 ns/op	  10.22 MB/s
+before BenchmarkRequestChecks/16384KiB-18        	       2	1290250312 ns/op	  13.47 MB/s
+before BenchmarkRequestCanary/8KiB-18            	    3334	    731832 ns/op	  11.69 MB/s
+before BenchmarkRequestCanary/1024KiB-18         	      39	  75751724 ns/op	  14.34 MB/s
+before BenchmarkRequestCanary/16384KiB-18        	       2	1091542750 ns/op	  15.92 MB/s
+before BenchmarkRequestSchema/8KiB-18            	   23556	    109543 ns/op	  78.09 MB/s
+before BenchmarkRequestSchema/1024KiB-18         	     225	  10599018 ns/op	 102.47 MB/s
+before BenchmarkRequestSchema/16384KiB-18        	      15	 184362944 ns/op	  94.25 MB/s
+before BenchmarkReplyChecks/buffered-18          	      28	  94246827 ns/op	  11.32 MB/s
+before BenchmarkReplyChecks/stream-18            	      15	 148594875 ns/op	   7.06 MB/s
+before BenchmarkScan/prose-18         	     100	  13181558 ns/op	  79.55 MB/s
+before BenchmarkScan/numbered-18      	      62	  20823045 ns/op	  50.36 MB/s
+before BenchmarkScan/numbered-table-18         	      61	  20258550 ns/op	  51.76 MB/s
+before BenchmarkScan/json-18                   	      98	  12651851 ns/op	  82.88 MB/s
+after BenchmarkRoundTrip/via-gateway-18         	    4216	    744060 ns/op
+after BenchmarkRoundTrip/direct-18              	   12333	    195640 ns/op
+after BenchmarkRequestChecks/8KiB-18            	   10000	    210340 ns/op	  40.67 MB/s
+after BenchmarkRequestChecks/1024KiB-18         	     123	  19585811 ns/op	  55.45 MB/s
+after BenchmarkRequestChecks/16384KiB-18        	       8	 352953854 ns/op	  49.23 MB/s
+after BenchmarkRequestCanary/8KiB-18            	   23967	     93220 ns/op	  91.76 MB/s
+after BenchmarkRequestCanary/1024KiB-18         	     194	  11296516 ns/op	  96.15 MB/s
+after BenchmarkRequestCanary/16384KiB-18        	      15	 180077631 ns/op	  96.49 MB/s
+after BenchmarkRequestSchema/8KiB-18            	   24750	    102426 ns/op	  83.51 MB/s
+after BenchmarkRequestSchema/1024KiB-18         	     154	  14199329 ns/op	  76.49 MB/s
+after BenchmarkRequestSchema/16384KiB-18        	      12	 192242535 ns/op	  90.39 MB/s
+after BenchmarkReplyChecks/buffered-18          	     100	  27104408 ns/op	  39.38 MB/s
+after BenchmarkReplyChecks/stream-18            	      40	  66157397 ns/op	  15.85 MB/s
+after BenchmarkScan/prose-18         	     513	   2572093 ns/op	 407.68 MB/s
+after BenchmarkScan/numbered-18      	     424	   3047703 ns/op	 344.06 MB/s
+after BenchmarkScan/numbered-table-18         	     246	   4913054 ns/op	 213.43 MB/s
+after BenchmarkScan/json-18                   	     529	   2482004 ns/op	 422.48 MB/s
+## load after: 47.31 54.82 68.55
+## range over 3 rounds, before -> after
+BenchmarkRoundTrip/via-gateway          744.5 to    898.6  ->    732.9 to    757.5 us/op
+BenchmarkRoundTrip/direct               211.2 to    335.1  ->    195.6 to    306.9 us/op
+BenchmarkRequestChecks/8KiB              10.6 to     12.3  ->     37.6 to     41.9 MB/s
+BenchmarkRequestChecks/1024KiB           10.2 to     15.0  ->     41.8 to     55.5 MB/s
+BenchmarkRequestChecks/16384KiB          11.2 to     14.8  ->     49.2 to     57.7 MB/s
+BenchmarkRequestCanary/8KiB              11.7 to     17.0  ->     71.0 to     91.8 MB/s
+BenchmarkRequestCanary/1024KiB           14.3 to     17.5  ->     91.7 to    105.6 MB/s
+BenchmarkRequestCanary/16384KiB          12.5 to     18.4  ->     76.8 to    123.0 MB/s
+BenchmarkRequestSchema/8KiB              78.1 to     93.1  ->     73.5 to     83.5 MB/s
+BenchmarkRequestSchema/1024KiB           93.3 to    109.2  ->     76.5 to    103.7 MB/s
+BenchmarkRequestSchema/16384KiB          92.1 to     94.2  ->     67.4 to     98.3 MB/s
+BenchmarkReplyChecks/buffered            11.3 to     12.7  ->     39.4 to     57.5 MB/s
+BenchmarkReplyChecks/stream               5.6 to      7.1  ->     15.8 to     20.8 MB/s
+BenchmarkScan/prose                      66.8 to     90.1  ->    261.9 to    407.7 MB/s
+BenchmarkScan/numbered                   50.4 to     64.3  ->    167.0 to    344.1 MB/s
+BenchmarkScan/numbered-table             51.8 to     64.0  ->    174.1 to    213.4 MB/s
+BenchmarkScan/json                       73.2 to     84.3  ->    408.0 to    422.5 MB/s
