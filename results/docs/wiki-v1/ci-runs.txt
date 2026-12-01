@@ -1,0 +1,87 @@
+# bash results/docs/wiki-v1/ci-runs.sh, 2026-12-01T20:50:03Z
+# gh run list -R dbabi/agent-gateway --workflow ci.yml --branch main, then gh api repos/dbabi/agent-gateway/actions/runs/<id>/jobs for each
+
+## the runs: id, commit, event, conclusion, created, updated, minutes:seconds from created to updated
+46645864740 183c797 push success 2026-12-01T12:24:46Z 2026-12-01T12:27:29Z 2:43
+46635340629 01acf6f push success 2026-12-01T11:19:38Z 2026-12-01T11:22:09Z 2:31
+46631278814 e14cccd push success 2026-12-01T10:54:44Z 2026-12-01T10:57:08Z 2:24
+46627451437 606aa4c push success 2026-12-01T10:31:34Z 2026-12-01T10:34:04Z 2:30
+46622386305 b175544 push success 2026-12-01T10:01:25Z 2026-12-01T10:04:00Z 2:35
+46619995042 6a958c7 push success 2026-12-01T09:47:14Z 2026-12-01T09:49:42Z 2:28
+46616583828 7be087d push success 2026-12-01T09:27:12Z 2026-12-01T09:29:41Z 2:29
+
+## the fuzz workflow's runs: id, commit, event, conclusion, created (none is a schedule run yet)
+46615862393 966971b pull_request success 2026-12-01T09:22:49Z
+46609793231 55a598e pull_request success 2026-12-01T08:44:58Z
+
+## run 46616583828: job, conclusion, seconds from its start to its end
+commit 7be087d, event push, branch main
+unit (ubuntu-26.04)	success	61
+unit (ubuntu-26.04-arm)	success	44
+lint	success	28
+test	success	2
+docker	success	76
+e2e	success	18
+
+## run 46619995042: job, conclusion, seconds from its start to its end
+commit 6a958c7, event push, branch main
+unit (ubuntu-26.04)	success	58
+lint	success	26
+unit (ubuntu-26.04-arm)	success	48
+test	success	3
+docker	success	79
+e2e	success	23
+
+## run 46622386305: job, conclusion, seconds from its start to its end
+commit b175544, event push, branch main
+unit (ubuntu-26.04-arm)	success	46
+lint	success	27
+unit (ubuntu-26.04)	success	73
+test	success	4
+e2e	success	31
+docker	success	69
+
+## run 46627451437: job, conclusion, seconds from its start to its end
+commit 606aa4c, event push, branch main
+lint	success	30
+unit (ubuntu-26.04)	success	59
+unit (ubuntu-26.04-arm)	success	50
+test	success	2
+e2e	success	17
+docker	success	77
+
+## run 46631278814: job, conclusion, seconds from its start to its end
+commit e14cccd, event push, branch main
+lint	success	31
+unit (ubuntu-26.04)	success	59
+unit (ubuntu-26.04-arm)	success	47
+test	success	3
+e2e	success	16
+docker	success	72
+
+## run 46635340629: job, conclusion, seconds from its start to its end
+commit 01acf6f, event push, branch main
+lint	success	18
+unit (ubuntu-26.04)	success	62
+unit (ubuntu-26.04-arm)	success	51
+test	success	3
+docker	success	76
+e2e	success	16
+
+## run 46645864740: job, conclusion, seconds from its start to its end
+commit 183c797, event push, branch main
+lint	success	28
+unit (ubuntu-26.04)	success	76
+unit (ubuntu-26.04-arm)	success	50
+test	success	3
+docker	success	75
+e2e	success	29
+
+## run 46615862521: job, conclusion, seconds from its start to its end
+commit 966971b, event pull_request, branch issue-11-ci
+unit (ubuntu-26.04)	success	64
+unit (ubuntu-26.04-arm)	success	47
+lint	success	28
+test	success	2
+e2e	success	26
+docker	success	79

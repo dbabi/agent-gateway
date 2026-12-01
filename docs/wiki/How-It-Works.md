@@ -4,13 +4,18 @@
 
 > **Early alpha (v0). Do not use it to protect anything that matters yet.**
 > It has run only with fake keys and stand-in upstreams. A run with real keys is planned ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
-> Every bug found by the first code audit is fixed ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)).
+> Every bug found by the first code audit is fixed ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)). Two gaps of that milestone's last gate clause are still open, in milestone 5 ([#116](https://github.com/dbabi/agent-gateway/issues/116), [#117](https://github.com/dbabi/agent-gateway/issues/117)).
+> [PLAN.md](../design/PLAN.md) has where the build is, and the state of each milestone's gate.
 
 This page follows a model request, its reply and a proxy tunnel through the code.
 Each step names its function and its file. Paths are relative to the repo root.
+[docs/design/ARCHITECTURE.md](../design/ARCHITECTURE.md) is the design of the same parts, with the decision and the evidence behind each.
 
 agent-gateway is one process.
 It has a gateway for model requests, a CONNECT proxy for package registries, and one audit log.
+On Linux it can also serve an admin socket, which adds and revokes sessions, and two sockets of each added session's own ([#15](https://github.com/dbabi/agent-gateway/issues/15), [#82](https://github.com/dbabi/agent-gateway/issues/82)).
+It can serve Prometheus metrics too ([#18](https://github.com/dbabi/agent-gateway/issues/18)).
+[ARCHITECTURE.md, section 2.1](../design/ARCHITECTURE.md#21-interface-inventory-complete) lists every interface.
 
 ```
  agent, no network            agent-gateway, one process                     outside
@@ -24,6 +29,13 @@ It has a gateway for model requests, a CONNECT proxy for package registries, and
 | the session key    |<------| pinned dial, SNI check, tunnel       |<------ registries
 +--------------------+       |                                      |
                              | audit.jsonl: one line per decision   |
+                             |                                      |
+ a relay, uid in relay_uids  | <session_dir>/<name>/gw.sock and     |
+ ------------------------->  | proxy.sock: one session's key only   |
+ a caller, uid in admin_uids | admin.sock: session.add, revoke,     |
+ ------------------------->  | list (Linux only, both)              |
+ a scraper, GET /metrics     | metrics_listen: counts, no keys      |
+ ------------------------->  |                                      |
                              +--------------------------------------+
 ```
 
@@ -35,7 +47,10 @@ The socket paths and the port are examples. The config's `listen` and `proxy_lis
 | [The reply relay](#the-reply-relay) | Checks the vendor's reply on its way back to the agent | `Server.relay` in the same file |
 | [The CONNECT proxy](#the-connect-proxy) | Opens a tunnel to an allowlisted registry | `Proxy.serveConn` in `internal/egress/proxy.go` |
 | [The audit log](#the-audit-log) | Records each decision as one JSON line | `Log.Write` in `internal/audit/audit.go` |
-| [Package map](#package-map) | Every file, and the names to look for in it | |
+| [The admin socket](#3-session) | Adds, revokes and lists sessions at run time, on Linux | `admin.conn` in `cmd/agent-gateway/admin.go` |
+| [A session's own sockets](#3-session) | Take only that session's key, on Linux | `sockets.ensure` in `cmd/agent-gateway/sockets.go` |
+| [Metrics](#metrics) | Counts in Prometheus's text format, on `GET /metrics` | `Set.ServeHTTP` in `internal/metrics/metrics.go` |
+| [Package map](#package-map) | Each part's files, and the names to look for in them | |
 
 ## Words used on this page
 
@@ -56,6 +71,7 @@ This page also uses these words:
 
 `Server.serve` in [internal/gateway/gateway.go](../../internal/gateway/gateway.go) runs these steps in order.
 The first step that fails answers the agent, and the vendor gets nothing.
+ARCHITECTURE.md, section 5, has the design of the request path.
 
 | # | Step | Function | Refusal: status and `what` |
 |---|---|---|---|
@@ -92,18 +108,22 @@ For an Anthropic request with an image URL, the agent gets:
 
 ```
 HTTP/1.1 403 Forbidden
-Agent-Gateway-Denial: what=url_field id=gw_d69e308cf14ba147
+Agent-Gateway-Denial: what=url_field id=gw_922d3749386fa2a6
+Content-Length: 229
 Content-Type: application/json
 X-Should-Retry: false
+Date: Tue, 01 Dec 2026 20:24:06 GMT
 
-{"agent_gateway":{"id":"gw_d69e308cf14ba147","ptr":"/messages/0/content/0/source/url","what":"url_field"},"error":{"message":"agent-gateway url_field at /messages/0/content/0/source/url","type":"permission_error"},"type":"error"}
+{"agent_gateway":{"id":"gw_922d3749386fa2a6","ptr":"/messages/0/content/0/source/url","what":"url_field"},"error":{"message":"agent-gateway url_field at /messages/0/content/0/source/url","type":"permission_error"},"type":"error"}
 ```
 
 For an OpenAI request with the `web_search` server tool, the body is:
 
 ```json
-{"agent_gateway":{"id":"gw_3726b94db2a1248d","ptr":"/tools/0/type","what":"server_tool"},"error":{"code":"server_tool","message":"agent-gateway server_tool at /tools/0/type","param":"/tools/0/type","type":"permission_error"}}
+{"agent_gateway":{"id":"gw_031dffe04cac1c36","ptr":"/tools/0/type","what":"server_tool"},"error":{"code":"server_tool","message":"agent-gateway server_tool at /tools/0/type","param":"/tools/0/type","type":"permission_error"}}
 ```
+
+Both come from a run of Getting Started's stand-in config ([results/docs/wiki-v1/samples.txt](../../results/docs/wiki-v1/samples.txt)).
 
 | Status | `error.type` | `what` |
 |---|---|---|
@@ -128,7 +148,7 @@ The server has no write timeout, which would cut a long stream. `readBody` lifts
 
 A listener is a Unix socket, or a loopback IP literal with a port.
 `config.Parse` refuses any other address, even `localhost`, and `bind` checks again.
-`config.Parse` also refuses a listener named twice, in one list or across both. It compares an address in the form it binds, unmapped and with no zone, and a path with `//` and `/./` read as `/`. Port 0 is never a repeat.
+`config.Parse` also refuses a listener named twice, in one list or across any two of `listen`, `proxy_listen` and `metrics_listen`, or at the admin socket's path: one check covers all four. It compares an address in the form it binds, unmapped and with no zone, and a path with `//` and `/./` read as `/`. Port 0 is never a repeat.
 A path binds as written: after a symlink, `..` leads where the kernel goes, not where the text says.
 `bind` creates a socket that only its owner can use, then sets `socket_mode` (default `0600`).
 `socket_mode` may open the socket to its group, never to others. It must give the owner write permission, and the group too if it has any group bit, since a connect needs it.
@@ -137,7 +157,7 @@ A socket file already at the path is replaced only if a dial to it is refused, s
 `serve` binds every listener before it serves any, so a `serve` that fails to bind one serves nothing and removes only the sockets it made.
 
 In a container with `--network none`, `agent-gateway forward` relays a loopback port to the socket, byte for byte.
-The [Docker quickstart](../../README.md#quickstart-next-to-docker) uses it.
+The [Docker quickstart](../../README.md#next-to-docker-an-agent-with-no-network) uses it.
 
 A session's own sockets ([session sockets](Configuration.md#session-sockets-session_dir-and-relay_uids), [#82](https://github.com/dbabi/agent-gateway/issues/82)) are listeners too. `sockets.go` in `cmd/agent-gateway` serves them.
 `sockets.ensure` binds a session's `gw.sock` and `proxy.sock` at its add, mode 0600, in a 0700 dir that `checkDir` checks. Every bind after start runs under one lock, so no two change the umask at once.
@@ -150,8 +170,8 @@ A listener that still stops takes no other with it. `serve` logs it and goes on 
 
 | Known limit | Issue |
 |---|---|
-| A connection takes its place before its request headers are read, and they have 30 s. So clients with no session key can hold every place, 30 s at a time, with headers they never finish. | — |
-| Two `serve`s started at the same moment on one stale socket can both find it stale, and the second replaces the first one's new socket. On macOS, a gateway whose connection backlog is full refuses the dial, so its socket looks stale. | — |
+| A connection takes its place before its request headers are read, and they have 30 s. So clients with no session key can hold every place, 30 s at a time, with headers they never finish. A place comes back only when its connection closes, so one session's 64 idle keep-alive connections can also hold every place, for 2 minutes. | [#116](https://github.com/dbabi/agent-gateway/issues/116), milestone 5 |
+| Two `serve`s started at the same moment on one stale socket can both find it stale, and the second replaces the first one's new socket. On macOS, a gateway whose connection backlog is full refuses the dial, so its socket looks stale. | [#119](https://github.com/dbabi/agent-gateway/issues/119), milestone 5 |
 
 ### 2. Route
 
@@ -290,7 +310,7 @@ Every `go test` checks them against the default policy, so a schema change that 
 
 Any other value gets 400 `beta_header`.
 A refused value that matches `^[a-z0-9][a-z0-9=_.-]{0,63}$` gets the vendor's own wording: `capability_rejected: beta_header:<value>`. The audit record also names it in `name`.
-Claude Code then retries without that beta. [Testing](Testing.md) covers the run that measured it.
+Claude Code then retries without that beta. Claude Code 2.1.333 sends 4 such betas, and still exits 0 ([results/e2e-cli/20261201T060846Z/](../../results/e2e-cli/20261201T060846Z/)). In milestone 6, [#126](https://github.com/dbabi/agent-gateway/issues/126) admits each of the 4 with its fields, or refuses it with a written reason.
 Any other refused value, such as one with upper case or a space, gets only the message `agent-gateway beta_header`. Its audit record has no `name`.
 Only the header checked goes to the vendor: a request to `/openai` drops `anthropic-beta`, and one to `/anthropic` drops `openai-beta`.
 
@@ -325,14 +345,14 @@ The hex view's tail is one byte longer, for a `0x` before a value's last digit t
 The hex dump view's tail also holds the digits it may still drop as an `xxd -e` group.
 So no drop cuts a pattern short, and a Set finds exactly what one scanner for each canary finds.
 So a canary split across two writes is still found.
-The scanner reads in 64 KiB pieces, so a large body costs about as much memory as a small one.
+A Set reads in 64 KiB pieces, so its own buffers stay the same size for a large body as for a small one: once they have grown, a write allocates nothing (`TestSetOnePass`). The JSON-unescaped forms of a body are another matter: see the known limits below.
 Each view's bytes are then searched once for every canary's patterns. Every pattern is at least 24 bytes long, so the search reads an 8-byte gram every 17 to 64 bytes and looks it up in a table of each pattern's grams at the offsets such a read can land on. Only a pattern whose gram is there is compared in full.
 Until it has searched 1 KiB, a Set searches pattern by pattern instead, so a short scan, such as one of a few headers, builds no table.
 The scan is a detection aid, not a guarantee: a cipher, compression or a reversed string gets past it.
 
 | Known limit | Issue |
 |---|---|
-| Other letters or digits between the pieces hide a split canary, such as the file name that `grep -n` prints before each line when it reads several files. So do line numbers or a hex dump around the canary's base64 or hex: only the raw canary is read through them. | — |
+| Other letters or digits between the pieces hide a split canary, such as the file name that `grep -n` prints before each line when it reads several files. So do line numbers or a hex dump around the canary's base64 or hex: only the raw canary is read through them. | By design, and out of scope for v1: no change makes the scan complete ([ARCHITECTURE.md, sections 12](../design/ARCHITECTURE.md#12-security-model) and [15](../design/ARCHITECTURE.md#15-out-of-scope-for-v1-decided), [threat model](../THREAT-MODEL.md#by-design)) |
 | Each JSON-unescaped form of the body is built whole before it is scanned, so a body that holds an escaped backslash takes up to two more copies of its size while it is checked. | — |
 
 ### 9. Vendor key
@@ -380,6 +400,7 @@ A failed dial or a timeout gets 502 `upstream`. The refusal's audit record names
 ## The reply relay
 
 `Server.relay` in [internal/gateway/gateway.go](../../internal/gateway/gateway.go) passes the vendor's reply to the agent.
+ARCHITECTURE.md, section 6, has the design of the reply relay.
 It checks the reply for the real key and for the session's canaries.
 A match found before the status line goes out refuses the whole reply with a 502.
 A match found later cuts the stream.
@@ -500,6 +521,10 @@ What was held back stays held.
 | Wait for the reply's headers | none | 10 minutes | 502 `upstream` | 502 `upstream` |
 | Reply header bytes | none | 64 KiB | 502 `upstream` | 502 `upstream` |
 
+| Known limit | Issue |
+|---|---|
+| No cap bounds a reply body that stalls after its headers. The transport waits up to 10 minutes for the headers, then sets no deadline on the body, so such a reply holds its request's `session_requests` slot until one side closes. `caps.reply_idle_s`, 300 s by default, will cut it within 1 s after that long with no byte, as `llm_end` `upstream_idle`. | [#113](https://github.com/dbabi/agent-gateway/issues/113), milestone 4 |
+
 ### How a reply ends
 
 When the vendor has answered, or the agent has gone away before it did, the request ends with an `llm_end` record. Its `outcome` says how:
@@ -522,13 +547,14 @@ When the vendor has answered, or the agent has gone away before it did, the requ
 
 | Known limit | Issue |
 |---|---|
-| The SSE-joined view joins every delta in the order it comes, as one text. An SDK keeps each content block's, choice's and field's text apart, reads only the events it knows, and of a delta only the field its type names. So a key split across two deltas of one block is whole for the SDK and not for the view when text the SDK keeps apart comes between them: a delta of another block, a `refusal` between `content` deltas, a `thinking` inside a text delta, or an unknown event. Vendors send one block at a time. | none yet |
+| The SSE-joined view joins every delta in the order it comes, as one text. An SDK keeps each content block's, choice's and field's text apart, reads only the events it knows, and of a delta only the field its type names. So a key split across two deltas of one block is whole for the SDK and not for the view when text the SDK keeps apart comes between them: a delta of another block, a `refusal` between `content` deltas, a `thinking` inside a text delta, or an unknown event. A value split across two Chat call names, the second beside arguments, hides the same way. Vendors send one block at a time, and a call's name whole in its first delta, so it takes a broken or hostile upstream. | By design in v1 ([threat model](../THREAT-MODEL.md#by-design)). The v2 path is one view per content block, choice and field, as the SDKs keep them ([ARCHITECTURE.md, section 12](../design/ARCHITECTURE.md#12-security-model)). |
 
 ## The CONNECT proxy
 
 `Proxy.serveConn` in [internal/egress/proxy.go](../../internal/egress/proxy.go) answers one request on each connection: a tunnel or a refusal.
 The proxy holds no secrets. Of a tunnel's bytes it reads only the TLS ClientHello and the server's answer to it (twice, if the server asks for a retry).
-With no `proxy_listen` in the config, there is no proxy.
+With no `proxy_listen` and no `session_dir` in the config, there is no proxy. With `session_dir`, each session the admin socket adds gets a `proxy.sock`, whatever `proxy_listen` says.
+ARCHITECTURE.md, section 7, has the design of the proxy and its checks.
 
 | # | Step | Function | Refusal: status and `code` |
 |---|---|---|---|
@@ -563,19 +589,23 @@ Connection: close
 
 `proxyKey` takes the session key from `Proxy-Authorization`.
 It reads the password of `Basic`, or its user name when the password is empty, or a `Bearer` token.
-npm, pip, go and curl send it from `HTTPS_PROXY`, as in `HTTPS_PROXY=http://agent:<session key>@127.0.0.1:18121`.
+A client takes it from the `HTTPS_PROXY` URL, as in `HTTPS_PROXY=http://agent:<session key>@127.0.0.1:18121`, which [examples/docker/agent-entry.sh](../../examples/docker/agent-entry.sh) sets. The saved probes are curl's: npm, pip and go have not run through the proxy yet ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
 With no valid session key, the reply is 407, with `Proxy-Authenticate: Basic realm="agent-gateway"`.
 
 A connection takes one of the `caps.max_conns` slots only once its session key checks out, so a client that sends no head, or a wrong key, never holds one.
 Until its head comes, a connection is one of at most `caps.max_conns` that wait for theirs. Past that, a new one closes the one that has waited longest: a client sends its CONNECT at once, so that one is likely to send none.
 So connections with no key can't starve a session of tunnels. The sessions share the slots, though: two sessions at the default `session_conns` (32) can fill the default 64.
 
+| Known limit | Issue |
+|---|---|
+| The sessions share the proxy's `caps.max_conns` slots, so two sessions at 32 tunnels each fill the default 64, and a third session gets 503 `too_many_conns`. Until the fix, set `caps.max_conns` to at least the number of sessions times `session_conns`. | [#117](https://github.com/dbabi/agent-gateway/issues/117), milestone 5 |
+
 `proxy.require_session: false` lets a CONNECT through with no session key, or a wrong one.
 Then any local process that can reach the socket can use the proxy, with no tunnel cap per session.
 Such a connection takes its slot once its head is read, from `caps.max_conns` more that only these connections share. So one process can hold all of those, but none of the sessions'.
 agent-gateway prints a warning at start when it is set.
 
-A refusal with no session, the 407 and, with `require_session: false`, any other one of a connection with no key, has its record under the model API's quota on refusals before a session is known: 10 at once, then 10 a second ([#98](https://github.com/dbabi/agent-gateway/issues/98)). Past it, one `connect` record a second counts the rest in `suppressed`, with a `proxy: DENY suppressed=` line, and `serve` writes the last count before its stop record. A refusal of a known session always gets its own record.
+A refusal with no session, the 407 and, with `require_session: false`, any other one of a connection with no key, has its record under a quota of its own, the same size as the model API's quota on refusals before a session is known: 10 at once, then 10 a second ([#98](https://github.com/dbabi/agent-gateway/issues/98)). Past it, one `connect` record a second counts the rest in `suppressed`, with a `proxy: DENY suppressed=` line, and `serve` writes the last count before its stop record. A refusal of a known session always gets its own record.
 
 On a session's own `proxy.sock` ([#82](https://github.com/dbabi/agent-gateway/issues/82)), `Proxy.ServeSession` binds each connection to that session.
 Its key must find that session, live, whatever `require_session` says. A key or canary of another session, live or in its tomb, gets 403 `wrong_session` and an `alert` record; any other key, or none, gets 407 `proxy_auth`. Both refusals' records have `socket` and an empty `session`, and every later refusal on the socket names it too. All of them are under the socket's quota, and the alert under its own ([#97](https://github.com/dbabi/agent-gateway/issues/97)).
@@ -683,6 +713,7 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 ## The audit log
 
 `audit.Log` in [internal/audit/audit.go](../../internal/audit/audit.go) appends one JSON line per decision to the file that `audit_log` names.
+ARCHITECTURE.md, section 9, has the design of the audit log.
 
 - `audit.Open` opens the file for append, and creates it with mode `0600`. It counts the bytes already in the file.
 - With `audit_max_bytes` and `audit_keep` set, `Write` rotates the file before a line that would take it past `audit_max_bytes`, under the same lock. It renames `<audit_log>.<audit_keep-1>` onto `.<audit_keep>`, which drops the oldest, and so on down to `<audit_log>`, which becomes `.1`, then opens a new `<audit_log>`. A rename or open that fails fails the `Write`, and the line goes into no file. The next `Write` tries again, and moves no file if `<audit_log>` is already gone. Each shift logs one line to stderr, `audit: rotated <audit_log>`, which names the oldest file and its size when the shift drops it. [Configuration](Configuration.md#audit_max_bytes-and-audit_keep) has the bound.
@@ -690,7 +721,7 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 - `Write` adds `ts`, the time in UTC to the millisecond, and writes the line under a lock.
 - `Write` also adds `seq`, one more than the line before, and `prev`, the hex SHA-256 of that line without its newline ([#20](https://github.com/dbabi/agent-gateway/issues/20)), so the records are one hash chain, from file to file across a rotation or a reopen. At start, `audit.Open` reads the file's last whole line and goes on from it; an empty file starts a chain at seq 1, with 64 zeros as `prev`. `Open` logs that place to stderr, `audit: opened <audit_log> at seq <n>, sha256 <hash>`, and `Close` the place it ends at, `audit: closed ...`, so a change made to the files while the gateway is stopped shows outside them. A line that is not written whole leaves the chain where it was. If the file took part of it, as a full disk does, `Write` cuts that part off at once, and a start on a file that ends inside a line cuts that part off before its first line, so the next line is never run on from a piece of one (`Log.cut`). `agent-gateway audit verify` (`audit.Files` and `audit.Verify` in [internal/audit/chain.go](../../internal/audit/chain.go)) reads the files oldest first and reports the first line where the chain breaks. With one path, `Files` refuses when another tool's old file, such as logrotate's `<audit_log>-20261201`, sits next to the log's own: its name does not say where it goes among them.
 - At start, `serve` passes every real key, session key and decoy to `Forbid`. The admin socket forbids an added session's values just before its add, and `Unforbid`s them when `Store.Sweep` drops its tomb, or at once if the add is refused. A reload forbids the file's sessions' values before `Store.Reload` can make them found, then undoes that once for each value an old config session held too, and at once for all of them if the reload is refused. Each `Forbid` of a value counts, and the value stays forbidden until every one is undone, so an add refused for a value that another session holds leaves it forbidden. A record that holds one, raw or JSON-escaped, becomes an `audit_redacted` line, and `Write` returns an error. For a value that is a valid canary (every session key and decoy), the check also runs its canary scanner over the line, so a value split by other bytes, such as the `/` between `ptr` segments, or in base64 or hex, is found too.
-- `Holds` runs the same check on any text. `Server.deny` uses it to leave out a `ptr`, name or wording that holds a value, before it writes the record and the `DENY` line.
+- `Holds` runs the same check on any text. `Server.deny` uses it to leave out a `ptr`, name or wording that holds a value, before it writes the record and the `DENY` line. `Proxy.refuse` uses it to leave a CONNECT target that holds a value out of the record, and `errText` to leave an upstream error's text out of a log line. The metrics use it to leave out a session whose name holds a value ([DECISIONS.md](../../DECISIONS.md), decisions 55, 65 and 71).
 - The gateway writes its `llm` allow record before it connects to the vendor. If that write fails, the request gets 503 `audit_unavailable`, and the vendor gets nothing.
 - The proxy writes its `connect` allow record after the pinned dial, so its TCP connection to the registry is already open. If that write fails, the proxy answers 503 `audit_unavailable` and closes that connection. No tunnel byte flows.
 - A failure to write any other record does not stop the request.
@@ -703,7 +734,7 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 | `llm` | The gateway allows or refuses a request. | `id`, `decision`. Allow: `session`, `vendor`, `endpoint`, `model`, `stream`, `server_tools`, `body.sha256`, `body.len`. Refusal: `status`, `what`, `vendor`, and when known `endpoint`, `session`, `ptr`, `name`, and `socket` on a session's own socket. Refusals before the session check past 10 a second: only `decision` and `suppressed`, their count, with no `id`. |
 | `llm_end` | The vendor's reply ends, or the agent goes away before it comes. | `id`, `session`, `status` (the vendor's, if it answered), `outcome`, `bytes` (what reached the agent), `ms` |
 | `alert` | A reply is refused or cut for the real key or a canary, or a stream for its size or an event's, or for an event that reads as two texts. Also a request on a session's own socket with another session's key or canary. | `id`, `session`, `reason` (`reflect`, `canary_reply`, `reply_bytes`, `event_bytes` or `event_lines`), `where` (`header`, `body` or `stream`). For a request on a session's own socket: `reason` `wrong_session`, `where` (`gw.sock`, with `id`, or `proxy.sock`), `socket` (its session), `owner` (the session that holds the value) and `live`, and no `session`. |
-| `connect` | The proxy allows or refuses a CONNECT. A tunnel refused at a ClientHello gets a second one, a refusal with `code` `sni_mismatch`, after its allow record. | `decision`, `session` (empty with no session key). Allow: `entry`, `addr`. Refusal: `code`, and when known `entry`, `what`. On a session's own socket: `socket`, and `session` empty for a refusal of the key. Refusals with no session past their quota: only `decision` and `suppressed`, their count. |
+| `connect` | The proxy allows or refuses a CONNECT. A tunnel refused at a ClientHello gets a second one, a refusal with `code` `sni_mismatch`, after its allow record. | `decision`, `session` (empty with no session key). Allow: `entry`, `addr`. Refusal: `code`, and when known `entry` (left out when it holds a key or a canary), `what`. On a session's own socket: `socket`, and `session` empty for a refusal of the key. Refusals with no session past their quota: only `decision` and `suppressed`, their count. |
 | `connect_end` | A tunnel closes. A tunnel refused at a ClientHello has none. | `session`, `entry`, `up` and `down` (bytes), `ms` |
 | `session_add` | The admin socket adds a new session. A repeated add writes none. | `session`, `ttl_s`, `uid` (the caller's), and `policy` when the add names one |
 | `session_revoke` | The admin socket revokes a live session. | `session`, `uid` |
@@ -715,28 +746,47 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 `endpoint` is the vendor's own path, such as `/v1/messages`.
 `id` ties a request's records together, and it matches the `id` in the request's refusal.
 
-These lines come from the [Docker quickstart run](../../results/docker-quickstart/). They show an allowed request and its end, a CONNECT to a vendor, and a canary in a prompt.
+These lines come from a [run of Getting Started's stand-in config](../../results/docs/wiki-v1/samples.txt). They show an allowed request and its end, a canary in a prompt, and a CONNECT to a vendor. They are four of its records, not all in a row: each `prev` is the hash of the record before it in the log.
 
 ```json
-{"body":{"len":78603,"sha256":"e9f68854c40a47ad28d162c872e7b9aee267d593db0f59fd8eea9d9185d322d2"},"decision":"allow","endpoint":"/v1/messages","id":"gw_ee3749ba48c115ae","model":"claude-opus-5-5","server_tools":null,"session":"agent-1","stream":true,"ts":"2026-11-30T01:51:41.470Z","type":"llm","vendor":"anthropic"}
-{"bytes":1424,"id":"gw_ee3749ba48c115ae","ms":7,"outcome":"ok","session":"agent-1","status":200,"ts":"2026-11-30T01:51:41.473Z","type":"llm_end"}
-{"code":"llm_vendor","decision":"deny","entry":"api.anthropic.com:443","session":"agent-1","ts":"2026-11-30T01:51:41.944Z","type":"connect"}
-{"decision":"deny","endpoint":"/v1/messages","id":"gw_4b0b946461ee9b24","name":"key","session":"agent-1","status":403,"ts":"2026-11-30T01:51:41.957Z","type":"llm","vendor":"anthropic","what":"canary"}
+{"body":{"len":91,"sha256":"d4a674e4eb4d6130e25e156939ea03800d232435f720b664432f1fa8850e80af"},"decision":"allow","endpoint":"/v1/messages","id":"gw_9186a9e949686d5e","model":"claude-opus-5-5","prev":"db108a3e1439f9f4bf6e5058b5f17ea65ed1d3f8be8c10df0683f485a05ca8f0","seq":2,"server_tools":null,"session":"agent-1","stream":false,"ts":"2026-12-01T20:24:05.992Z","type":"llm","vendor":"anthropic"}
+{"bytes":303,"id":"gw_9186a9e949686d5e","ms":1,"outcome":"ok","prev":"7471cd84b0f151ade0f848a074207af1d19f2a2f263373d1d1e1cbac7562e390","seq":3,"session":"agent-1","status":200,"ts":"2026-12-01T20:24:05.993Z","type":"llm_end"}
+{"decision":"deny","endpoint":"/v1/messages","id":"gw_99b4e52c4bbca9b3","name":"key","prev":"996f78633a8a9904f3261c932b9b5e812c913429d4dfdd1c810860598822de38","seq":5,"session":"agent-1","status":403,"ts":"2026-12-01T20:24:06.071Z","type":"llm","vendor":"anthropic","what":"canary"}
+{"code":"llm_vendor","decision":"deny","entry":"api.anthropic.com:443","prev":"2c74ee587a9caa702a943f5002822b79ad68b8d8946e72fbc5b5ce0468ec969b","seq":7,"session":"agent-1","ts":"2026-12-01T20:24:06.148Z","type":"connect"}
 ```
 
 The process log on stderr is a separate stream.
 It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway (past 10 a second, refusals before the session check share one `DENY suppressed=` line a second), an `ALERT` line for each `alert` record, an `audit: rotated` line for each rotation of the audit log, an `audit: reopened` line for each reopen, an `audit: cut` line for each piece of a line cut off it, and an `audit: opened` and an `audit: closed` line at each start and stop.
+The features that came later add these lines:
+
+- at each `SIGHUP` ([#17](https://github.com/dbabi/agent-gateway/issues/17)): `reloaded <path>: <n> sessions in the file, <n> proxy entries`, or `reload refused, and the config before it stays: <err>`;
+- when a reopen fails ([#19](https://github.com/dbabi/agent-gateway/issues/19)): `audit: reopen <path>: <err>; every record fails until it opens`;
+- from the metrics ([#18](https://github.com/dbabi/agent-gateway/issues/18)): `metrics on <addr>` at start, and `metrics: sessions left out, since each one's name holds a secret value: <n>` at a scrape;
+- from the peer checks ([#15](https://github.com/dbabi/agent-gateway/issues/15), [#82](https://github.com/dbabi/agent-gateway/issues/82)): `admin: refused peer uid ...`, or `<socket>: refused peer uid ...` on a session's own socket.
+
+[ARCHITECTURE.md, section 2.7](../design/ARCHITECTURE.md#27-audit-records-and-log-lines) lists every line.
 A line about an upstream error leaves the error's text out if it holds a secret: Go's HTTP client quotes the upstream's bytes in it, such as a malformed status line.
 
 | Known limit | Issue |
 |---|---|
-| The hash chain has no key, and the gateway seals no file: anyone who can write the files can rewrite them whole, with new hashes, and `verify` passes. An edit of the last record, or a cut after it, shows at the gateway's next record only while it runs: a start goes on from the file as it finds it, so a change made while the gateway is stopped shows only as an `audit: opened` line that does not repeat the `audit: closed` line before it, or against a seq and hash that `verify` printed earlier and that someone kept elsewhere. A start on a file that is gone or empty begins a new chain, which `verify` takes as given at a file's first line, so the file before it can lose its last records unseen by `verify`. Lines from before the chain are skipped, and the first record read is taken as given, since the log's own rotation drops the oldest files. | — |
+| The hash chain has no key, and the gateway seals no file: anyone who can write the files can rewrite them whole, with new hashes, and `verify` passes. An edit of the last record, or a cut after it, shows at the gateway's next record only while it runs: a start goes on from the file as it finds it, so a change made while the gateway is stopped shows only as an `audit: opened` line that does not repeat the `audit: closed` line before it, or against a seq and hash that `verify` printed earlier and that someone kept elsewhere. A start on a file that is gone or empty begins a new chain, which `verify` takes as given at a file's first line, so the file before it can lose its last records unseen by `verify`. Lines from before the chain are skipped, and the first record read is taken as given, since the log's own rotation drops the oldest files. | By design: an anchor off the box is out of scope for v1 ([ARCHITECTURE.md, section 15](../design/ARCHITECTURE.md#15-out-of-scope-for-v1-decided)). The v2 path ships the chain head off the box ([section 12](../design/ARCHITECTURE.md#12-security-model)). |
+
+## Metrics
+
+`serve` serves each entry of `metrics_listen` ([#18](https://github.com/dbabi/agent-gateway/issues/18)) with an HTTP server of its own, behind its own `limit` of `caps.max_conns` connections, as a model-API listener is.
+Its handler is `Set.ServeHTTP` in [internal/metrics/metrics.go](../../internal/metrics/metrics.go): `GET /metrics` gets the text, and any other path or method gets 404.
+
+- The gateway and the proxy count into one `metrics.Set`. Each session's own counts sit in its `Session`, so they end with it.
+- `Set.Text` writes Prometheus's text format, version 0.0.4, by hand, since the code uses no dependency.
+- A label holds a word of a closed vocabulary, a status code or a session's name, never a key, a canary or a value a request chose.
+- Before it lists a session, `Set.Text` asks the audit log's `Holds` whether the session's name holds a forbidden value, and leaves out one that does. It asks again only once `audit.Log.Gen` shows that the forbidden values changed, so a scrape takes the audit log's lock only then.
+- There is no authentication. [Configuration](Configuration.md#metrics-metrics_listen) lists each metric, and who can read them.
 
 ## Package map
 
 | Path | What it holds | Names to look for |
 |---|---|---|
-| [cmd/agent-gateway/main.go](../../cmd/agent-gateway/main.go) | The binary: `serve`, `check`, `mint`, `forward` and `version`, and the reload on `SIGHUP` | `run`, `serve`, `reload`, `bind`, `listenLoopback`, `limit`, `forward` |
+| [cmd/agent-gateway/main.go](../../cmd/agent-gateway/main.go) | The binary: `serve`, `check`, `mint`, `forward`, `audit verify` and `version`, the reload on `SIGHUP`, and the metrics listeners | `run`, `serve`, `reload`, `verify`, `bind`, `listenLoopback`, `limit`, `httpServer`, `forward` |
 | [cmd/agent-gateway/admin.go](../../cmd/agent-gateway/admin.go) | The admin socket: its calls, its records and the sweep. `peerUID` is in `peer_linux.go`. | `admin.conn`, `admin.do`, `admin.sweep`, `peerUID` |
 | [cmd/agent-gateway/sockets.go](../../cmd/agent-gateway/sockets.go) | Each added session's own `gw.sock` and `proxy.sock`: made at its add, closed at its revoke or TTL, their peer check and caps | `sockets.ensure`, `sockets.prune`, `sockets.stop`, `peered`, `checkDir` |
 | [cmd/fake-upstream/main.go](../../cmd/fake-upstream/main.go) | The stand-in upstream for tests. It checks the injected key on every request. | `main` |
@@ -757,8 +807,11 @@ A line about an upstream error leaves the error's text out if it holds a secret:
 | [internal/audit/quota.go](../../internal/audit/quota.go) | A token bucket on one source's records, which counts those past it ([#97](https://github.com/dbabi/agent-gateway/issues/97)) | `Quota`, `NewQuota`, `Quota.Allow`, `Quota.Flush` |
 | [internal/audit/chain.go](../../internal/audit/chain.go) | The hash chain: where a restart goes on from, and `audit verify`'s check of the files | `tail`, `Verify`, `Files`, `Break` |
 | [internal/metrics/metrics.go](../../internal/metrics/metrics.go) | The Prometheus metrics ([#18](https://github.com/dbabi/agent-gateway/issues/18)), in the text format, written by hand. The gateway and the proxy count into one `Set`; each session's own counts sit in its `Session`. New code, not from agentbox. | `New`, `Set.Text`, `Set.ServeHTTP`, `Buckets` |
-| [scripts/](../../scripts/) | `check.sh`, `e2e-cli.sh`, `docker-quickstart.sh`, `bench.sh`, and the Lima VM config in `vm/` | |
+| [scripts/](../../scripts/) | `check.sh`, `e2e-cli.sh`, `docker-quickstart.sh`, `bench.sh`, the Lima VM config in `vm/`, and `wiki-sync.py`, which copies `docs/wiki/` to the GitHub wiki | |
 | [examples/docker/](../../examples/docker/) | The Docker quickstart's config, agent image and entrypoint | |
+| [Dockerfile](../../Dockerfile) | The gateway image, `FROM scratch`, and the stand-in's own build target, `fake-upstream` | |
+| [docs/threatmodel_test.go](../../docs/threatmodel_test.go) | The `docs` package: its one test, `TestThreatModel`, holds [docs/THREAT-MODEL.md](../THREAT-MODEL.md) to the code ([#23](https://github.com/dbabi/agent-gateway/issues/23)) | `TestThreatModel`, `declared`, `links` |
+| [.github/workflows/](../../.github/workflows/) | `ci.yml` (the unit, test, lint, e2e and docker jobs), `fuzz.yml` (the nightly fuzzing) and `wiki.yml` (the wiki sync) | |
 
 The code uses the Go standard library only: [go.mod](../../go.mod) has no `require` line.
 Code adapted from [agentbox](https://github.com/dbabi/agentbox) names its source in a comment.
@@ -772,3 +825,6 @@ Each package's tests sit next to it. `scripts/check.sh` runs gofmt, go vet, `go 
 - [Security Model](Security-Model.md): what each check stops, and every known limit.
 - [Testing](Testing.md): the runs behind each measured claim.
 - [DECISIONS.md](../../DECISIONS.md): why each part works the way it does.
+- [docs/design/ARCHITECTURE.md](../design/ARCHITECTURE.md): the design of each part, with its decision and evidence: the request path (section 5), the reply relay (6), the proxy (7), sessions (8), the audit log (9), the security model (12) and the failure modes (13).
+- [docs/design/PLAN.md](../design/PLAN.md): what is built, and which milestone holds each open item.
+- [docs/THREAT-MODEL.md](../THREAT-MODEL.md): what the gateway protects, and the test behind each check this page describes.

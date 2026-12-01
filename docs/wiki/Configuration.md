@@ -20,6 +20,14 @@ This page lists every field, with its type, its default and the check that refus
 | Sessions added while the gateway runs, with a time limit | Built, on Linux: the [admin socket](#the-admin-socket) adds, revokes and lists sessions, each with an optional TTL ([#15](https://github.com/dbabi/agent-gateway/issues/15)). Added sessions live in memory only. |
 | Sockets of each added session's own, which take only its key | Built, on Linux: with [`session_dir`](#session-sockets-session_dir-and-relay_uids), each session the admin socket adds gets its own `gw.sock` and `proxy.sock` ([#82](https://github.com/dbabi/agent-gateway/issues/82)). |
 | Prometheus metrics | Built: [`metrics_listen`](#metrics-metrics_listen) serves them on a Unix socket or a loopback port ([#18](https://github.com/dbabi/agent-gateway/issues/18)). |
+| The audit log's rotation, its reopen on `SIGHUP`, and its hash chain with `audit verify` | Built: [`audit_max_bytes` and `audit_keep`](#audit_max_bytes-and-audit_keep) ([#85](https://github.com/dbabi/agent-gateway/issues/85)), the [reopen](#audit_log) ([#19](https://github.com/dbabi/agent-gateway/issues/19)) and [the hash chain](#the-hash-chain-and-audit-verify) ([#20](https://github.com/dbabi/agent-gateway/issues/20)). |
+| The refusal of the box's own addresses, and more networks to refuse | Built: every DNS answer is checked against the box's interfaces and [`deny_prefixes`](#deny_prefixes) ([#83](https://github.com/dbabi/agent-gateway/issues/83)). |
+| Bounds on the records of refusals | Built: a quota on the refusals made before a session is known, one on the proxy's refusals with no session ([#98](https://github.com/dbabi/agent-gateway/issues/98)), and [quotas on a session's own sockets](#records-on-a-sessions-sockets) ([#97](https://github.com/dbabi/agent-gateway/issues/97)). |
+| A cap on a reply that moves no byte | Designed, not built: `caps.reply_idle_s`, in milestone 4 ([#113](https://github.com/dbabi/agent-gateway/issues/113)). See [caps](#caps). |
+| Fixes of the open bugs on this page | Designed, not built, in milestone 5: a stray `}` or `]` after the object ([#118](https://github.com/dbabi/agent-gateway/issues/118)), one `serve` per socket ([#119](https://github.com/dbabi/agent-gateway/issues/119)), and fair shares of the connection slots ([#116](https://github.com/dbabi/agent-gateway/issues/116), [#117](https://github.com/dbabi/agent-gateway/issues/117)). |
+| Refuse a config file or `key_file` that another uid can write | Designed, not built, in milestone 5 ([#120](https://github.com/dbabi/agent-gateway/issues/120)). On Linux, the gateway will also keep its memory and environment from processes of its own uid. |
+
+[PLAN.md](../design/PLAN.md) has the state of each milestone's gate.
 
 ## Write and check a config
 
@@ -42,7 +50,7 @@ Run the steps below in that directory, on the machine that will run the gateway.
    chmod 600 gw.json
    ```
 
-   The file now holds the session key, so `chmod` makes it readable by you alone.
+   The file now holds the session key, so `chmod` makes it readable by you alone. Nothing in the gateway checks the file's mode yet ([#120](https://github.com/dbabi/agent-gateway/issues/120)).
 
 2. Check the config, in a shell where `ANTHROPIC_API_KEY` holds your real Anthropic key:
 
@@ -73,7 +81,7 @@ The [README](../../README.md#config) shows a config with every top-level field e
 A value of the wrong JSON type is refused, for example `config: json: cannot unmarshal number into Go struct field File.socket_mode of type string`.
 Data after the object is refused too: `config: trailing data after the JSON object`.
 
-Open bug: this check misses a stray `}` or `]` after the object, and anything that follows it. `check` then prints `config ok`.
+Open bug: this check misses a stray `}` or `]` after the object, and anything that follows it. `check` then prints `config ok`. [#118](https://github.com/dbabi/agent-gateway/issues/118) fixes it, in milestone 5.
 
 ## Reload on `SIGHUP`
 
@@ -167,7 +175,7 @@ At `serve`:
 - If any other kind of file is at the path, `serve` stops: `agent-gateway: /run/agent-gateway/gw.sock exists and is not a socket`.
 - `serve` binds every listener before it serves any. If one fails to bind, `serve` stops, and it removes only the sockets it made.
 
-Open bug: two `serve`s started at the same moment on one stale socket can both find it stale. The second then replaces the first one's new socket. On macOS, a running gateway whose connection backlog is full refuses the dial, so its socket looks stale.
+Open bug: two `serve`s started at the same moment on one stale socket can both find it stale. The second then replaces the first one's new socket. On macOS, a running gateway whose connection backlog is full refuses the dial, so its socket looks stale. [#119](https://github.com/dbabi/agent-gateway/issues/119) fixes both, in milestone 5.
 
 ## `socket_mode`
 
@@ -191,7 +199,7 @@ The path of the audit log. It is required: `config: audit_log is required`.
 
 - The log is one JSON object per line, and the gateway only appends to it.
 - `serve` creates the file with mode 0600 if it is missing. The directory must exist, or `serve` stops with `agent-gateway: audit log: open /var/lib/agent-gateway/audit.jsonl: no such file or directory`.
-- The log checks each record for the real keys, the session keys and the canaries. That includes the key and canaries of each session the [admin socket](#the-admin-socket) adds, from just before the add until its tomb is dropped: an hour after the session ends, or sooner past 128 tombs. A record that holds one, raw or JSON-escaped, is written as an `audit_redacted` line instead. So is a record that holds a session key or canary in a form the canary scan finds: split by other bytes, such as the `/` of a JSON pointer, in base64 or in hex. A real key gets that check too if all its bytes are in `A-Z a-z 0-9 _ -`. A real key shorter than 8 bytes is not checked.
+- The log checks each record for the real keys, the session keys and the canaries. That includes the key and canaries of each session the [admin socket](#the-admin-socket) adds, from just before the add until its tomb is dropped: an hour after the session ends, or sooner past 128 tombs. A record that holds one, raw or JSON-escaped, is written as an `audit_redacted` line instead. So is a record that holds a session key or canary in a form the canary scan finds: split by other bytes, such as the `/` of a JSON pointer, in base64 or in hex. A real key gets that check too if it is a valid canary: 24 to 512 bytes, all in `A-Z a-z 0-9 _ -`. Any other real key is found only raw or JSON-escaped, and one shorter than 8 bytes is not checked.
 - A refusal's `ptr` or `name` that the same check finds a value in is left out, of the record, of the `DENY` line and of the reply. So the refusal keeps its record, with its session.
 - If the gateway cannot write the record of a request it would forward, it refuses the request with 503 `audit_unavailable`. The proxy does the same for a tunnel.
 - A refusal made before a session is known, 404 `endpoint` or 401 `session`, closes its connection. The first 10 at once get a record each, and then 10 a second. Past that, one record a second counts the rest: `{"decision":"deny","suppressed":n,"type":"llm"}`. The proxy's refusals with no session, such as a 407 `proxy_auth`, have the same quota, and their count is `{"decision":"deny","suppressed":n,"type":"connect"}` ([#98](https://github.com/dbabi/agent-gateway/issues/98)). A refusal of a known session always gets its own record. A session's own sockets have quotas of their own instead ([records](#records-on-a-sessions-sockets)).
@@ -206,7 +214,7 @@ The path of the audit log. It is required: `config: audit_log is required`.
 Each record holds `seq`, one more than the record before it, and `prev`, the hex SHA-256 of that record's line without its newline ([#20](https://github.com/dbabi/agent-gateway/issues/20)).
 The chain runs from file to file, across the gateway's own rotation, a reopen and a restart, which goes on from the file's last whole line.
 A start on an empty file begins a new chain, at `seq` 1 with 64 zeros as `prev`.
-Each record is about 85 bytes longer for it.
+Each record is 82 to 88 bytes longer for it, and takes about 0.8 µs more to write ([results/audit/chain/bench.txt](../../results/audit/chain/bench.txt)).
 
 A full disk, a quota or the file size limit can take part of a record and then fail its write. The gateway then cuts that part off the file at once, so the next record starts a line of its own, and stderr gets `audit: cut <n> bytes off the end of <audit_log>, a line not written whole`. A start on a file that ends inside a line, after a crash, cuts that part off before its first record, with the same line.
 
@@ -258,7 +266,7 @@ Limits:
 - The log rotates by size only. It does not compress old files, sync them to disk, or rotate by age.
 - Lowering `audit_keep` leaves the old files past the new count where they are. Remove them by hand.
 - With both fields set, another tool may still rotate the file, with a `SIGHUP` after ([#19](https://github.com/dbabi/agent-gateway/issues/19)), but only to names apart from `<audit_log>.1` to `<audit_log>.<audit_keep>`, such as logrotate's `dateext`: the gateway's own rotation renames those, and would move the tool's files too. The gateway goes on counting the bytes of the file it reopens, so the cap still holds for its own files. `audit verify` then needs every file named, oldest first ([the hash chain](#the-hash-chain-and-audit-verify)).
-- A flood of refusals turns the files over and drops the oldest records, the `start` record too. A client with no key could make such a flood: each proxy 407 `proxy_auth` got a record of its own, of about 100 bytes, with no rate bound. On a busy shared host, 30,000 of them took 1.9 to 3.1 s, so 576 MiB turned over in about 6 to 10 minutes ([results/audit/rotation/](../../results/audit/rotation/)). Now they are under the model API's quota, 10 at once and then 10 a second ([#98](https://github.com/dbabi/agent-gateway/issues/98)), so the log grows by about 1 KB a second from them at most. The stderr lines above remain the trace of what a rotation drops. Without rotation, the same flood fills the disk, and every allowed request gets 503 `audit_unavailable`.
+- A flood of refusals turns the files over and drops the oldest records, the `start` record too. A client with no key could make such a flood: each proxy 407 `proxy_auth` got a record of its own, of about 100 bytes, with no rate bound. On a busy shared host, 30,000 of them took 1.9 to 3.1 s, so 576 MiB turned over in about 6 to 10 minutes ([results/audit/rotation/](../../results/audit/rotation/)). Now they are under a quota of the proxy's own, 10 at once and then 10 a second ([#98](https://github.com/dbabi/agent-gateway/issues/98)). With `seq` and `prev`, each such record is 184 to 185 bytes, and the record a second that counts the rest is 168 ([results/docs/wiki-v1/samples.txt](../../results/docs/wiki-v1/samples.txt)). So they add about 2 KB a second at most. The model API's refusals before a session have a quota of their own of the same size, so a flood of both can write twice that. The stderr lines above remain the trace of what a rotation drops. Without rotation, the same flood fills the disk, and every allowed request gets 503 `audit_unavailable`.
 
 ## `upstreams`
 
@@ -279,11 +287,12 @@ The names are `anthropic` and `openai`. Any other name is refused: `config: upst
 | A `key_file` must be readable | `config: upstreams.anthropic.key_file: open /run/secrets/anthropic: no such file or directory` |
 | After the whitespace around it is trimmed, the key is printable ASCII with no spaces | `config: upstreams.anthropic: the key holds a byte outside printable ASCII` |
 
-- The gateway reads each key once, at start. The trim drops a final newline in a key file.
+- The gateway reads each key at start, and again at each `SIGHUP` ([#17](https://github.com/dbabi/agent-gateway/issues/17)): a `key_file` from disk, and a `key_env` from the environment `serve` started with. A changed key refuses the whole reload, with `config: Upstreams: a reload can't change it; restart instead`, and so does a `key_file` that can't be read. So to change a key, restart `serve`.
+- The trim drops a final newline in a key file.
 - No session key or canary may equal a real key. The [sessions](#sessions) checks refuse it.
 - An empty key is accepted with a warning: `WARNING upstreams.anthropic: no key set; its requests are refused`. The key is empty when the variable is unset or empty, or the file is empty. Each request for that vendor then gets 502 `upstream_key`.
 - A vendor with no entry gets the same 502 `upstream_key`, with no warning.
-- In Docker, pass the variable from your shell with `-e ANTHROPIC_API_KEY`. Or mount a file and name it in `key_file`, as the README example does with `/run/secrets/openai`.
+- In Docker, pass the variable from your shell with `-e ANTHROPIC_API_KEY`. Or mount a file and name it in `key_file`, as the README example does with `/run/secrets/openai`. The gateway does not check who can write the file yet ([#120](https://github.com/dbabi/agent-gateway/issues/120)).
 
 ### The base URL
 
@@ -333,6 +342,8 @@ So it looks like an Anthropic API key. An agent takes it for one, and stock secr
 A session key is not a credential for any vendor.
 Still, any process that holds one can send model requests through the gateway, and the gateway adds the real key to them.
 So keep the config file readable by the gateway's user alone, and give each agent only its own key.
+Nothing checks the file's mode today. `serve` and `check` read the config and every `key_file` without checking who can write them, and the next start sends the real key to any `base_url` written there.
+In milestone 5, [#120](https://github.com/dbabi/agent-gateway/issues/120) refuses such files, and on Linux keeps the gateway's memory and environment from processes of its own uid ([ARCHITECTURE.md, section 10](../design/ARCHITECTURE.md#10-config-and-the-binary-internalconfig-cmdagent-gateway)).
 
 ### Canaries
 
@@ -343,7 +354,7 @@ So keep the config file readable by the gateway's user alone, and give each agen
 - The gateway does not plant canaries. Put each one where the agent might look for credentials, such as a fake `GITHUB_TOKEN` variable or a password in `~/.netrc`.
 - To make a fake GitHub token, run `echo "ghp_$(openssl rand -hex 18)"`. It prints 40 characters.
 
-The scanner finds a canary raw, split by bytes outside `A-Z a-z 0-9 _ -`, split across lines numbered as `cat -n` numbers them, in the text column of an `xxd` or `hexdump -C` dump, in base64, in hex, or behind JSON escapes. It misses other encodings, such as encryption or compression, and other letters or digits between its pieces.
+The scanner finds a canary raw, split by bytes outside `A-Z a-z 0-9 _ -`, split across numbered lines (as `cat -n`, `nl`, `grep -n` on one file with or without `-A`, `-B` or `-C`, and Claude Code's Read tool number them), in the text column of an `xxd` or `hexdump -C` dump, in base64, in hex, or behind JSON escapes. It misses other encodings, such as encryption or compression, and other letters or digits between its pieces.
 [Security Model](Security-Model.md) lists its limits.
 
 A request is scanned before its beta and schema refusals. So a canary anywhere in it, even as a JSON key name or a beta, gets 403 `canary`, and the audit record says `canary`.
@@ -363,7 +374,7 @@ warmpool registers one session per microVM on it.
 | `admin_listen` is `unix:` and an absolute path | `config: admin_listen: "127.0.0.1:18122": want unix:/path: the admin socket checks its peer's uid, which only a Unix socket has`, or `config: admin_listen: "unix:admin.sock": a Unix socket needs an absolute path` |
 | `admin_uids` lists at least one uid. There is no default, so a missing list fails closed. | `config: admin_uids: at least one uid is required with admin_listen` |
 | No entry in `listen` or `proxy_listen` is the admin socket's path, compared as [listeners](#listeners-listen-and-proxy_listen) are. Two listeners can't bind one socket. | `config: listen: "unix:/run/agent-gateway/admin.sock": /run/agent-gateway/admin.sock is already a listener` |
-| Each uid is a number from 0 to 4294967295 | `config: json: cannot unmarshal number -1 into Go struct field File.admin_uids of type uint32` |
+| Each uid is a number from 0 to 4294967295 | `config: json: cannot unmarshal number -1 into Go struct field File.admin_uids of type uint32`, from a build with Go 1.26.11. A build with Go 1.27 prints `config: json: cannot unmarshal number -1 into File.admin_uids.0 of type uint32`. |
 
 - With `admin_listen` set, `listen` and `sessions` may be empty. `check` then adds `, an admin socket` to its line: `config ok: 0 listeners, 0 proxy listeners, 0 proxy entries, an admin socket`.
 - The socket is always mode 0600, whatever `socket_mode` says: a group that may use the model API may not add sessions. `serve` binds it after the other listeners, with the same checks for a file already at the path, and removes it when it stops.
@@ -407,7 +418,7 @@ The caller picks the key. warmpool mints its own in the same shape as `agent-gat
 - On a shared listener, requests and tunnels already in flight run to their end. On the session's own sockets, the revoke, or the sweep after its TTL, cuts them.
 - Once a second, a sweep ends each session whose TTL ran out, with a `session_expire` record.
 - An ended session leaves a tomb for an hour. While it lasts, its key and canaries stay forbidden in the audit log, and no new session may use them (`is used twice`). Its name is free at once.
-- At most 128 tombs are kept: past that, the oldest goes first. Each forbidden value costs every audit record about 3.5 µs ([results/audit/forbid-count/bench.txt](../../results/audit/forbid-count/bench.txt)).
+- At most 128 tombs are kept: past that, the oldest goes first. Each forbidden value cost every audit record about 3.5 µs, measured before the one-pass scanner of [#10](https://github.com/dbabi/agent-gateway/issues/10) ([results/audit/forbid-count/bench.txt](../../results/audit/forbid-count/bench.txt)).
 - Once its tomb is gone, an ended key may reach a record again, and an add may use it again.
 
 ### Records
@@ -418,7 +429,7 @@ The caller picks the key. warmpool mints its own in the same shape as `agent-gat
 | `{"session":"wp-0123456789ab","type":"session_revoke","uid":0}` | A revoke that ended a session |
 | `{"session":"t-1","type":"session_expire"}` | The sweep ended a session whose TTL ran out |
 
-Each record also has `ts`. The start record has `"admin": true` when the admin socket is on. If a record can't be written, the gateway logs `admin: audit: <error>` and still acks the call. A refused peer gets a log line only, no record.
+Each record also has `ts`, `seq` and `prev`, as [every record](#the-hash-chain-and-audit-verify) does. The start record has `"admin": true` when the admin socket is on. If a record can't be written, the gateway logs `admin: audit: <error>` and still acks the call. A refused peer gets a log line only, no record.
 
 ### Try it
 
@@ -451,7 +462,7 @@ warmpool's relay dials them for each microVM. So a key copied into another micro
 | `session_dir` is at most 43 bytes, so `<session_dir>/<name>/proxy.sock`, with a name of 48 bytes, fits a socket path on macOS: 103 bytes. Linux allows 107. | `config: session_dir: "/run/...": at most 43 bytes, so <session_dir>/<name>/proxy.sock fits a Unix socket path` |
 | `relay_uids` lists at least one uid. There is no default, so a missing list fails closed. | `config: relay_uids: at least one uid is required with session_dir` |
 | `relay_uids` only with `session_dir` | `config: relay_uids: only with session_dir` |
-| Each uid is a number from 0 to 4294967295 | `config: json: cannot unmarshal number -1 into Go struct field File.relay_uids of type uint32` |
+| Each uid is a number from 0 to 4294967295 | `config: json: cannot unmarshal number -1 into Go struct field File.relay_uids of type uint32`, from a build with Go 1.26.11. A build with Go 1.27 prints `config: json: cannot unmarshal number -1 into File.relay_uids.0 of type uint32`. |
 
 - With `listen` or `proxy_listen` set too, `check` and `serve` warn: `WARNING session_dir with listen or proxy_listen: a session added over the admin socket is also taken on those listeners, by its key alone`. warmpool sets neither.
 - `serve` makes `session_dir`, mode 0700, if it is missing. Its parent must exist. It and each session's dir in it must be a dir, not a symlink, owned by the gateway's uid, with no bits for its group or others. If not, `serve` stops, or the add fails, with `<dir>: want a dir, not a symlink, owned by this uid, mode 0700`.
@@ -497,7 +508,7 @@ A session's two sockets share two quotas on the records they write ([#97](https:
 - A record past its quota is not written, only counted. Each second in which one was, a record holds the count: `{"n":4127,"socket":"wp-1","type":"suppressed"}` for refusals, and `{"n":3550,"of":"alerts","socket":"wp-1","type":"suppressed"}` for alerts, each with a line such as `DENY suppressed=4127 refusals on session wp-1's sockets, past 10 at once and then 1 a second`.
 - The refusals still go out in full: only their records are counted.
 - A revoke, the sweep after a TTL and the stop write the last counts. The stop writes them before its stop record.
-- Ten seconds of flood on one session's sockets, about 75,000 refusals, wrote 20 deny records, 15 alerts and 17 suppressed records, about 35 KB, while the session's own key was served within 43 ms ([results/session/deny-bounds/after.txt](../../results/session/deny-bounds/after.txt)).
+- Ten seconds of flood on one session's sockets, about 75,000 refusals, wrote 20 deny records, 15 alerts and 17 suppressed records, about 35 KB, while the session's own key was served within 43 ms ([results/session/deny-bounds/after.txt](../../results/session/deny-bounds/after.txt)). That run predates the hash chain ([#20](https://github.com/dbabi/agent-gateway/issues/20)). With its 82 to 88 more bytes a record, the same 52 records would take about 39 KB.
 
 ## Metrics: `metrics_listen`
 
@@ -529,7 +540,7 @@ Every label holds a word of a closed vocabulary, a status code or a session's na
 
 The session metrics list only the sessions live at the scrape: a session's counts end with it, so a revoke, a TTL or a [reload](#reload-on-sighup) that drops it or gives it a new key drops its series. One that a reload serves on, with other canaries or another policy, keeps its counts. Every count starts at 0 at each start, and a reload keeps them.
 A session whose name holds a key or canary that the audit log forbids, as it is or as the text writes it (a line feed escaped is a backslash and an `n`), is left out, and each scrape then logs `metrics: sessions left out, since each one's name holds a secret value: 1`.
-That check takes the audit log's lock, which every request's records wait on, so a name is checked at its first scrape and again only after the forbidden values change, as an added session's values come or a tomb's go. A loop of scrapes holds up no request.
+That check takes the audit log's lock, which every request's records wait on, so a name is checked at its first scrape and again only after the forbidden values change, as an added session's values come or a tomb's go. So a scrape takes the lock only when those values changed: `TestTextChecksNamesOnce` scrapes while a record's write holds it. With 64 live sessions and 128 tombs, a scrape took 78 to 120 µs, where it took 5.3 to 7.1 ms when it checked every name each time ([results/metrics/review/bench.txt](../../results/metrics/review/bench.txt)).
 
 Over a Unix socket:
 
@@ -647,6 +658,7 @@ It knows a built-in list, `Betas` in [internal/schema/schema.go](../../internal/
 | `mcp_servers: true` | `mcp-client-2025-04-04`, `mcp-client-2025-11-20` |
 
 - Any other value is refused with 400 and the vendor's own wording: `capability_rejected: beta_header:<value>`. Claude Code then retries without that beta.
+- Claude Code 2.1.333 sends 4 betas that get this 400 today: `per-turn-control-2026-07-01`, `mid-conversation-tool-changes-2026-07-01`, `thinking-token-count-2026-05-13` and `advanced-tool-use-2025-11-20` ([results/e2e-cli/20261201T060846Z/](../../results/e2e-cli/20261201T060846Z/)). In milestone 6, [#126](https://github.com/dbabi/agent-gateway/issues/126) admits each one with its fields, or refuses it with a written reason. Read it before you add one of them here.
 - `extra_betas` adds values to the list. `check` accepts any value.
 - A beta opens no request field. A field outside the closed schemas is still refused.
 - `extra_betas` applies to Anthropic only. On a request to `/openai`, the only `OpenAI-Beta` value the gateway forwards is `responses=experimental`.
@@ -707,8 +719,10 @@ A refusal sent before the request's body is read whole closes the connection, wi
 
 Open bugs:
 
-- `max_conns` on the model API: a connection takes a slot before its request headers are read, and they have 30 seconds. So connections with no key can hold every slot, 30 seconds at a time, with headers they never finish.
-- `max_conns` on the proxy is shared by every session: two sessions at the default `session_conns` (32) can fill the default 64, and starve a third. Set `max_conns` to at least the number of sessions times `session_conns`.
+- `max_conns` on the model API: a connection takes a slot when it is accepted, before its request headers are read, and gives it back only when it closes. The headers have 30 seconds, and an idle keep-alive connection stays open for 2 minutes. So connections with no key can hold every slot, 30 seconds at a time, with headers they never finish, and one session's 64 idle keep-alive connections can hold every slot for 2 minutes. [#116](https://github.com/dbabi/agent-gateway/issues/116) fixes both, in milestone 5.
+- `max_conns` on the proxy is shared by every session: two sessions at the default `session_conns` (32) can fill the default 64, and starve a third. Set `max_conns` to at least the number of sessions times `session_conns`. [#117](https://github.com/dbabi/agent-gateway/issues/117) gives each session a fair share, in milestone 5.
+
+Not built yet: `caps.reply_idle_s` ([#113](https://github.com/dbabi/agent-gateway/issues/113), milestone 4) will cut a reply that moves no byte for that long, 300 seconds by default. `check` refuses it today, as an unknown field. Today the gateway waits up to 10 minutes for a reply's headers, then sets no deadline on its body. So a reply that stalls after its headers holds one of its session's `session_requests` slots until one side closes.
 
 ### Limits you cannot set
 
@@ -718,6 +732,10 @@ Open bugs:
 | JSON values in a request body | 262144 |
 | `Content-Encoding` of a request body | `identity` or `gzip` |
 | Request headers on the model API | 64 KiB, sent within 30 seconds |
+| An idle keep-alive connection on the model API | closed after 2 minutes |
+| A reply's headers from the vendor | 64 KiB, within 10 minutes |
+| A line, or an event's data, in a streamed reply | 4 MiB. Past it, the stream is cut (`event_bytes`). |
+| A pinned dial, to a vendor or for a tunnel | 10 seconds for all the checked addresses |
 | A CONNECT request to the proxy | 16 KiB, sent within 5 seconds |
 
 ## `proxy`
@@ -781,7 +799,12 @@ Each refusal carries an `Agent-Gateway-Denial: code=<code>` header:
 | 403 `llm_vendor` | The target is a vendor API host |
 | 403 `non_public` | An answer for the name is not a public address, is one of the box's own or in one of its networks, or is in [`deny_prefixes`](#deny_prefixes) |
 | 403 `sni_mismatch` | The tunnel's first record is not a TLS ClientHello for the host. This one comes inside the tunnel, after the 200, so a TLS client sees only a failed handshake. [How It Works](How-It-Works.md#first-record-the-tls-server-name) lists its `what` values. |
+| 403 `wrong_session` | On a session's own `proxy.sock`, a key or canary of another session ([session sockets](#what-a-sessions-sockets-do)) |
+| 405 `plain_http` | A request that is not CONNECT |
 | 429 `session_conns`, 503 `too_many_conns` | A cap. See [caps](#caps). |
+| 502 `resolve_failed` | The name does not resolve (`what` `no_such_name`), or the resolver failed (`unavailable`) |
+| 502 `dial_failed` | No checked address took the connection within 10 seconds (`timeout`), the last one refused it (`refused`), or the dial failed otherwise (`blocked`) |
+| 503 `audit_unavailable` | The audit log could not take the tunnel's record, so no tunnel opens |
 
 The proxy cannot see the HTTP `Host` header inside the TLS session. A CDN that routes by that header (domain fronting) can still serve another site through a tunnel. The npm and PyPI hosts in the examples are on shared CDNs.
 
@@ -826,7 +849,7 @@ The rules:
 | `168.63.129.16/24` | `config: deny_prefixes: "168.63.129.16/24" has bits set past /24` |
 | `::ffff:168.63.129.16/128` | `config: deny_prefixes: "::ffff:168.63.129.16/128" is IPv4-mapped: write an IPv4 prefix as IPv4` |
 
-[DECISIONS.md](../../DECISIONS.md) item 43 says why, and what the check of the box's own addresses misses.
+[DECISIONS.md](../../DECISIONS.md) item 44 says why, and what the check of the box's own addresses misses.
 
 ## `unsafe_test_hosts`
 
@@ -867,5 +890,8 @@ The end-to-end script's config does it like this:
 - [Getting Started](Getting-Started.md): run the gateway, point Claude Code and Codex at it, and add the proxy.
 - [Security Model](Security-Model.md): what each check stops, and the known limits.
 - [How It Works](How-It-Works.md): the request path behind each refusal.
-- [DECISIONS.md](../../DECISIONS.md): why the config is JSON, why listeners are loopback only, and why `unsafe_test_hosts` exists (items 10 to 12).
+- [DECISIONS.md](../../DECISIONS.md): why the config is JSON, why listeners are loopback only, and why `unsafe_test_hosts` exists (items 10 to 12). The later config decisions are items 33, 43 to 45, 49 to 51 and 67 to 71.
+- [docs/design/ARCHITECTURE.md](../design/ARCHITECTURE.md): the config file in the design ([section 2.6](../design/ARCHITECTURE.md#26-config-file)), the config and the binary (section 10), and the failure modes and how to recover ([section 13](../design/ARCHITECTURE.md#13-failure-modes)).
+- [docs/design/PLAN.md](../design/PLAN.md): the milestones that build the config work above, and their gates.
+- [docs/THREAT-MODEL.md](../THREAT-MODEL.md): who can write the config is trusted, and what that trust means.
 - [internal/config/config.go](../../internal/config/config.go): the checks themselves.
