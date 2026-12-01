@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -17,9 +18,9 @@ const Budget = 10 * time.Second
 
 // Why a name was refused before any dial.
 const (
-	NonPublic  = "non_public"   // an answer is in a special-purpose range: the whole name is refused
+	NonPublic  = "non_public"   // an answer fails CheckAddr or hostCheck: the whole name is refused
 	NoSuchName = "no_such_name" // NXDOMAIN, or no address
-	Unresolved = "unavailable"  // the resolver failed or timed out
+	Unresolved = "unavailable"  // the resolver failed or timed out, or the interfaces could not be read
 )
 
 // Refused is a name the dialer would not dial.
@@ -56,9 +57,10 @@ type Resolver interface {
 	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
 }
 
-// Dialer is pinned dialing: it resolves a name in-process, refuses it if any answer is not public, and dials only
-// those answers, as IP literals, in order, within one Budget. It never dials an address the check did not pass, so a
-// name that rebinds to 127.0.0.1 between a check and a connect cannot reach the box.
+// Dialer is pinned dialing: it resolves a name in-process, refuses it if any answer is not public, is the box's own
+// (one of its interface addresses, or in the network of a global one) or is in Deny, and dials only those answers, as
+// IP literals, in order, within one Budget. It never dials an address the check did not pass, so a name that rebinds
+// to 127.0.0.1 between a check and a connect cannot reach the box.
 type Dialer struct {
 	Resolver Resolver // nil: net.DefaultResolver
 	// Fixed answers a name with these addresses and no lookup or check: config's unsafe_test_hosts, for stand-in
@@ -67,10 +69,15 @@ type Dialer struct {
 	// NAT64 are the network's own NAT64 prefixes (config's proxy.nat64_prefixes): an answer under one is public only if
 	// the IPv4 address it carries is, as under the well-known 64:ff9b::/96.
 	NAT64 []netip.Prefix
-	dial  func(ctx context.Context, network, addr string) (net.Conn, error) // tests; nil is a net.Dialer
+	// Deny are more networks no answer may be in (config's deny_prefixes), and no IPv4 address that a NAT64 or 6to4
+	// answer carries.
+	Deny []netip.Prefix
+	dial func(ctx context.Context, network, addr string) (net.Conn, error) // tests; nil is a net.Dialer
+	own  func() ([]netip.Prefix, error)                                    // tests; nil is ownAddrs
 }
 
-// Addrs is the checked answers for host: Fixed's, or the resolver's when every one of them is public.
+// Addrs is the checked answers for host: Fixed's, by host as written, or else the resolver's for host rooted (with a
+// final dot), when every one of them is public, not the box's own and in no prefix of Deny.
 func (d *Dialer) Addrs(ctx context.Context, host string) ([]netip.Addr, error) {
 	if a, ok := d.Fixed[host]; ok {
 		return a, nil
@@ -84,7 +91,8 @@ func (d *Dialer) Addrs(ctx context.Context, host string) ([]netip.Addr, error) {
 	}
 	rctx, cancel := context.WithTimeout(ctx, Budget)
 	defer cancel()
-	as, err := r.LookupNetIP(rctx, "ip", host)
+	// rooted: a resolver tries a name with a final dot alone, never under a resolv.conf search domain (#64)
+	as, err := r.LookupNetIP(rctx, "ip", strings.TrimSuffix(host, ".")+".")
 	var dnsErr *net.DNSError
 	switch {
 	case errors.As(err, &dnsErr) && dnsErr.IsNotFound:
@@ -94,10 +102,22 @@ func (d *Dialer) Addrs(ctx context.Context, host string) ([]netip.Addr, error) {
 	case len(as) == 0:
 		return nil, &Refused{Reason: NoSuchName}
 	}
+	own := ownAddrs
+	if d.own != nil {
+		own = d.own
+	}
+	box, err := own() // at each lookup, never cached: SLAAC, DHCP and a VPN change them
+	if err != nil {
+		return nil, &Refused{Reason: Unresolved, Err: fmt.Errorf("interface addresses: %w", err)}
+	}
 	var out []netip.Addr
 	for _, a := range as {
 		a = a.Unmap()
-		if why := CheckAddr(a, d.NAT64...); why != "" {
+		why := CheckAddr(a, d.NAT64...)
+		if why == "" {
+			why = hostCheck(a, box, d.Deny, d.NAT64)
+		}
+		if why != "" {
 			return nil, &Refused{Reason: NonPublic, Err: fmt.Errorf("%s answered %s (%s)", host, a, why)}
 		}
 		if !containsAddr(out, a) {

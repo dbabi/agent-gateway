@@ -1,0 +1,45 @@
+# go test -run '^$' -bench BenchmarkWrite -benchmem -count 5 ./internal/audit/
+# The cost of each forbidden value in the audit log's check (#15): BenchmarkWrite's allow record against 4, 64, 256
+# and 512 forbidden minted keys. Each session the admin socket adds holds one or more, and so does each tomb.
+# Apple M5 Pro, go1.26.11 darwin/arm64, a shared host (load averages 23.15 36.05 53.28, then 30.53 36.59 52.88)
+
+## after (this branch: Forbid counts, one entry and one scanner per value; BenchmarkWrite is the 4-secret record of
+## results/audit/ptr-split/bench.txt, 13 to 16 µs there at load averages near 20)
+goos: darwin
+goarch: arm64
+pkg: github.com/dbabi/agent-gateway/internal/audit
+cpu: Apple M5 Pro
+BenchmarkWrite-18             	   70743	     17542 ns/op	    8841 B/op	      69 allocs/op
+BenchmarkWrite-18             	   70154	     16487 ns/op	    8840 B/op	      69 allocs/op
+BenchmarkWrite-18             	   75841	     17420 ns/op	    8841 B/op	      69 allocs/op
+BenchmarkWrite-18             	   69386	     19502 ns/op	    8841 B/op	      69 allocs/op
+BenchmarkWrite-18             	   66561	     17065 ns/op	    8841 B/op	      69 allocs/op
+BenchmarkWriteForbidden/4-18  	   75865	     16733 ns/op	    8953 B/op	      65 allocs/op
+BenchmarkWriteForbidden/4-18  	   68600	     20683 ns/op	    8954 B/op	      65 allocs/op
+BenchmarkWriteForbidden/4-18  	   58261	     18360 ns/op	    8954 B/op	      65 allocs/op
+BenchmarkWriteForbidden/4-18  	   69625	     18380 ns/op	    8953 B/op	      65 allocs/op
+BenchmarkWriteForbidden/4-18  	   55212	     20487 ns/op	    8954 B/op	      65 allocs/op
+BenchmarkWriteForbidden/64-18 	    4198	    252580 ns/op	  104118 B/op	     485 allocs/op
+BenchmarkWriteForbidden/64-18 	    4951	    241347 ns/op	  104116 B/op	     485 allocs/op
+BenchmarkWriteForbidden/64-18 	    5101	    259056 ns/op	  104119 B/op	     485 allocs/op
+BenchmarkWriteForbidden/64-18 	    4867	    245165 ns/op	  104122 B/op	     485 allocs/op
+BenchmarkWriteForbidden/64-18 	    5010	    237039 ns/op	  104114 B/op	     485 allocs/op
+BenchmarkWriteForbidden/256-18         	    1234	    972947 ns/op	  408881 B/op	    1834 allocs/op
+BenchmarkWriteForbidden/256-18         	    1166	    950979 ns/op	  408890 B/op	    1834 allocs/op
+BenchmarkWriteForbidden/256-18         	    1528	    908696 ns/op	  408846 B/op	    1833 allocs/op
+BenchmarkWriteForbidden/256-18         	    1261	    883968 ns/op	  408868 B/op	    1833 allocs/op
+BenchmarkWriteForbidden/256-18         	    1428	    802343 ns/op	  408827 B/op	    1833 allocs/op
+BenchmarkWriteForbidden/512-18         	     741	   1637771 ns/op	  815590 B/op	    3636 allocs/op
+BenchmarkWriteForbidden/512-18         	     757	   1791312 ns/op	  815565 B/op	    3635 allocs/op
+BenchmarkWriteForbidden/512-18         	     740	   1589611 ns/op	  815575 B/op	    3636 allocs/op
+BenchmarkWriteForbidden/512-18         	     747	   1840132 ns/op	  815580 B/op	    3636 allocs/op
+BenchmarkWriteForbidden/512-18         	     691	   1964932 ns/op	  815634 B/op	    3637 allocs/op
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/audit	31.309s
+
+The medians: 18.4 µs for 4 keys, 245 µs for 64, 909 µs for 256 and 1.79 ms for 512. From 64 to 512 that is about
+24 µs plus 3.45 µs per forbidden value, linear: each value's scanner reads every line in its views, and its raw and
+JSON-escaped forms are searched. So 256 tombs and 64 live sessions (320 values) would cost about 1.1 ms a record,
+past the 1 ms bar, and 128 tombs and 64 live sessions (192 values) cost about 0.7 ms: session.MaxTombs is 128. An
+allowed request writes two records (allow and llm_end), under the log's one mutex. The fix for the per-value cost is
+the one-pass scanner (#10).

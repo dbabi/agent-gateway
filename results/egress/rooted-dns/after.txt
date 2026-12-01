@@ -1,0 +1,11 @@
+# go test -count=1 -run '^TestRootedLookup$' -v ./internal/egress/
+# after the fix (#64): Addrs asks for the name rooted, with a final dot, and the resolver tries that name alone.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 24.10 22.31 19.92
+=== RUN   TestRootedLookup
+    egress_test.go:239: only-search.example  ndots:1 search corp.test asked ["only-search.example."], tried ["only-search.example."]: no_such_name
+    egress_test.go:239: pub.example          ndots:5 search corp.test asked ["pub.example."], tried ["pub.example."]: 93.184.216.34
+    egress_test.go:239: pub.example          ndots:5 search lan.test  asked ["pub.example."], tried ["pub.example."]: 93.184.216.34
+    egress_test.go:239: pub.example.         ndots:1 search corp.test asked ["pub.example."], tried ["pub.example."]: 93.184.216.34
+--- PASS: TestRootedLookup (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/egress	0.722s

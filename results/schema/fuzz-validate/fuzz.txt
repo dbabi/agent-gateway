@@ -1,0 +1,60 @@
+# A minute of fuzzing each corrected target (#62), to check that neither fails on valid input, as the old one did.
+# -fuzzminimizetime 1s: with the default 60 s, the first run spent its whole minute minimizing one new input taken from
+# a 15 KiB corpus request (execs stayed at 110885 from 6 s on), and found nothing. The fuzz cache already held inputs
+# from earlier runs, hence more than the 50 distinct seeds in the baseline. Nothing failed, and no input was written to
+# testdata/fuzz. Apple M5 Pro, go1.26.11 darwin/arm64, load average about 46, 4 workers.
+
+
+## go test -run '^$' -fuzz '^FuzzValidate$' -fuzztime 60s -fuzzminimizetime 1s -parallel 4 ./internal/schema/
+fuzz: elapsed: 0s, gathering baseline coverage: 0/225 completed
+fuzz: elapsed: 0s, gathering baseline coverage: 225/225 completed, now fuzzing with 4 workers
+fuzz: elapsed: 3s, execs: 110643 (36870/sec), new interesting: 13 (total: 238)
+fuzz: elapsed: 6s, execs: 370304 (86562/sec), new interesting: 22 (total: 247)
+fuzz: elapsed: 9s, execs: 695011 (108254/sec), new interesting: 36 (total: 261)
+fuzz: elapsed: 12s, execs: 877906 (60965/sec), new interesting: 65 (total: 290)
+fuzz: elapsed: 15s, execs: 1229892 (117318/sec), new interesting: 70 (total: 295)
+fuzz: elapsed: 18s, execs: 1595756 (121946/sec), new interesting: 74 (total: 299)
+fuzz: elapsed: 21s, execs: 1835845 (79991/sec), new interesting: 95 (total: 320)
+fuzz: elapsed: 24s, execs: 2056749 (73664/sec), new interesting: 98 (total: 323)
+fuzz: elapsed: 27s, execs: 2423888 (122335/sec), new interesting: 100 (total: 325)
+fuzz: elapsed: 30s, execs: 2648297 (74825/sec), new interesting: 105 (total: 330)
+fuzz: elapsed: 33s, execs: 2820457 (57368/sec), new interesting: 118 (total: 343)
+fuzz: elapsed: 36s, execs: 3054957 (78165/sec), new interesting: 123 (total: 348)
+fuzz: elapsed: 39s, execs: 3387358 (110868/sec), new interesting: 123 (total: 348)
+fuzz: elapsed: 42s, execs: 3675080 (95912/sec), new interesting: 126 (total: 351)
+fuzz: elapsed: 45s, execs: 3844609 (56503/sec), new interesting: 142 (total: 367)
+fuzz: elapsed: 48s, execs: 4036169 (63846/sec), new interesting: 148 (total: 373)
+fuzz: elapsed: 51s, execs: 4298091 (87318/sec), new interesting: 149 (total: 374)
+fuzz: elapsed: 54s, execs: 4622916 (108266/sec), new interesting: 151 (total: 376)
+fuzz: elapsed: 57s, execs: 4797947 (58344/sec), new interesting: 155 (total: 380)
+fuzz: elapsed: 1m0s, execs: 4985937 (62669/sec), new interesting: 166 (total: 391)
+fuzz: elapsed: 1m0s, execs: 4985937 (0/sec), new interesting: 166 (total: 391)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/schema	60.442s
+
+## go test -run '^$' -fuzz '^FuzzValidateFamilies$' -fuzztime 60s -fuzzminimizetime 1s -parallel 4 ./internal/schema/
+fuzz: elapsed: 0s, gathering baseline coverage: 0/50 completed
+fuzz: elapsed: 0s, gathering baseline coverage: 50/50 completed, now fuzzing with 4 workers
+fuzz: elapsed: 3s, execs: 44365 (14781/sec), new interesting: 34 (total: 84)
+fuzz: elapsed: 6s, execs: 86772 (14135/sec), new interesting: 68 (total: 118)
+fuzz: elapsed: 9s, execs: 228781 (47297/sec), new interesting: 102 (total: 152)
+fuzz: elapsed: 12s, execs: 342811 (38062/sec), new interesting: 135 (total: 185)
+fuzz: elapsed: 15s, execs: 501120 (52761/sec), new interesting: 144 (total: 194)
+fuzz: elapsed: 18s, execs: 678104 (58978/sec), new interesting: 156 (total: 206)
+fuzz: elapsed: 21s, execs: 790592 (37506/sec), new interesting: 194 (total: 244)
+fuzz: elapsed: 24s, execs: 998163 (69168/sec), new interesting: 200 (total: 250)
+fuzz: elapsed: 27s, execs: 1166406 (56097/sec), new interesting: 207 (total: 257)
+fuzz: elapsed: 30s, execs: 1414497 (82709/sec), new interesting: 214 (total: 264)
+fuzz: elapsed: 33s, execs: 1644336 (76565/sec), new interesting: 228 (total: 278)
+fuzz: elapsed: 36s, execs: 1719385 (25026/sec), new interesting: 244 (total: 294)
+fuzz: elapsed: 39s, execs: 2046093 (108858/sec), new interesting: 246 (total: 296)
+fuzz: elapsed: 42s, execs: 2357678 (103854/sec), new interesting: 249 (total: 299)
+fuzz: elapsed: 45s, execs: 2597376 (79959/sec), new interesting: 258 (total: 308)
+fuzz: elapsed: 48s, execs: 2692091 (31567/sec), new interesting: 280 (total: 330)
+fuzz: elapsed: 51s, execs: 2966991 (91586/sec), new interesting: 285 (total: 335)
+fuzz: elapsed: 54s, execs: 3296744 (109923/sec), new interesting: 290 (total: 340)
+fuzz: elapsed: 57s, execs: 3608591 (104004/sec), new interesting: 292 (total: 342)
+fuzz: elapsed: 1m0s, execs: 3747281 (46231/sec), new interesting: 302 (total: 352)
+fuzz: elapsed: 1m1s, execs: 3747281 (0/sec), new interesting: 302 (total: 352)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/schema	61.142s

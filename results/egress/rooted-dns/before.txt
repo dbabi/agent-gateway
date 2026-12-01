@@ -1,0 +1,19 @@
+# go test -count=1 -run '^TestRootedLookup$' -v ./internal/egress/
+# before the fix: internal/egress/dial.go as at c945bf7 (main), with this branch's test. Addrs asks the resolver for
+# the name as written, so a resolver that applies a resolv.conf search list, as Go's does, tries <name>.<search domain>
+# too: after the name with ndots:1, before it with ndots:5. A name that exists only under the search domain's wildcard
+# resolves, and with ndots:5 the wildcard answers for pub.example, or gets it refused when the wildcard is private.
+# The already-rooted case passes before and after.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 24.10 22.31 19.92
+=== RUN   TestRootedLookup
+    egress_test.go:239: only-search.example  ndots:1 search corp.test asked ["only-search.example"], tried ["only-search.example." "only-search.example.corp.test."]: 93.184.216.99
+    egress_test.go:242: only-search.example with ndots:1 and search corp.test: 93.184.216.99, asked ["only-search.example"], tried ["only-search.example." "only-search.example.corp.test."]; want no_such_name, with only "only-search.example." asked and tried
+    egress_test.go:239: pub.example          ndots:5 search corp.test asked ["pub.example"], tried ["pub.example.corp.test."]: 93.184.216.99
+    egress_test.go:242: pub.example with ndots:5 and search corp.test: 93.184.216.99, asked ["pub.example"], tried ["pub.example.corp.test."]; want 93.184.216.34, with only "pub.example." asked and tried
+    egress_test.go:239: pub.example          ndots:5 search lan.test  asked ["pub.example"], tried ["pub.example.lan.test."]: non_public
+    egress_test.go:242: pub.example with ndots:5 and search lan.test: non_public, asked ["pub.example"], tried ["pub.example.lan.test."]; want 93.184.216.34, with only "pub.example." asked and tried
+    egress_test.go:239: pub.example.         ndots:1 search corp.test asked ["pub.example."], tried ["pub.example."]: 93.184.216.34
+--- FAIL: TestRootedLookup (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.566s
+FAIL

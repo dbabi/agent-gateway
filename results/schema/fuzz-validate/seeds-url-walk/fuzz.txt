@@ -1,0 +1,101 @@
+# Fuzzing the corrected targets (#62, from the review of this branch), to check that urlHeld, the new URL walk, fails on
+# no valid input: FuzzValidate for 3 minutes, FuzzValidateFamilies for one. -fuzzminimizetime 1s as in ../fuzz.txt. The
+# fuzz cache held inputs from earlier runs, hence more than the 113 seeds in the baseline. Nothing failed, and no input
+# was written to testdata/fuzz. Apple M5 Pro, go1.26.11 darwin/arm64, 4 workers.
+
+## load average: { 24.80 72.99 202.05 }
+## go test -run '^$' -fuzz '^FuzzValidate$' -fuzztime 180s -fuzzminimizetime 1s -parallel 4 ./internal/schema/
+fuzz: elapsed: 0s, gathering baseline coverage: 0/501 completed
+fuzz: elapsed: 0s, gathering baseline coverage: 501/501 completed, now fuzzing with 4 workers
+fuzz: elapsed: 3s, execs: 215788 (71904/sec), new interesting: 2 (total: 503)
+fuzz: elapsed: 6s, execs: 548025 (110741/sec), new interesting: 5 (total: 506)
+fuzz: elapsed: 9s, execs: 912798 (121611/sec), new interesting: 5 (total: 506)
+fuzz: elapsed: 12s, execs: 1248193 (111818/sec), new interesting: 6 (total: 507)
+fuzz: elapsed: 15s, execs: 1530648 (94147/sec), new interesting: 8 (total: 509)
+fuzz: elapsed: 18s, execs: 1739359 (69549/sec), new interesting: 13 (total: 514)
+fuzz: elapsed: 21s, execs: 1967695 (76124/sec), new interesting: 14 (total: 515)
+fuzz: elapsed: 24s, execs: 2290898 (107727/sec), new interesting: 16 (total: 517)
+fuzz: elapsed: 27s, execs: 2648692 (119285/sec), new interesting: 17 (total: 518)
+fuzz: elapsed: 30s, execs: 2873427 (74896/sec), new interesting: 19 (total: 520)
+fuzz: elapsed: 33s, execs: 3217706 (114797/sec), new interesting: 19 (total: 520)
+fuzz: elapsed: 36s, execs: 3476809 (86367/sec), new interesting: 22 (total: 523)
+fuzz: elapsed: 39s, execs: 3867319 (130164/sec), new interesting: 22 (total: 523)
+fuzz: elapsed: 42s, execs: 4197389 (110017/sec), new interesting: 23 (total: 524)
+fuzz: elapsed: 45s, execs: 4586803 (129773/sec), new interesting: 23 (total: 524)
+fuzz: elapsed: 48s, execs: 4908621 (107282/sec), new interesting: 24 (total: 525)
+fuzz: elapsed: 51s, execs: 5102649 (64670/sec), new interesting: 27 (total: 528)
+fuzz: elapsed: 54s, execs: 5421760 (106404/sec), new interesting: 27 (total: 528)
+fuzz: elapsed: 57s, execs: 5775340 (117859/sec), new interesting: 28 (total: 529)
+fuzz: elapsed: 1m0s, execs: 6042380 (89005/sec), new interesting: 28 (total: 529)
+fuzz: elapsed: 1m3s, execs: 6354011 (103890/sec), new interesting: 28 (total: 529)
+fuzz: elapsed: 1m6s, execs: 6513860 (53277/sec), new interesting: 29 (total: 530)
+fuzz: elapsed: 1m9s, execs: 6750664 (78918/sec), new interesting: 29 (total: 530)
+fuzz: elapsed: 1m12s, execs: 7115153 (121497/sec), new interesting: 29 (total: 530)
+fuzz: elapsed: 1m15s, execs: 7467028 (117303/sec), new interesting: 29 (total: 530)
+fuzz: elapsed: 1m18s, execs: 7789661 (107563/sec), new interesting: 30 (total: 531)
+fuzz: elapsed: 1m21s, execs: 8051953 (87424/sec), new interesting: 30 (total: 531)
+fuzz: elapsed: 1m24s, execs: 8301787 (83268/sec), new interesting: 32 (total: 533)
+fuzz: elapsed: 1m27s, execs: 8647589 (115282/sec), new interesting: 32 (total: 533)
+fuzz: elapsed: 1m30s, execs: 9019840 (124098/sec), new interesting: 33 (total: 534)
+fuzz: elapsed: 1m33s, execs: 9317190 (99081/sec), new interesting: 33 (total: 534)
+fuzz: elapsed: 1m36s, execs: 9613961 (98926/sec), new interesting: 33 (total: 534)
+fuzz: elapsed: 1m39s, execs: 9899677 (95264/sec), new interesting: 33 (total: 534)
+fuzz: elapsed: 1m42s, execs: 10117910 (72739/sec), new interesting: 35 (total: 536)
+fuzz: elapsed: 1m45s, execs: 10438581 (106873/sec), new interesting: 36 (total: 537)
+fuzz: elapsed: 1m48s, execs: 10810776 (124060/sec), new interesting: 36 (total: 537)
+fuzz: elapsed: 1m51s, execs: 11078406 (89235/sec), new interesting: 36 (total: 537)
+fuzz: elapsed: 1m54s, execs: 11348343 (89956/sec), new interesting: 36 (total: 537)
+fuzz: elapsed: 1m57s, execs: 11548407 (66702/sec), new interesting: 39 (total: 540)
+fuzz: elapsed: 2m0s, execs: 11788482 (79998/sec), new interesting: 39 (total: 540)
+fuzz: elapsed: 2m3s, execs: 12117244 (109637/sec), new interesting: 40 (total: 541)
+fuzz: elapsed: 2m6s, execs: 12298502 (60419/sec), new interesting: 40 (total: 541)
+fuzz: elapsed: 2m9s, execs: 12467059 (56181/sec), new interesting: 42 (total: 543)
+fuzz: elapsed: 2m12s, execs: 12720571 (84504/sec), new interesting: 43 (total: 544)
+fuzz: elapsed: 2m15s, execs: 12883758 (54391/sec), new interesting: 45 (total: 546)
+fuzz: elapsed: 2m18s, execs: 13118227 (78172/sec), new interesting: 45 (total: 546)
+fuzz: elapsed: 2m21s, execs: 13488380 (123339/sec), new interesting: 45 (total: 546)
+fuzz: elapsed: 2m24s, execs: 13833049 (114925/sec), new interesting: 45 (total: 546)
+fuzz: elapsed: 2m27s, execs: 14215282 (127372/sec), new interesting: 45 (total: 546)
+fuzz: elapsed: 2m30s, execs: 14504699 (96485/sec), new interesting: 45 (total: 546)
+fuzz: elapsed: 2m33s, execs: 14733682 (76341/sec), new interesting: 47 (total: 548)
+fuzz: elapsed: 2m36s, execs: 15046726 (104333/sec), new interesting: 47 (total: 548)
+fuzz: elapsed: 2m39s, execs: 15434489 (129276/sec), new interesting: 47 (total: 548)
+fuzz: elapsed: 2m42s, execs: 15782039 (115815/sec), new interesting: 47 (total: 548)
+fuzz: elapsed: 2m45s, execs: 16104088 (107366/sec), new interesting: 47 (total: 548)
+fuzz: elapsed: 2m48s, execs: 16289017 (61632/sec), new interesting: 47 (total: 548)
+fuzz: elapsed: 2m51s, execs: 16570633 (93901/sec), new interesting: 48 (total: 549)
+fuzz: elapsed: 2m54s, execs: 16968392 (132589/sec), new interesting: 48 (total: 549)
+fuzz: elapsed: 2m57s, execs: 17377408 (136318/sec), new interesting: 49 (total: 550)
+fuzz: elapsed: 3m0s, execs: 17746148 (122926/sec), new interesting: 49 (total: 550)
+fuzz: elapsed: 3m0s, execs: 17746148 (0/sec), new interesting: 49 (total: 550)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/schema	181.007s
+## load average: { 38.85 59.47 171.83 }
+
+## go test -run '^$' -fuzz '^FuzzValidateFamilies$' -fuzztime 60s -fuzzminimizetime 1s -parallel 4 ./internal/schema/
+fuzz: elapsed: 0s, gathering baseline coverage: 0/401 completed
+fuzz: elapsed: 0s, gathering baseline coverage: 401/401 completed, now fuzzing with 4 workers
+fuzz: elapsed: 3s, execs: 206476 (68808/sec), new interesting: 4 (total: 405)
+fuzz: elapsed: 6s, execs: 524736 (106098/sec), new interesting: 11 (total: 412)
+fuzz: elapsed: 9s, execs: 798039 (91104/sec), new interesting: 15 (total: 416)
+fuzz: elapsed: 12s, execs: 1086307 (96066/sec), new interesting: 24 (total: 425)
+fuzz: elapsed: 15s, execs: 1408027 (107271/sec), new interesting: 35 (total: 436)
+fuzz: elapsed: 18s, execs: 1623562 (71842/sec), new interesting: 38 (total: 439)
+fuzz: elapsed: 21s, execs: 1882441 (86296/sec), new interesting: 38 (total: 439)
+fuzz: elapsed: 24s, execs: 2087135 (68223/sec), new interesting: 43 (total: 444)
+fuzz: elapsed: 27s, execs: 2302285 (71705/sec), new interesting: 44 (total: 445)
+fuzz: elapsed: 30s, execs: 2551299 (83033/sec), new interesting: 46 (total: 447)
+fuzz: elapsed: 33s, execs: 2812737 (87118/sec), new interesting: 55 (total: 456)
+fuzz: elapsed: 36s, execs: 3146431 (111232/sec), new interesting: 57 (total: 458)
+fuzz: elapsed: 39s, execs: 3411023 (88184/sec), new interesting: 61 (total: 462)
+fuzz: elapsed: 42s, execs: 3700407 (96499/sec), new interesting: 65 (total: 466)
+fuzz: elapsed: 45s, execs: 3998193 (99264/sec), new interesting: 67 (total: 468)
+fuzz: elapsed: 48s, execs: 4230373 (77390/sec), new interesting: 71 (total: 472)
+fuzz: elapsed: 51s, execs: 4584225 (117924/sec), new interesting: 78 (total: 479)
+fuzz: elapsed: 54s, execs: 4903159 (106342/sec), new interesting: 78 (total: 479)
+fuzz: elapsed: 57s, execs: 5196969 (97908/sec), new interesting: 80 (total: 481)
+fuzz: elapsed: 1m0s, execs: 5543875 (115673/sec), new interesting: 82 (total: 483)
+fuzz: elapsed: 1m0s, execs: 5543875 (0/sec), new interesting: 82 (total: 483)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/schema	62.416s
+## load average: { 38.83 55.34 162.00 }

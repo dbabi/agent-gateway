@@ -1,0 +1,114 @@
+# go test -count=1 -run '^TestCheckRejectsUnservable$' -v ./internal/config/   (the lines of the cases this review
+# added); then bash results/config/check-unservable/review.sh ./agent-gateway, after go build ./cmd/agent-gateway at
+# each state named below.
+# Three configs passed check and could not serve (#66 review). net/http maps a base_url host to ASCII (IDNA) before it
+# dials, and Parse checked the host before that: fullwidth digits or ideographic full stops became the IP literal
+# 127.0.0.1, which the pinned dialer refuses, and "https://." (also with a port) asked DNS for the root (hosts.txt).
+# The models check counted the models of a vendor with no upstream, whose every request gets 502 upstream_key. Now a
+# base_url host follows proxy.allow's host rule (ASCII LDH, two labels or more, the last not all digits), with a final
+# dot allowed, and only vendors in upstreams count. The upstream below is upstream.test:9 on loopback, and the
+# fullwidth host maps to 127.0.0.1:9: no request left this machine. https://. gets check alone.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 31.08 32.92 46.96
+
+## the test before: internal/config/config.go as at 81fd1ad, with this commit's test
+=== RUN   TestCheckRejectsUnservable
+    config_test.go:210: base_url https://., the root: <nil>
+    config_test.go:212: base_url https://., the root: <nil>, want "upstreams.anthropic.base_url \"https://.\": want a host name of two labels or more"
+    config_test.go:210: base_url https://.:443: <nil>
+    config_test.go:212: base_url https://.:443: <nil>, want "upstreams.anthropic.base_url \"https://.:443\": want a host name of two labels or more"
+    config_test.go:210: base_url with fullwidth digits: <nil>
+    config_test.go:212: base_url with fullwidth digits: <nil>, want "upstreams.anthropic.base_url \"https://１２７.０.０.１:9\": want a host name of two labels or more"
+    config_test.go:210: base_url with ideographic full stops: <nil>
+    config_test.go:212: base_url with ideographic full stops: <nil>, want "upstreams.anthropic.base_url \"https://127。0。0。1:9\": want a host name of two labels or more"
+    config_test.go:210: base_url with one label: <nil>
+    config_test.go:212: base_url with one label: <nil>, want "upstreams.anthropic.base_url \"https://upstream\": want a host name of two labels or more"
+    config_test.go:210: a rooted base_url: <nil>
+    config_test.go:223: models {"openai":{"gpt-5.5":128000}}, no openai upstream: <nil>
+    config_test.go:225: models {"openai":{"gpt-5.5":128000}}, no openai upstream: <nil>
+    config_test.go:223: models {"anthropic":{},"openai":{"gpt-5.5":128000}}, no openai upstream: <nil>
+    config_test.go:225: models {"anthropic":{},"openai":{"gpt-5.5":128000}}, no openai upstream: <nil>
+--- FAIL: TestCheckRejectsUnservable (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/config	0.199s
+FAIL
+
+## the test after
+=== RUN   TestCheckRejectsUnservable
+    config_test.go:210: base_url https://., the root: config: upstreams.anthropic.base_url "https://.": want a host name of two labels or more, in ASCII letters, digits and hyphens (an IDN in its xn-- form)
+    config_test.go:210: base_url https://.:443: config: upstreams.anthropic.base_url "https://.:443": want a host name of two labels or more, in ASCII letters, digits and hyphens (an IDN in its xn-- form)
+    config_test.go:210: base_url with fullwidth digits: config: upstreams.anthropic.base_url "https://１２７.０.０.１:9": want a host name of two labels or more, in ASCII letters, digits and hyphens (an IDN in its xn-- form)
+    config_test.go:210: base_url with ideographic full stops: config: upstreams.anthropic.base_url "https://127。0。0。1:9": want a host name of two labels or more, in ASCII letters, digits and hyphens (an IDN in its xn-- form)
+    config_test.go:210: base_url with one label: config: upstreams.anthropic.base_url "https://upstream": want a host name of two labels or more, in ASCII letters, digits and hyphens (an IDN in its xn-- form)
+    config_test.go:210: a rooted base_url: <nil>
+    config_test.go:223: models {"openai":{"gpt-5.5":128000}}, no openai upstream: config: policy.models: it names no model of a vendor in upstreams, so every request would be refused; leave it out for the built-in list
+    config_test.go:223: models {"anthropic":{},"openai":{"gpt-5.5":128000}}, no openai upstream: config: policy.models: it names no model of a vendor in upstreams, so every request would be refused; leave it out for the built-in list
+--- PASS: TestCheckRejectsUnservable (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/config	0.176s
+
+## the binary at 81fd1ad, before: check says "config ok" for each, and every request is refused
+### base_url https://１２７.０.０.１:9, fullwidth digits
+$ agent-gateway check -config gw.json
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway serve -config gw.json
+POST /anthropic/v1/messages: HTTP 502 Agent-Gateway-Denial: what=upstream id=gw_ID
+POST /openai/v1/responses: HTTP 502 Agent-Gateway-Denial: what=upstream_key id=gw_ID
+serve exit 0, its stderr:
+  gateway on unix:DIR/gw.sock
+  gw_ID: anthropic /v1/messages: resolve non_public: an IP literal is no name
+  DENY gw_ID status=502 what=upstream ptr=
+  DENY gw_ID status=502 what=upstream_key ptr=
+### models only for openai, which has no upstream
+$ agent-gateway check -config gw.json
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway serve -config gw.json
+POST /anthropic/v1/messages: HTTP 403 Agent-Gateway-Denial: what=model id=gw_ID
+POST /openai/v1/responses: HTTP 502 Agent-Gateway-Denial: what=upstream_key id=gw_ID
+serve exit 0, its stderr:
+  gateway on unix:DIR/gw.sock
+  DENY gw_ID status=403 what=model ptr=/model
+  DENY gw_ID status=502 what=upstream_key ptr=
+### models: anthropic's list empty, and openai, which has no upstream
+$ agent-gateway check -config gw.json
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway serve -config gw.json
+POST /anthropic/v1/messages: HTTP 403 Agent-Gateway-Denial: what=model id=gw_ID
+POST /openai/v1/responses: HTTP 502 Agent-Gateway-Denial: what=upstream_key id=gw_ID
+serve exit 0, its stderr:
+  gateway on unix:DIR/gw.sock
+  DENY gw_ID status=403 what=model ptr=/model
+  DENY gw_ID status=502 what=upstream_key ptr=
+### base_url https://. (check only)
+$ agent-gateway check -config gw.json
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+
+## the binary after: check and serve name the reason
+### base_url https://１２７.０.０.１:9, fullwidth digits
+$ agent-gateway check -config gw.json
+agent-gateway: config: upstreams.anthropic.base_url "https://１２７.０.０.１:9": want a host name of two labels or more, in ASCII letters, digits and hyphens (an IDN in its xn-- form)
+exit 1
+$ agent-gateway serve -config gw.json
+serve exit 1, its stderr:
+  agent-gateway: config: upstreams.anthropic.base_url "https://１２７.０.０.１:9": want a host name of two labels or more, in ASCII letters, digits and hyphens (an IDN in its xn-- form)
+### models only for openai, which has no upstream
+$ agent-gateway check -config gw.json
+agent-gateway: config: policy.models: it names no model of a vendor in upstreams, so every request would be refused; leave it out for the built-in list
+exit 1
+$ agent-gateway serve -config gw.json
+serve exit 1, its stderr:
+  agent-gateway: config: policy.models: it names no model of a vendor in upstreams, so every request would be refused; leave it out for the built-in list
+### models: anthropic's list empty, and openai, which has no upstream
+$ agent-gateway check -config gw.json
+agent-gateway: config: policy.models: it names no model of a vendor in upstreams, so every request would be refused; leave it out for the built-in list
+exit 1
+$ agent-gateway serve -config gw.json
+serve exit 1, its stderr:
+  agent-gateway: config: policy.models: it names no model of a vendor in upstreams, so every request would be refused; leave it out for the built-in list
+### base_url https://. (check only)
+$ agent-gateway check -config gw.json
+agent-gateway: config: upstreams.anthropic.base_url "https://.": want a host name of two labels or more, in ASCII letters, digits and hyphens (an IDN in its xn-- form)
+exit 1

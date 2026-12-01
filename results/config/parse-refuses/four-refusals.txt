@@ -1,0 +1,51 @@
+# bash results/config/parse-refuses/mutants.sh   (from the repo root)
+# Four refusals in config.Parse had no test (#70 review), so each could be turned off with every test passing: no
+# listener (config.go:138), an unsafe_test_hosts name that is no host name (:164), a policy.models vendor other than
+# anthropic and openai (:268), and a model with max output tokens below 1 (:272). TestParseRefuses now has one case
+# each, which names the start of its error. Each models case also names a model that serves, so with its check off
+# the config is accepted, not refused by the names-no-model check. Each mutant was run in a copy under /tmp.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 37.45 32.24 44.02
+
+### mutant: listen required. config.go:138: if false && (len(f.Listen) == 0) {
+# the test as at 664ca59, with no case for it
+--- PASS: TestParseRefuses (0.00s)
+ok  	github.com/dbabi/agent-gateway/internal/config	Ts
+# the test after, with the case "no listener"
+    config_test.go:116: no listener:             <nil>
+    config_test.go:118: no listener: <nil>, want "config: listen: at least one listener is required"
+--- FAIL: TestParseRefuses (0.00s)
+FAIL	github.com/dbabi/agent-gateway/internal/config	Ts
+### mutant: an unsafe_test_hosts name. config.go:164: if _, err := egress.ParseEntry(h + ":1"); false && (err != nil) {
+# the test as at 664ca59, with no case for it
+--- PASS: TestParseRefuses (0.00s)
+ok  	github.com/dbabi/agent-gateway/internal/config	Ts
+# the test after, with the case "localhost as a test host"
+    config_test.go:116: localhost as a test host: <nil>
+    config_test.go:118: localhost as a test host: <nil>, want "config: unsafe_test_hosts: \"localhost\" is no host name"
+--- FAIL: TestParseRefuses (0.00s)
+FAIL	github.com/dbabi/agent-gateway/internal/config	Ts
+### mutant: a policy.models vendor. config.go:268: if _, ok := DefaultBase[v]; false && (!ok) {
+# the test as at 664ca59, with no case for it
+--- PASS: TestParseRefuses (0.00s)
+ok  	github.com/dbabi/agent-gateway/internal/config	Ts
+# the test after, with the case "an unknown models vendor"
+    config_test.go:116: an unknown models vendor: <nil>
+    config_test.go:118: an unknown models vendor: <nil>, want "config: policy.models: \"gemini\": only anthropic and openai"
+--- FAIL: TestParseRefuses (0.00s)
+FAIL	github.com/dbabi/agent-gateway/internal/config	Ts
+### mutant: max output tokens at least 1. config.go:272: if false && (n < 1) {
+# the test as at 664ca59, with no case for it
+--- PASS: TestParseRefuses (0.00s)
+ok  	github.com/dbabi/agent-gateway/internal/config	Ts
+# the test after, with the case "a model of 0 max tokens"
+    config_test.go:116: a model of 0 max tokens: <nil>
+    config_test.go:118: a model of 0 max tokens: <nil>, want "config: policy.models.anthropic.claude-haiku-4-5: max output tokens must be at least 1"
+--- FAIL: TestParseRefuses (0.00s)
+FAIL	github.com/dbabi/agent-gateway/internal/config	Ts
+### no mutant: the test after
+    config_test.go:116: an unknown models vendor: config: policy.models: "gemini": only anthropic and openai
+    config_test.go:116: no listener:             config: listen: at least one listener is required
+    config_test.go:116: a model of 0 max tokens: config: policy.models.anthropic.claude-haiku-4-5: max output tokens must be at least 1
+    config_test.go:116: localhost as a test host: config: unsafe_test_hosts: "localhost" is no host name
+--- PASS: TestParseRefuses (0.00s)
+ok  	github.com/dbabi/agent-gateway/internal/config	Ts

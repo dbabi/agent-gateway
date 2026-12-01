@@ -69,8 +69,7 @@ type Server struct {
 	Caps      Caps
 
 	once   sync.Once
-	bodies chan struct{}                      // the body slots
-	shares map[*session.Session]chan struct{} // each session's share of them
+	bodies chan struct{} // the body slots; each session's share of them is its own (share)
 	pre    preAuth
 }
 
@@ -87,8 +86,10 @@ type preAuth struct {
 	dropped int       // refusals given none, not yet in a suppressed record
 }
 
-// Handler serves every route. Sessions and Caps must not change after it is called. It panics if Policy, Sessions,
-// Audit or Transport is nil, or an Upstream has no Base, each of which would panic in every request it reached.
+// Handler serves every route. Caps must not change after it is called; the sessions in Sessions may, since the Store is
+// safe for concurrent use, and a session added later gets its share of the body slots at its first request. It panics
+// if Policy, Sessions, Audit or Transport is nil, or an Upstream has no Base, each of which would panic in every
+// request it reached.
 func (s *Server) Handler() http.Handler {
 	if s.Policy == nil || s.Sessions == nil || s.Audit == nil || s.Transport == nil {
 		panic("gateway: a Server needs its Policy, Sessions, Audit and Transport")
@@ -98,14 +99,13 @@ func (s *Server) Handler() http.Handler {
 			panic("gateway: upstream " + v + " has no Base")
 		}
 	}
-	s.once.Do(func() {
-		s.bodies = make(chan struct{}, max(s.Caps.MaxBodies, 1))
-		s.shares = map[*session.Session]chan struct{}{}
-		for _, ss := range s.Sessions.All() {
-			s.shares[ss] = make(chan struct{}, max(s.Caps.MaxBodies/2, 1))
-		}
-	})
+	s.once.Do(func() { s.bodies = make(chan struct{}, max(s.Caps.MaxBodies, 1)) })
 	return http.HandlerFunc(s.serve)
+}
+
+// share is ss's share of the body slots, half of them (at least 1), made at its first request.
+func (s *Server) share(ss *session.Session) chan struct{} {
+	return ss.Share(max(s.Caps.MaxBodies/2, 1))
 }
 
 // req is one request's state, for its refusal and its audit records.
@@ -163,7 +163,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
-	share := s.shares[q.session]
+	share := s.share(q.session)
 	ok = take(r.Context(), share, timer.C)
 	if ok && !take(r.Context(), s.bodies, timer.C) {
 		<-share

@@ -1,15 +1,18 @@
 // Package egress is the gateway's outbound path: name checks, in-process DNS resolution whose every answer must be a
-// public address, pinned dialing to exactly those answers, and the CONNECT proxy for package registries, which reads a
-// tunnel's TLS ClientHello (hello.go, not from agentbox) and refuses one whose SNI is not the CONNECT host.
+// public address and not the box's own, pinned dialing to exactly those answers, and the CONNECT proxy for package
+// registries, which reads a tunnel's TLS ClientHello (hello.go, not from agentbox) and refuses one whose SNI is not the
+// CONNECT host.
 //
-// Adapted from agentbox (github.com/dbabi/agentbox, Apache-2.0, same owner): the address checks and host grammar from
-// internal/rootd/resolve/check.go and internal/fw, pinned dialing from internal/dial, the proxy from internal/proxy.
-// agentbox resolves in rootd and has its brokers ask over a socket; here the one process resolves and checks itself.
+// Adapted from agentbox (github.com/dbabi/agentbox, Apache-2.0, same owner): the address checks, the own-address check
+// and host grammar from internal/rootd/resolve/check.go and internal/fw, pinned dialing from internal/dial, the proxy
+// from internal/proxy. agentbox resolves in rootd and has its brokers ask over a socket; here the one process resolves
+// and checks itself.
 package egress
 
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -121,6 +124,108 @@ func embedded4(a netip.Addr, p netip.Prefix) (netip.Addr, bool) {
 		}
 	}
 	return netip.AddrFrom4(v), true
+}
+
+// ownAddrs lists every address on the box's interfaces, each with its prefix length, for Dialer.Addrs.
+func ownAddrs() ([]netip.Prefix, error) {
+	as, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, err
+	}
+	var out []netip.Prefix
+	for _, a := range as {
+		if n, ok := a.(*net.IPNet); ok {
+			if ip, ok := netip.AddrFromSlice(n.IP); ok {
+				ip = ip.Unmap() // Go gives IPv4 in its 16-byte form
+				ones, bits := n.Mask.Size()
+				switch {
+				case bits == 0: // a mask that is no prefix: the address alone
+					ones = ip.BitLen()
+				case ip.Is4() && bits == 128:
+					ones -= 96
+				}
+				out = append(out, netip.PrefixFrom(ip, ones))
+			}
+		}
+	}
+	return out, nil
+}
+
+// ownCheck is the own-address check: a is one of the box's addresses (own_address), or lies in the network of one of
+// its global addresses (own_prefix), which CheckAddr passes when that network is public. An IPv6 network counts as at
+// least its /64, so a DHCPv6 /128 still covers its LAN.
+func ownCheck(a netip.Addr, own []netip.Prefix) string {
+	for _, p := range own {
+		if p.Addr() == a {
+			return "own_address"
+		}
+	}
+	for _, p := range own {
+		if !p.Addr().IsGlobalUnicast() {
+			continue // loopback and link-local networks: CheckAddr refuses their ranges
+		}
+		if p.Addr().Is6() && p.Bits() > 64 {
+			p = netip.PrefixFrom(p.Addr(), 64)
+		}
+		if p.Masked().Contains(a) {
+			return "own_prefix"
+		}
+	}
+	return ""
+}
+
+// wrapped4 are the IPv4 addresses a carries: under 64:ff9b::/96 or one of nat64s (NAT64, RFC 6052), or under
+// 2002::/16 (6to4). The translator or relay delivers to them, so hostCheck looks at them too.
+func wrapped4(a netip.Addr, nat64s []netip.Prefix) []netip.Addr {
+	var out []netip.Addr
+	for _, p := range append([]netip.Prefix{nat64}, nat64s...) {
+		if v4, ok := embedded4(a, p); ok {
+			out = append(out, v4)
+		}
+	}
+	if b := a.As16(); a.Is6() && !a.Is4In6() && sixToFour.Contains(a) {
+		out = append(out, netip.AddrFrom4([4]byte(b[2:6])))
+	}
+	return out
+}
+
+// hostCheck is the check of the box itself, for an answer that CheckAddr passed: a is not the box's own (ownCheck, on
+// own from ownAddrs) and in no prefix of deny (config's deny_prefixes), and neither is an IPv4 address it carries
+// (wrapped4). It returns "" or the failed check's name, after "wraps <IPv4> " for an address a carries.
+func hostCheck(a netip.Addr, own, deny, nat64s []netip.Prefix) string {
+	check := func(v netip.Addr) string {
+		if why := ownCheck(v, own); why != "" {
+			return why
+		}
+		if inAny(v, deny) {
+			return "deny_prefixes"
+		}
+		return ""
+	}
+	if why := check(a); why != "" {
+		return why
+	}
+	for _, v4 := range wrapped4(a, nat64s) {
+		if why := check(v4); why != "" {
+			return "wraps " + v4.String() + " " + why
+		}
+	}
+	return ""
+}
+
+// ParseDeny accepts one of deny_prefixes: an IPv4 or IPv6 prefix of any length, with no bit set past its length. An
+// IPv4 network is written as IPv4: answers are checked unmapped, so an IPv4-mapped prefix would match none.
+func ParseDeny(s string) (netip.Prefix, error) {
+	p, err := netip.ParsePrefix(s)
+	switch {
+	case err != nil:
+		return netip.Prefix{}, err
+	case p.Addr().Is4In6():
+		return netip.Prefix{}, fmt.Errorf("%q is IPv4-mapped: write an IPv4 prefix as IPv4", s)
+	case p != p.Masked():
+		return netip.Prefix{}, fmt.Errorf("%q has bits set past /%d", s, p.Bits())
+	}
+	return p, nil
 }
 
 // Entry is one allowlisted host:port, canonical: ASCII A-labels, lower case.

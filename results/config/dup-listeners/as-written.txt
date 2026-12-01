@@ -1,0 +1,125 @@
+# go test -count=1 -run '^(TestDuplicateListeners|TestCheckRejectsUnservable)$' -v ./internal/config/   (the lines of the
+# cases this review added); then bash results/config/dup-listeners/as-written.sh ./agent-gateway, after go build
+# ./cmd/agent-gateway at each commit named below.
+# Parse kept each Unix path in its filepath.Clean form, and serve bound that. Clean drops ".." by its text, and the
+# kernel follows a symlink before it applies "..", so a path with ".." after a symlinked directory bound another file
+# than the one it names, and two different files compared equal. The length check measured the cleaned path, so a
+# path long only as written passed it, and its bind failed. A NUL in a path passed: a bind reads the path only up to
+# the NUL. Now a path is kept and bound as written, measured as written, compared with only "//" and "/./" read as
+# "/", and refused if it holds a NUL. Case is not compared (one path in two cases, last run below).
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 21.74 27.37 98.59
+
+## the test before: internal/config/config.go as at 360dcf8, with this commit's test
+=== RUN   TestDuplicateListeners
+    config_test.go:152: proxy_listen ["unix:/tmp/gw.sock\u0000x"]: <nil>, want "\"unix:/tmp/gw.sock\\x00x\": a Unix socket path holds no NUL byte"
+    config_test.go:150: proxy_listen ["unix:/opt/bin/../run/gw.sock","unix:/opt/run/gw.sock"]: config: proxy_listen: "unix:/opt/run/gw.sock": /opt/run/gw.sock is already a listener
+    config_test.go:152: proxy_listen ["unix:/opt/bin/../run/gw.sock","unix:/opt/run/gw.sock"]: config: proxy_listen: "unix:/opt/run/gw.sock": /opt/run/gw.sock is already a listener, want ""
+    config_test.go:168: the forms bound: [{unix /tmp/app/run/gw.sock} {tcp 127.0.0.1:18120}] [{unix /tmp/px.sock} {tcp [::1]:18121}]
+    config_test.go:170: the forms bound: [{unix /tmp/app/run/gw.sock} {tcp 127.0.0.1:18120}] [{unix /tmp/px.sock} {tcp [::1]:18121}]
+--- FAIL: TestDuplicateListeners (0.00s)
+=== RUN   TestCheckRejectsUnservable
+    config_test.go:203: a socket path overlong as written: <nil>
+    config_test.go:205: a socket path overlong as written: <nil>, want "a Unix socket path is at most 103 bytes here, and this one is 132"
+--- FAIL: TestCheckRejectsUnservable (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/config	0.443s
+FAIL
+
+## the test after
+=== RUN   TestDuplicateListeners
+    config_test.go:150: proxy_listen ["unix:/tmp/gw.sock\u0000x"]: config: proxy_listen: "unix:/tmp/gw.sock\x00x": a Unix socket path holds no NUL byte
+    config_test.go:150: proxy_listen ["unix:/opt/bin/../run/gw.sock","unix:/opt/run/gw.sock"]: <nil>
+    config_test.go:168: the forms bound: [{unix /tmp/app/bin/../run/gw.sock} {tcp 127.0.0.1:18120}] [{unix /tmp//./px.sock} {tcp [::1]:18121}]
+--- PASS: TestDuplicateListeners (0.00s)
+=== RUN   TestCheckRejectsUnservable
+    config_test.go:203: a socket path overlong as written: config: listen: "unix:/tmp/././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././gw.sock": a Unix socket path is at most 103 bytes here, and this one is 132
+--- PASS: TestCheckRejectsUnservable (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/config	0.400s
+
+## the binary at c945bf7 (main): the path binds as written, and the NUL passes check
+### ".." after a symlink
+$ agent-gateway check -config gw.json   # listen ["unix:DIR/opt/bin/../run/gw.sock"], proxy_listen []
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway serve -config gw.json
+socket files: DIR/app-1.2/run/gw.sock 
+HEAD /anthropic/api/hello on DIR/opt/bin/../run/gw.sock: curl exit 0, HTTP 200
+serve exit 0, its stderr:
+  gateway on unix:DIR/opt/bin/../run/gw.sock
+### a NUL in the path
+$ agent-gateway check -config gw.json   # listen ["unix:DIR/gw.sock\u0000x"], proxy_listen []
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway serve -config gw.json
+socket files: 
+HEAD /anthropic/api/hello on DIR/gw.sock: curl exit 7, HTTP 000
+serve exit 1, its stderr:
+  agent-gateway: chmod DIR/gw.sock^@x: invalid argument
+### one path in two cases
+$ agent-gateway check -config gw.json   # listen ["unix:DIR/gw.sock"], proxy_listen ["unix:DIR/GW.sock"]
+config ok: 1 listeners, 1 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway serve -config gw.json
+socket files: 
+HEAD /anthropic/api/hello on DIR/gw.sock: curl exit 7, HTTP 000
+serve exit 1, its stderr:
+  agent-gateway: DIR/GW.sock is in use: another listener serves it
+
+## the binary at 360dcf8, before this fix: the cleaned path binds, and its directory does not exist
+### ".." after a symlink
+$ agent-gateway check -config gw.json   # listen ["unix:DIR/opt/bin/../run/gw.sock"], proxy_listen []
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway serve -config gw.json
+socket files: 
+HEAD /anthropic/api/hello on DIR/opt/bin/../run/gw.sock: curl exit 7, HTTP 000
+serve exit 1, its stderr:
+  agent-gateway: listen unix DIR/opt/run/gw.sock: bind: no such file or directory
+### a NUL in the path
+$ agent-gateway check -config gw.json   # listen ["unix:DIR/gw.sock\u0000x"], proxy_listen []
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway serve -config gw.json
+socket files: 
+HEAD /anthropic/api/hello on DIR/gw.sock: curl exit 7, HTTP 000
+serve exit 1, its stderr:
+  agent-gateway: chmod DIR/gw.sock^@x: invalid argument
+### one path in two cases
+$ agent-gateway check -config gw.json   # listen ["unix:DIR/gw.sock"], proxy_listen ["unix:DIR/GW.sock"]
+config ok: 1 listeners, 1 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway serve -config gw.json
+socket files: 
+HEAD /anthropic/api/hello on DIR/gw.sock: curl exit 7, HTTP 000
+serve exit 1, its stderr:
+  agent-gateway: DIR/GW.sock is in use: another listener serves it
+
+## the binary after this fix
+### ".." after a symlink
+$ agent-gateway check -config gw.json   # listen ["unix:DIR/opt/bin/../run/gw.sock"], proxy_listen []
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway serve -config gw.json
+socket files: DIR/app-1.2/run/gw.sock 
+HEAD /anthropic/api/hello on DIR/opt/bin/../run/gw.sock: curl exit 0, HTTP 200
+serve exit 0, its stderr:
+  gateway on unix:DIR/opt/bin/../run/gw.sock
+### a NUL in the path
+$ agent-gateway check -config gw.json   # listen ["unix:DIR/gw.sock\u0000x"], proxy_listen []
+agent-gateway: config: listen: "unix:DIR/gw.sock\x00x": a Unix socket path holds no NUL byte
+exit 1
+$ agent-gateway serve -config gw.json
+socket files: 
+HEAD /anthropic/api/hello on DIR/gw.sock: curl exit 7, HTTP 000
+serve exit 1, its stderr:
+  agent-gateway: config: listen: "unix:DIR/gw.sock\x00x": a Unix socket path holds no NUL byte
+### one path in two cases
+$ agent-gateway check -config gw.json   # listen ["unix:DIR/gw.sock"], proxy_listen ["unix:DIR/GW.sock"]
+config ok: 1 listeners, 1 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway serve -config gw.json
+socket files: 
+HEAD /anthropic/api/hello on DIR/gw.sock: curl exit 7, HTTP 000
+serve exit 1, its stderr:
+  agent-gateway: DIR/GW.sock is in use: another listener serves it
