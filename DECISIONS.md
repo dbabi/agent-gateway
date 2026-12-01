@@ -293,18 +293,26 @@ Each decision, and why. Newest last.
 
 43. **The audit log rotates under `audit_max_bytes` and `audit_keep`** (#85). The log only grew. Once its disk filled,
     every write failed, so every model request and tunnel the gateway allows got `503 audit_unavailable`. #28 bounds
-    the refusal records a client with no key can make, not the log. Now, with both fields set, a line that would take
-    the file past `audit_max_bytes` first moves the files aside, under the log's lock: `<audit_log>.<keep-1>` is
-    renamed onto `.<keep>`, which drops the oldest, and so on down to `<audit_log>`, which becomes `.1`, and a new file
-    is opened. So each line goes whole into one file, and the files hold at most (`audit_keep`+1) × `audit_max_bytes`,
-    unless one line alone is longer. A rename or open that fails fails the write: the line goes nowhere, an allow
-    record's caller refuses with the 503 as on a full disk, and the next write tries again. A path already gone, after
-    a rotation whose open failed or a removal by hand, moves no file, so a retry drops no old one. A restart counts the
-    bytes already in the file. Both fields default to 0, no rotation, as before. `audit_max_bytes` is 1 MiB to 1 GiB,
-    the byte caps' most: below 1 MiB, a rotation every few records would rename up to 1000 old files under the lock
-    that every request waits on. `audit_keep` is 1 to 1000 with it and 0 without: a keep of 0 could mean "keep none",
-    and a keep alone bounds nothing. warmpool's 64 MiB and 8 take at most 576 MiB of its 1 GiB audit filesystem
-    (`results/audit/rotation/`). Limits: by size only, with no compression and no fsync. Files past a lowered
-    `audit_keep` stay. No outside rotator, such as logrotate, may rotate the same file, since a reopen on `SIGHUP` (#19)
-    is still open. warmpool's `deny_bounds` also needs a denial bound per session socket, which needs per-session
-    sockets first, so `hello` (#15) lists it only with both.
+    only the model API's refusals made before a session is known, its 404s and 401s: not the proxy's 407s, and not the
+    log. Now, with both fields set, a line that would take the file past `audit_max_bytes` first moves the files aside,
+    under the log's lock: `<audit_log>.<keep-1>` is renamed onto `.<keep>`, which drops the oldest, and so on down to
+    `<audit_log>`, which becomes `.1`, and a new file is opened. So each line goes whole into one file, and the files
+    hold at most (`audit_keep`+1) × `audit_max_bytes`, unless one line alone is longer. A rename or open that fails
+    fails the write: the line goes nowhere, an allow record's caller refuses with the 503 as on a full disk, and the
+    next write tries again. A path already gone, after a rotation whose open failed or a removal by hand, moves no file,
+    so a retry drops no old one. Each shift logs one stderr line, `audit: rotated <audit_log>`, which ends `; dropped
+    the oldest file, <audit_log>.<keep>, <n> bytes` when the shift drops one. A restart counts the bytes already in the
+    file. Both fields default to 0, no rotation, as before. `audit_max_bytes` is 1 MiB to 1 GiB, the byte caps' most:
+    below 1 MiB, a rotation every few records would rename up to 1000 old files under the lock that every request waits
+    on. `audit_keep` is 1 to 1000 with it and 0 without: a keep of 0 could mean "keep none", and a keep alone bounds
+    nothing. warmpool's 64 MiB and 8 take at most 576 MiB of its 1 GiB audit filesystem (`results/audit/rotation/`).
+    Limits: by size only, with no compression and no fsync. Files past a lowered `audit_keep` stay. No outside rotator,
+    such as logrotate, may rotate the same file, since a reopen on `SIGHUP` (#19) is still open. A flood of refusals
+    turns the kept files over, and a client with no key can make one: each proxy 407 to a CONNECT with no key gets a
+    record of its own, with no rate bound. Here 30,000 of them took 1.9 to 3.1 s, and the `start` record was then in
+    neither file of a 1 MiB × 1 log (`results/audit/rotation/flood-*.txt`). At about 100 bytes a record, 576 MiB holds
+    about 5.9 million: 6 to 10 minutes at those rates, or about 2 days for one warmpool session, whose relay takes 32
+    new connections a second. Without rotation, the same flood fills the disk, so the 503 above, and keeps every record.
+    With it, the stderr line is the only trace of what was dropped. A quota on the proxy's refusals with no session,
+    like the one #28 put on the model API's, is a follow-up. warmpool's `deny_bounds` also needs a denial bound per
+    session socket, which needs per-session sockets first, so `hello` (#15) lists it only with both.

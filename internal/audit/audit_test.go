@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -128,15 +129,18 @@ func TestOpen(t *testing.T) {
 // The log rotates at its cap (#85): a line that would take the file past maxBytes goes to a new file, the full one
 // becomes path.1, path.1 path.2, and so on, and only keep old files stay. So the files hold at most (keep+1)*maxBytes,
 // each line whole and each file 0600, and the newest lines are all there, in order. A restart (Close, then Open) counts
-// the bytes already in the file, and a write after Close fails and moves no file.
+// the bytes already in the file, and a write after Close fails and moves no file. Each rotation logs a line, and the
+// bytes of each file it drops: with those, the kept bytes add up to every byte written.
 func TestRotate(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "audit.jsonl")
 	const maxBytes, keep, n = 1000, 3, 300
+	stderr := logTo(t)
 	l, err := Open(p, maxBytes, keep)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var written int64
 	for i := range n {
 		if i%10 == 9 { // a restart every 10 records, about half a file
 			l.Close()
@@ -147,6 +151,8 @@ func TestRotate(t *testing.T) {
 		if err := l.Write(map[string]any{"type": "t", "i": i}); err != nil {
 			t.Fatal(err)
 		}
+		b, _ := json.Marshal(map[string]any{"type": "t", "i": i, "ts": "2026-11-30T00:00:00.000Z"}) // every ts is 24 bytes
+		written += int64(len(b)) + 1
 	}
 	l.Close()
 	if err := l.Write(map[string]any{"type": "t", "pad": strings.Repeat("x", maxBytes)}); err == nil {
@@ -189,14 +195,48 @@ func TestRotate(t *testing.T) {
 	}
 	t.Logf("%d records written, the last %d kept in %d files of at most %d bytes: %d bytes, the cap %d", n, len(got), keep+1,
 		maxBytes, total, (keep+1)*maxBytes)
+	// the first keep rotations drop nothing, and each later one drops path.<keep>
+	var rotations, drops int
+	var dropped int64
+	for _, ln := range strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n") {
+		rotations++
+		_, rest, ok := strings.Cut(ln, "audit: rotated "+p)
+		if ok && rest == "" {
+			continue
+		}
+		s, ok2 := strings.CutPrefix(rest, "; dropped the oldest file, "+p+"."+strconv.Itoa(keep)+", ")
+		size, err := strconv.ParseInt(strings.TrimSuffix(s, " bytes"), 10, 64)
+		if !ok || !ok2 || err != nil {
+			t.Fatalf("stderr: %q", ln)
+		}
+		drops++
+		dropped += size
+	}
+	if drops != rotations-keep || total+dropped != written {
+		t.Errorf("stderr: %d rotations, %d drops of %d bytes in all; %d bytes kept, %d written", rotations, drops, dropped,
+			total, written)
+	}
+	t.Logf("stderr: %d rotations, %d drops of %d bytes in all; with the %d bytes kept, the %d written", rotations, drops,
+		dropped, total, written)
+}
+
+// logTo sends the process log to a buffer until the test ends.
+func logTo(t *testing.T) *bytes.Buffer {
+	var b bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&b)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	return &b
 }
 
 // A rotation that cannot be made fails the write (#85): the line goes to no file, so a caller that must audit first
 // refuses (503 audit_unavailable), and the next write tries again. A file gone from path, moved aside by a rotate
-// whose open failed or removed by hand, is not moved again, so the old files keep their places.
+// whose open failed or removed by hand, is not moved again, so the old files keep their places. Only a shift that is
+// made logs its line, and one past a file removed by hand drops nothing, so its line names no file.
 func TestRotateFailClosed(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "audit.jsonl")
+	stderr := logTo(t)
 	l, err := Open(p, 100, 2) // each line is about 90 bytes, so each goes to a file of its own
 	if err != nil {
 		t.Fatal(err)
@@ -240,5 +280,16 @@ func TestRotateFailClosed(t *testing.T) {
 		if strings.Contains(read(name), `"i":3`) {
 			t.Fatalf("%s holds the line whose write failed", filepath.Base(name))
 		}
+	}
+	os.Remove(p + ".1") // a gap below path.2: the next shift moves nothing onto it, so it drops no file
+	if err := write(6); err != nil {
+		t.Fatal(err)
+	}
+	if read(p+".2") != one || !strings.Contains(read(p+".1"), `"i":5`) || !strings.Contains(read(p), `"i":6`) {
+		t.Fatalf("with a gap: path.2 %q, path.1 %q, path %q", read(p+".2"), read(p+".1"), read(p))
+	}
+	// the shifts of writes 2, 4 and 6, none of which dropped a file; the failed one and the one with path gone made none
+	if got := stderr.String(); strings.Count(got, "audit: rotated "+p+"\n") != 3 || strings.Count(got, "\n") != 3 {
+		t.Fatalf("stderr: %q", got)
 	}
 }

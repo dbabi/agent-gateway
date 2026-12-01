@@ -170,6 +170,7 @@ Set both fields, or neither.
 - Each record goes whole into one file. To read the records in order, read `<audit_log>.<audit_keep>` down to `<audit_log>.1`, then `<audit_log>`.
 - Every file has mode 0600.
 - If a rename or the new file's open fails, the record goes into no file, and the request it was for gets 503 `audit_unavailable`, as on a full disk. The next record tries the rotation again.
+- Each rotation writes one line to stderr: `audit: rotated <audit_log>`. When it drops the oldest file, the line ends `; dropped the oldest file, <audit_log>.<audit_keep>, <n> bytes`. A rotation that fails writes none.
 - At start, the gateway counts the bytes already in `<audit_log>`, so a restart does not reset the cap.
 - `check` checks both values. It does not open the log.
 
@@ -183,6 +184,7 @@ Limits:
 - The log rotates by size only. It does not compress old files, sync them to disk, or rotate by age.
 - Lowering `audit_keep` leaves the old files past the new count where they are. Remove them by hand.
 - Do not let logrotate or another tool rotate the same file. The gateway keeps writing to the file it opened, and only its own rotation opens a new one. A reopen on `SIGHUP` is [#19](https://github.com/dbabi/agent-gateway/issues/19).
+- A flood of refusals turns the files over and drops the oldest records, the `start` record too. A client with no key can make such a flood: each proxy 407 `proxy_auth` gets a record of its own, of about 100 bytes, with no rate bound, unlike the model API's 404 and 401. On a busy shared host, 30,000 of them took 1.9 to 3.1 s, so 576 MiB turns over in about 6 to 10 minutes ([results/audit/rotation/](../../results/audit/rotation/)). The stderr lines above are then the only trace of what was dropped. Without rotation, the same flood fills the disk, and every allowed request gets 503 `audit_unavailable`.
 
 ## `upstreams`
 

@@ -119,15 +119,26 @@ func (l *Log) Write(rec map[string]any) error {
 
 // rotate moves the full file aside and opens a new one: path.<keep-1> becomes path.<keep>, which replaces the oldest,
 // and so on down to path, which becomes path.1. A path that is already gone, moved by a rotate whose open failed or
-// removed by hand, moves nothing, so a retry drops no old file.
+// removed by hand, moves nothing, so a retry drops no old file. Each shift logs one line, which names the oldest file
+// and its size when the shift dropped it: a flood of records turns the files over, and this line is its only trace.
 // shortcut: a rename that fails part way leaves a gap, and the retry drops one more old file; renames within one
 // directory fail only on a broken filesystem.
 func (l *Log) rotate() error {
 	if _, err := os.Lstat(l.path); err == nil {
+		old, _ := os.Lstat(l.name(l.keep)) // the oldest file, which the first rename replaces; nil if there is none
 		for i := l.keep - 1; i >= 0; i-- {
-			if err := os.Rename(l.name(i), l.name(i+1)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			err := os.Rename(l.name(i), l.name(i+1))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
+			if err != nil && i == l.keep-1 {
+				old = nil // a gap: nothing moved onto the oldest file, so it stays
+			}
+		}
+		if old != nil {
+			log.Printf("audit: rotated %s; dropped the oldest file, %s, %d bytes", l.path, l.name(l.keep), old.Size())
+		} else {
+			log.Printf("audit: rotated %s", l.path)
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
