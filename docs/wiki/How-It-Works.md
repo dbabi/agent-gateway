@@ -431,6 +431,8 @@ An event that the two read as different text cuts the stream (`event_lines`): no
 That is a delta line inside a document that has none, or a delta split over lines that are no JSON alone.
 Data that is not one JSON document fails an SDK's parse, so only the line-by-line reading counts there.
 Vendors send one `data:` line per event.
+A line that starts with a BOM cuts the stream too (`event_lines`).
+Claude Code and the TypeScript SDKs drop one BOM at a line's start, and the Python SDKs keep it, so such a line is a `data:` line, or the empty line that ends an event, for one and no field for the other ([results/fuzz/review/](../../results/fuzz/review/)).
 A line, or an event's data, longer than 4 MiB cuts the stream (`event_bytes`): the view could not read it.
 
 Where each check runs:
@@ -506,7 +508,7 @@ When the vendor has answered, or the agent has gone away before it did, the requ
 | `charset` | The vendor's `Content-Type` named a charset other than `utf-8`, or a buffered body held a NUL byte or was not UTF-8. |
 | `reply_bytes` | The reply passed `caps.max_reply_bytes`. |
 | `event_bytes` | A stream's line, or an event's data, passed 4 MiB, more than the SSE-joined view holds. |
-| `event_lines` | A stream's event has `data:` lines that read as one text joined and as another one by one. |
+| `event_lines` | A stream's event has `data:` lines that read as one text joined and as another one by one, or a line of the stream starts with a BOM. |
 | `upstream_read` | Reading a buffered reply failed. |
 | `upstream_cut` | The vendor's stream broke, so the agent's broke too. |
 | `client_gone` | The agent stopped reading, or went away mid-stream, or before the vendor answered, which cancels the vendor request. That last record has no `status`. An agent that went away before the head went out gets no reply at all: the connection is aborted, since net/http also takes a client that only half-closed, and may still read, for gone. |

@@ -1,8 +1,9 @@
 # Status
 
 Updated 2026-11-30. v0 is done and public at https://github.com/dbabi/agent-gateway. CI (unit on amd64 and arm64, lint,
-docker build) runs on every push, and the `main` ruleset requires `test` and `lint`. The 12 high-priority findings of
-the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are the medium-priority #41 to #50, #51 (caps past
+docker build and the Docker quickstart, #14, and `scripts/e2e-cli.sh` on Linux with the pinned CLIs, #13) runs on
+every push, and the `main` ruleset requires `test` and `lint`. A nightly workflow fuzzes every fuzz test for 30 minutes
+(#11). The 12 high-priority findings of the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are the medium-priority #41 to #50, #51 (caps past
 their most are refused), #52 (a second `serve` no longer takes a running gateway's socket), #53 (shutdown keeps its
 10 s budget with every connection slot held), #55, #56 and #57 (`scripts/e2e-cli.sh -record` records only a passing
 run), each with a regression test that failed before its fix, and so are #40 and #54. Of the low-priority ones, #68 is
@@ -42,9 +43,13 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   run with the script's check that no request carried the session key (#71), on the branch for #85, passed:
   `results/e2e-cli/20261201T032018Z/`.
   Evidence: `scripts/e2e-cli.sh` and `results/e2e-cli/20261130T014605Z/`; again on main 99a4968, after the
-  high-priority fixes: `results/e2e-cli/20261130T194608Z/`.
+  high-priority fixes: `results/e2e-cli/20261130T194608Z/`. Every run there was on macOS: CI's `e2e` job (#13) runs
+  the script on Linux, with Claude Code from npm and Codex from its GitHub release at the pinned versions, and keeps
+  each run as the CI run's artifact. No CI run of it has happened yet. Its key check deletes every run file that holds
+  a key, not just the first (`results/ci/key-scrub/e2e.txt`).
 - **The replay corpus** (`internal/schema/testdata/replay/`, 5 scrubbed requests) passes the default policy on every
-  `go test`. `TestReplayPins` ties it to the CLI versions pinned in `scripts/e2e-cli.sh`.
+  `go test`. `TestReplayPins` ties it to the CLI versions pinned in `scripts/e2e-cli.sh`, and checks that CI's `e2e`
+  job reads its pins there (`results/ci/e2e/`).
 - **Tests cover every schema refusal, cap and canary case**: URL image and PDF (both vendors), `mcp_servers`,
   `container`, `previous_response_id`, `background`, file ids, server tools (both vendors, inside Codex namespaces,
   search results and `tool_choice.tools`, state named in an allowed one's config, and each family's blocks and items on
@@ -67,6 +72,9 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   refused (`not_tls`). Evidence: `scripts/docker-quickstart.sh` and `results/docker-quickstart/20261130T194701Z/`. The VM was deleted afterwards. To run it again:
   `limactl start --name agent-gateway scripts/vm/lima.yaml`, then the command at the top of the script. It is due a
   run: since #69 the stand-in runs from its own image (`docker build --target fake-upstream`), which no run has built.
+  CI's `docker` job now runs the script after each push and on each pull request, on the runner's own Docker (#14),
+  and keeps its output as the CI run's artifact. No CI run of it has happened yet. Its key check does the same, and
+  runs again at the script's exit, however it ends (`results/ci/key-scrub/docker.txt`).
 - **Sessions at run time, over the admin socket** (Linux, #15): a session is added with the caller's key, listed,
   served on the model API and the proxy, and refused at once after its revoke or its TTL. No added key reaches the
   audit log, and a peer outside `admin_uids` gets no reply. Evidence: `results/session/admin-socket/` (#15's tests, six
@@ -86,6 +94,14 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   wrote 88,008 records and 103,634 alerts, and the session's own key was served within 43 ms throughout. Evidence:
   `results/session/deny-bounds/` (12 mutants each caught) and the e2e run `results/e2e-cli/20261201T053639Z/`, which
   covers the shared listeners only.
+- **Fuzzing** (#11): nine fuzz tests, three of them new, for the SSE view (`FuzzSSEText`), JSON unescaping
+  (`FuzzUnescapeJSON`) and the proxy's request head (`FuzzProxyHead`). Each new one caught a mutant of the code it
+  fuzzes, and fuzzed for 2 minutes on 4 workers with no crash (`results/fuzz/`). `.github/workflows/fuzz.yml` fuzzes
+  every one for 30 minutes a night from the last night's corpus: a crash fails the run and uploads its input. Its first
+  nightly run is still to come. The review found two holes they could not see, now fixed: a stream line behind a BOM,
+  which Claude Code reads and the view did not, so a key split around one reached it whole, now cuts the stream; and a
+  proxy refusal whose target spells a key keeps its record, without the target. Each fuzzer now fails on its hole
+  (`results/fuzz/review/`).
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks of a
   16 MiB body that still holds an escape after one JSON decode, so gets a third scan
   ([#32](https://github.com/dbabi/agent-gateway/issues/32)), run at 29 to 58 MB/s on a host at load average 47 to 69,

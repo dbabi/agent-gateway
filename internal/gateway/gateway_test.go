@@ -1522,7 +1522,9 @@ func TestReplyChecks(t *testing.T) {
 	io.WriteString(zw, `{"output":[{"type":"message","content":[{"type":"output_text","text":"`+realOpenAI+`"}]}]}`)
 	zw.Close()
 	key, half := realOpenAI, len(realOpenAI)/2
+	ahalf, dhalf := len(realAnthropic)/2, len(tb.decoy)/2
 	keyHex, decoyHex := hex.EncodeToString([]byte(key)), hex.EncodeToString([]byte(tb.decoy))
+	bomData := func(ev string) string { return strings.Replace(ev, "\ndata: ", "\n\xef\xbb\xbfdata: ", 1) }
 	outcomes := func(e *env) []string { // of e's llm_end records, in order
 		var out []string
 		for _, ln := range strings.Split(e.log.String(), "\n") {
@@ -1611,6 +1613,19 @@ func TestReplyChecks(t *testing.T) {
 		{name: "a Chat stream whose read ends just after the closing quote of the key's first half", path: "/openai/v1/chat/completions",
 			stream: true, reads: afterQuote(chatEvent("fine")+chatEvent("then "+key[:half]), chatEvent(key[half:])),
 			status: 200, cut: true, secret: key, outcome: "reflect"},
+		// Claude Code drops a BOM at a line's start (#11's review), so behind one the second half is a delta for it,
+		// and so is a block of data lines that a line of only a BOM ends
+		{name: "an Anthropic stream that splits the real key across two deltas, the second's data line behind a BOM",
+			path: "/anthropic/v1/messages", stream: true, status: 200, cut: true, secret: realAnthropic, outcome: "event_lines",
+			reads: []string{textEvent("fine") + textEvent("then "+realAnthropic[:ahalf]) + bomData(textEvent(realAnthropic[ahalf:]))}},
+		{name: "an Anthropic stream that splits a canary across two deltas, the second's data line behind a BOM",
+			path: "/anthropic/v1/messages", stream: true, status: 200, cut: true, secret: tb.decoy, outcome: "event_lines",
+			reads: []string{textEvent("fine") + textEvent("then "+tb.decoy[:dhalf]) + bomData(textEvent(tb.decoy[dhalf:]))}},
+		{name: "an Anthropic stream that splits the real key across two deltas, the second ended by a line of only a BOM",
+			path: "/anthropic/v1/messages", stream: true, status: 200, cut: true, secret: realAnthropic, outcome: "event_lines",
+			reads: []string{textEvent("fine") + textEvent("then "+realAnthropic[:ahalf]) + "event: content_block_delta\n" +
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta",` + "\ndata: \"text\":\"" +
+				realAnthropic[ahalf:] + "\"}}\n\xef\xbb\xbf\ndata: x\n\n"}},
 		{name: "a Responses stream that breaks after its first event", path: "/openai/v1/responses", stream: true,
 			reads: []string{responsesEvent("hi")}, broken: true, status: 200, cut: true, outcome: "upstream_cut"},
 		{name: "a Chat stream that breaks mid-event", path: "/openai/v1/chat/completions", stream: true,
@@ -1659,7 +1674,7 @@ func TestReplyChecks(t *testing.T) {
 		} else {
 			t.Logf("%s: %s", c.name, got)
 		}
-		if c.outcome == "reflect" || c.outcome == "canary_reply" {
+		if c.outcome == "reflect" || c.outcome == "canary_reply" || c.outcome == "event_lines" {
 			alerts++
 		}
 	}

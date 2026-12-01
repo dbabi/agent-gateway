@@ -151,7 +151,9 @@ const maxLine = 4 << 20
 // block's after the text its start event carries. It reads the stream as the SSE spec and the SDKs do, whatever the
 // upstream's framing: a line ends at CR, LF or CRLF, and an event's data lines are joined with LF and parsed at the
 // empty line that ends it. A client that parses each data line alone reads them too, so an event whose data lines the
-// two read as different text fails (event_lines): no one text is what both read.
+// two read as different text fails (event_lines): no one text is what both read. So does a line that starts with a
+// BOM: Claude Code's reader and the TypeScript SDKs' drop one there, and the Python SDKs' keep it, so the line is a
+// data line, or an event's end, for one and no field for the other.
 type sseText struct {
 	line  []byte // the line being read
 	data  []byte // the event's data lines so far, each ended by LF
@@ -162,8 +164,9 @@ type sseText struct {
 }
 
 // feed takes raw stream bytes and returns the delta text of the events they complete, or why it can't read on: what
-// it holds passed maxLine (event_bytes), or an event's data lines read as two texts (event_lines). Only the new bytes
-// are searched for a line end, so a line open across many reads is not searched again on each (#31).
+// it holds passed maxLine (event_bytes), or an event's data lines, or a line behind a BOM, read as two texts
+// (event_lines). Only the new bytes are searched for a line end, so a line open across many reads is not searched
+// again on each (#31).
 func (s *sseText) feed(b []byte) ([]byte, string) {
 	var out []byte
 	for len(b) > 0 {
@@ -205,6 +208,9 @@ func (s *sseText) feed(b []byte) ([]byte, string) {
 func (s *sseText) endLine() ([]byte, string) {
 	line := s.line
 	s.line = s.line[:0]
+	if bytes.HasPrefix(line, []byte("\xef\xbb\xbf")) { // no vendor sends a BOM, so any line behind one fails
+		return nil, "event_lines"
+	}
 	if len(line) == 0 {
 		s.end = s.n
 		return s.dispatch()
