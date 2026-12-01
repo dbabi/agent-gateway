@@ -14,7 +14,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
 export PATH="$HOME/sdk/go1.26.11/bin:$PATH" GOPROXY=direct
-GW_PORT=18120 PROXY_PORT=18121 UP_PORT=18129
+# The ports default to the docs' 18120, 18121 and 18129; a shared host can move them.
+GW_PORT=${GW_PORT:-18120} PROXY_PORT=${PROXY_PORT:-18121} UP_PORT=${UP_PORT:-18129}
 OUT="$ROOT/results/e2e-cli"
 TMP=$(mktemp -d /tmp/agent-gateway-e2e.XXXXXX)
 PIDS=()
@@ -34,7 +35,8 @@ got_cx=$("$CODEX" --version | grep -oE '[0-9]+\.[0-9.]+' | head -1)
 [ "$got_cc" = "$CLAUDE_VERSION" ] || die "claude is $got_cc, the corpus pins $CLAUDE_VERSION: update the pin and record again (-record)"
 [ "$got_cx" = "$CODEX_VERSION" ] || die "codex is $got_cx, the corpus pins $CODEX_VERSION: update the pin and record again (-record)"
 
-for p in $GW_PORT $PROXY_PORT $UP_PORT; do
+for p in "$GW_PORT" "$PROXY_PORT" "$UP_PORT"; do
+  case $p in '' | *[!0-9]*) die "port '$p' is not a number" ;; esac
   if nc -z 127.0.0.1 "$p" 2>/dev/null; then die "port $p is in use"; fi
 done
 
@@ -47,7 +49,7 @@ REAL_OPENAI="sk-proj-FAKEREAL$(openssl rand -hex 24)"
 SESSION=$("$TMP/agent-gateway" mint)
 fp() { printf %s "$1" | shasum -a 256 | cut -c1-8; }
 
-"$TMP/fake-upstream" -listen 127.0.0.1:$UP_PORT -keys "anthropic=$REAL_ANTHROPIC,openai=$REAL_OPENAI" -placeholder "$SESSION" \
+"$TMP/fake-upstream" -listen "127.0.0.1:$UP_PORT" -keys "anthropic=$REAL_ANTHROPIC,openai=$REAL_OPENAI" -placeholder "$SESSION" \
   -log "$TMP/upstream.jsonl" -record "$TMP/bodies.jsonl" 2>"$TMP/upstream.err" &
 PIDS+=($!)
 
@@ -67,7 +69,7 @@ cat >"$TMP/gw.json" <<EOF
 EOF
 E2E_ANTHROPIC_KEY=$REAL_ANTHROPIC E2E_OPENAI_KEY=$REAL_OPENAI "$TMP/agent-gateway" serve -config "$TMP/gw.json" 2>"$TMP/gateway.err" &
 PIDS+=($!)
-for _ in $(seq 50); do nc -z 127.0.0.1 $GW_PORT 2>/dev/null && nc -z 127.0.0.1 $UP_PORT 2>/dev/null && break; sleep 0.1; done
+for _ in $(seq 50); do nc -z 127.0.0.1 "$GW_PORT" 2>/dev/null && nc -z 127.0.0.1 "$UP_PORT" 2>/dev/null && break; sleep 0.1; done
 
 # each CLI runs with an empty HOME and only the variables it needs: no login, no Bedrock, no user config
 mkdir -p "$TMP/home/work" "$TMP/home/.codex"

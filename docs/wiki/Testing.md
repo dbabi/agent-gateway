@@ -163,7 +163,7 @@ CODEX_VERSION=0.172.0
 | `claude` 2.1.332 and `codex` 0.172.0 on `PATH` | the CLIs under test. If one is not on `PATH`, set `CLAUDE=` or `CODEX=` to its path. |
 | Go 1.26.11 | building the gateway and the stand-in |
 | `jq`, `nc`, `openssl` and `shasum` | the summary, the port checks, the fake keys and the key fingerprints |
-| Ports 18120, 18121 and 18129 free on `127.0.0.1` | the gateway, the proxy and the stand-in |
+| Ports 18120, 18121 and 18129 free on `127.0.0.1` | the gateway, the proxy and the stand-in. `GW_PORT=`, `PROXY_PORT=` and `UP_PORT=` move them, for a host whose other users hold those ports. |
 
 The CLIs run under `env -i`.
 If `claude` or `codex` on your `PATH` is a wrapper script that needs your `HOME`, point `CLAUDE=` or `CODEX=` at the binary itself:
