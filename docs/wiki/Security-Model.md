@@ -274,7 +274,6 @@ These limits come from [DECISIONS.md](../../DECISIONS.md), [STATUS.md](../../STA
 | Metrics. Today the audit log is the only signal. | [#18] |
 | A hash chain over the audit log. Today anyone who can write the file can edit or truncate it, and nothing shows. | [#20] |
 | A reopen of the audit log on `SIGHUP`, so that logrotate can rotate it. Today the gateway rotates the log itself, by size, if `audit_max_bytes` is set ([#85]). Without it, the log grows without limit. | [#19] |
-| The Docker quickstart in CI. Today it runs by hand, in a Lima VM. CI runs the e2e run on Linux ([#13]), and a nightly job fuzzes every fuzz test for 30 minutes ([#11]). | [#14] |
 | Signed release binaries and a container image. Today you build from source. | [#22] |
 
 ### Open problems from the first code audit
@@ -363,10 +362,7 @@ The problems listed on this page are already known.
 - [README.md](../../README.md), [DECISIONS.md](../../DECISIONS.md) and [STATUS.md](../../STATUS.md): the summary, each design decision, and the current status.
 
 [#10]: https://github.com/dbabi/agent-gateway/issues/10
-[#11]: https://github.com/dbabi/agent-gateway/issues/11
 [#12]: https://github.com/dbabi/agent-gateway/issues/12
-[#13]: https://github.com/dbabi/agent-gateway/issues/13
-[#14]: https://github.com/dbabi/agent-gateway/issues/14
 [#15]: https://github.com/dbabi/agent-gateway/issues/15
 [#16]: https://github.com/dbabi/agent-gateway/issues/16
 [#18]: https://github.com/dbabi/agent-gateway/issues/18

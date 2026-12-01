@@ -20,9 +20,9 @@ scripts/check.sh
 | Format, vet, unit tests and shellcheck | `scripts/check.sh` | macOS or Linux | about 10 s with a warm Go build cache | nothing |
 | Claude Code and Codex through the gateway | `scripts/e2e-cli.sh` | the host, with both CLIs at their pinned versions | 5 to 6 s for both CLIs, after two `go build`s | `results/e2e-cli/<UTC time>/` |
 | The same, and record the replay corpus again | `scripts/e2e-cli.sh -record` | the same | the same | also `internal/schema/testdata/replay/` |
-| The Docker quickstart | `scripts/docker-quickstart.sh <OUTDIR>` | the Lima VM from `scripts/vm/lima.yaml` | 727 ms for the Claude Code turn. The image builds took 0 s, from Docker's cache; a build without the cache was not timed. | `<OUTDIR>`, a source copy in `/tmp` and three images, all inside the VM |
+| The Docker quickstart | `scripts/docker-quickstart.sh <OUTDIR>` | the Lima VM from `scripts/vm/lima.yaml`, or a CI runner | 727 ms for the Claude Code turn. The image builds took 0 s, from Docker's cache; a build without the cache was not timed. | `<OUTDIR>`, a source copy in `/tmp` and three images, all inside the VM |
 | Benchmarks | `scripts/bench.sh` | macOS or Linux | about 3 min | `results/bench/gateway-<UTC time>.txt` |
-| CI | runs on each push to `main`, each pull request, manual dispatch, and every Monday at 06:23 UTC | GitHub's Ubuntu runners, amd64 and arm64 | about 1.5 min for `unit` and `lint`; the `e2e` job has no time measured yet | the CI run, and the `e2e` job's run directory as its artifact |
+| CI | runs on each push to `main`, each pull request, manual dispatch, and every Monday at 06:23 UTC | GitHub's Ubuntu runners, amd64 and arm64 | about 1.5 min for `unit` and `lint`; the `e2e` job and the quickstart have no time measured yet | the CI run, and the e2e and quickstart runs' directories as its artifacts |
 | Nightly fuzzing | `.github/workflows/fuzz.yml`, every night at 02:41 UTC | GitHub's Ubuntu runners, amd64 | 30 min for each fuzz test, 5 at once | a crash input, as the run's artifact |
 
 The times come from one Apple M5 Pro and from [CI run 46349256876](https://github.com/dbabi/agent-gateway/actions/runs/46349256876).
@@ -281,6 +281,7 @@ If the gateway refuses something the new version needs, that CLI fails, and `gat
 This run is the README's [quickstart next to Docker](../../README.md#quickstart-next-to-docker), measured.
 Claude Code runs in a container with `--network none`. Its only ways out are the gateway's two Unix sockets, in a shared volume.
 The run happens in a Lima VM (a Linux VM on the Mac), so its containers and listeners stay off your Mac.
+CI's `docker` job runs it on the runner's own Docker ([#14](https://github.com/dbabi/agent-gateway/issues/14)).
 
 ### The Lima VM
 
@@ -300,7 +301,7 @@ The run happens in a Lima VM (a Linux VM on the Mac), so its containers and list
 ### Run it
 
 > **Warning:** The script deletes any containers named `agent-gateway-gw` and `agent-gateway-up`, and the volumes `agent-gateway-sock`, `agent-gateway-audit` and `agent-gateway-conf`, before and after each run.
-> The README quickstart uses two of those volume names. Run the script only in the Lima VM.
+> The README quickstart uses two of those volume names. Run the script only in the Lima VM, or on a CI runner.
 
 The first start needs internet on the Mac, to download the Ubuntu image, and in the VM, to install Docker with apt.
 The run needs internet in the VM too. It pulls `golang:1.26`, `node:22-slim` and `busybox:1.36` from Docker Hub, and the agent image installs Claude Code from npm and `curl` with apt.
@@ -318,7 +319,7 @@ limactl stop agent-gateway
 - The script writes the run's files to the directory you pass it, inside the VM. The `limactl copy` line puts the run under `results/docker-quickstart/`.
 - It also leaves `/tmp/agent-gateway-src.XXXXXX` in the VM, and never deletes it. That directory holds a copy of the sources, and the run's `gw.json` with its session key. The script's key check reads only the output directory.
 - The images it builds, `agent-gateway`, `agent-gateway-fake-upstream` and `agent-gateway-agent`, stay in the VM's Docker, with the images it pulls.
-- It runs `docker` through `sudo`. Provisioning adds the user to the `docker` group, and that takes effect only at a later login.
+- It runs `docker` through `sudo` only if `docker info` fails without it. In the VM it does: provisioning adds the user to the `docker` group, and that takes effect only at a later login. A CI runner's user is in the group already.
 
 > **Warning:** `limactl delete agent-gateway` deletes the VM and its disk, with any run output still in it. Copy the results out first.
 
@@ -327,7 +328,7 @@ limactl stop agent-gateway
 | Step | What happens |
 |---|---|
 | 1. Clean up | Deletes the containers and volumes named in the warning above, if they exist. |
-| 2. Build | Copies `go.mod`, `cmd/`, `internal/`, `Dockerfile` and `examples/` from `/src` to a temporary directory. Builds the gateway image `agent-gateway`, the stand-in's image `agent-gateway-fake-upstream` (the Dockerfile's `fake-upstream` target), and the agent image `agent-gateway-agent` with Claude Code 2.1.332. |
+| 2. Build | Copies `go.mod`, `cmd/`, `internal/`, `Dockerfile` and `examples/` from the repo the script is in, `/src` in the VM, to a temporary directory. Builds the gateway image `agent-gateway`, the stand-in's image `agent-gateway-fake-upstream` (the Dockerfile's `fake-upstream` target), and the agent image `agent-gateway-agent` with Claude Code 2.1.333, the version `examples/docker/Dockerfile.agent` pins. |
 | 3. Config | Makes two random keys in the vendors' formats, and mints a session key. Edits `examples/docker/gw.json` with `jq`: it sets the session key, points both vendors at the stand-in (`http://upstream.test:18129`), maps `upstream.test` and `registry.test` to `127.0.0.1` in `unsafe_test_hosts`, and adds `registry.test:18129` to the proxy allowlist. Runs `agent-gateway check` on the result. |
 | 4. Start | Runs the gateway container with the socket, audit and config volumes and the two keys. Runs the stand-in from its own image, as the gateway's user, in the gateway container's network namespace, on `127.0.0.1:18129`. The stand-in logs into the audit volume. |
 | 5. Claude Code | Runs `claude -p "Say hi, then run: echo hi"` in an agent container with `--network none`, the socket volume read-only, and `--group-add 10001`, the gateway's group, so it can use the sockets. Inside, `agent-gateway forward` puts the two sockets on the container's loopback, at ports 18120 and 18121. |
@@ -371,7 +372,7 @@ The run directory holds:
 
 - **Codex.** The agent image holds only Claude Code.
 - **A real registry or vendor.** The allowlisted registry is the stand-in, reached through `unsafe_test_hosts`, so the probes touch only the VM (decision 18 in [DECISIONS.md](../../DECISIONS.md)).
-- **Other machines.** It ran once, in one arm64 VM. A CI job is planned ([#14](https://github.com/dbabi/agent-gateway/issues/14)).
+- **Other machines, in `results/`.** The runs in `results/docker-quickstart/` were in one arm64 VM. CI's `docker` job runs it on amd64 runners, and keeps each run with the CI run, not in `results/`.
 
 ## Benchmarks: `scripts/bench.sh`
 
@@ -408,13 +409,12 @@ The `unit` and `lint` jobs take the Go version from `go.mod`.
 | `test` | `ubuntu-26.04` | Passes only if both `unit` legs passed. | yes |
 | `lint` | `ubuntu-26.04` | gofmt, `go vet`, staticcheck v0.8.2, shellcheck on `scripts/*.sh` and `examples/docker/*.sh`, and govulncheck v1.10.0 | yes |
 | `e2e` | `ubuntu-26.04`, after `test` | Installs the Claude Code and Codex that `scripts/e2e-cli.sh` pins: Claude Code with npm, and Codex from its GitHub release, checked against `CODEX_SHA256`. Runs the script with stdin from `/dev/null`, then uploads its run directory, once the script has made one, as the artifact `e2e-cli`, whether it passed or not. | no |
-| `docker` | `ubuntu-26.04`, after `test` | Builds the gateway image, runs `agent-gateway version` in it, and lists its files: it must hold `agent-gateway` and no `fake-upstream`. | no |
+| `docker` | `ubuntu-26.04`, after `test` | Builds the gateway image, runs `agent-gateway version` in it, and lists its files: it must hold `agent-gateway` and no `fake-upstream`. Then runs `scripts/docker-quickstart.sh` on the runner's Docker, and uploads its output directory as the artifact `docker-quickstart`, whether it passed or not. | no |
 
 The ruleset on `main` requires a pull request and the `test` and `lint` checks.
 It blocks force pushes and deleting the branch.
 
-CI does not run `scripts/docker-quickstart.sh` or `scripts/bench.sh`.
-The quickstart needs a VM, so it runs on a developer's machine for now. A CI job for it is planned ([#14](https://github.com/dbabi/agent-gateway/issues/14)).
+CI does not run `scripts/bench.sh`.
 
 To run the rest of `lint` locally, after `scripts/check.sh`:
 
@@ -451,9 +451,10 @@ The workflow's commands, run by hand on a scratch module, exit 1 on a crash and 
 | `results/bench/gateway-<UTC time>.txt` | `scripts/bench.sh` | one benchmark run, with the CPU, Go version and load |
 | `results/fuzz/` | you, by saving the output of the runs | the new fuzz tests' mutants and runs, and the fuzz workflow's exit codes ([#11](https://github.com/dbabi/agent-gateway/issues/11)) |
 | `results/ci/e2e/` | you, by saving the output of the checks | `TestReplayPins` before and after its check of the `e2e` job, and the script's fingerprint without `shasum` ([#13](https://github.com/dbabi/agent-gateway/issues/13)) |
-| a CI run | GitHub Actions | the job logs, and as artifacts: the e2e run's directory (`e2e-cli`) and a fuzz crash's input (`crash-<fuzz test>`) |
+| `results/ci/docker-quickstart/` | you, by saving the output of the checks | the quickstart script's copy from `/src` off the VM, and its new lines in a fake repo with a fake `docker` ([#14](https://github.com/dbabi/agent-gateway/issues/14)) |
+| a CI run | GitHub Actions | the job logs, and as artifacts: the e2e run's directory (`e2e-cli`), the quickstart's output directory (`docker-quickstart`) and a fuzz crash's input (`crash-<fuzz test>`) |
 
-- Never put a key, a session key or a canary value in a committed log, audit record, error message or test fixture ([AGENTS.md](../../AGENTS.md)). The e2e and quickstart scripts fail if a file they keep holds one of their run's keys. The e2e script deletes that file first, so CI never uploads it.
+- Never put a key, a session key or a canary value in a committed log, audit record, error message or test fixture ([AGENTS.md](../../AGENTS.md)). The e2e and quickstart scripts fail if a file they keep holds one of their run's keys. Each deletes that file first, so CI never uploads it.
 - Never attach an audit log from a run with real keys to a pull request. The planned run with real keys keeps only a summary, with no keys, in `results/real-vendors/` ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
 - Each issue names, in its "Evidence path" field, where its proof will go.
 
@@ -492,6 +493,8 @@ A later commit can change a result, so run the test again before you rely on it.
 | The nightly fuzz run | Not run yet ([#11](https://github.com/dbabi/agent-gateway/issues/11)) | | |
 | `TestReplayPins` with its check that CI's `e2e` job reads its pins from `scripts/e2e-cli.sh`, before and after the job, and the script's fingerprint on a `PATH` with no `shasum` | Before, `ci.yml` read no pin from the script, and the test failed; after, it passed. With no `shasum`, the old fingerprint stopped the script with exit 127 and no `FAIL` line; the new one gave the fingerprint `shasum` gives. | [`results/ci/e2e/before-after.txt`](../../results/ci/e2e/before-after.txt) | the fix for [#13](https://github.com/dbabi/agent-gateway/issues/13) |
 | The `e2e` job in CI | Not run yet ([#13](https://github.com/dbabi/agent-gateway/issues/13)) | | |
+| The quickstart script's copy of the sources as it was, on a host with no `/src`, and its new lines in a fake repo with a fake `docker` | Before: the copy failed, as the script's first step after its cleanup would on a runner. After: the lines found the repo from the script's path, copied its five paths, and went through `sudo` only when `docker info` failed. | [`results/ci/docker-quickstart/before-after.txt`](../../results/ci/docker-quickstart/before-after.txt) | the fix for [#14](https://github.com/dbabi/agent-gateway/issues/14) |
+| The quickstart in CI's `docker` job | Not run yet ([#14](https://github.com/dbabi/agent-gateway/issues/14)) | | |
 
 ## Troubleshooting
 

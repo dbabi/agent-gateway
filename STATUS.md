@@ -1,9 +1,9 @@
 # Status
 
 Updated 2026-11-30. v0 is done and public at https://github.com/dbabi/agent-gateway. CI (unit on amd64 and arm64, lint,
-docker build, and `scripts/e2e-cli.sh` on Linux with the pinned CLIs, #13) runs on every push, and the `main` ruleset
-requires `test` and `lint`. A nightly workflow fuzzes every fuzz test for 30 minutes (#11). The 12 high-priority
-findings of the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are the medium-priority #41 to #50, #51 (caps past
+docker build and the Docker quickstart, #14, and `scripts/e2e-cli.sh` on Linux with the pinned CLIs, #13) runs on
+every push, and the `main` ruleset requires `test` and `lint`. A nightly workflow fuzzes every fuzz test for 30 minutes
+(#11). The 12 high-priority findings of the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are the medium-priority #41 to #50, #51 (caps past
 their most are refused), #52 (a second `serve` no longer takes a running gateway's socket), #53 (shutdown keeps its
 10 s budget with every connection slot held), #55, #56 and #57 (`scripts/e2e-cli.sh -record` records only a passing
 run), each with a regression test that failed before its fix, and so are #40 and #54. Of the low-priority ones, #68 is
@@ -66,6 +66,8 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   refused (`not_tls`). Evidence: `scripts/docker-quickstart.sh` and `results/docker-quickstart/20261130T194701Z/`. The VM was deleted afterwards. To run it again:
   `limactl start --name agent-gateway scripts/vm/lima.yaml`, then the command at the top of the script. It is due a
   run: since #69 the stand-in runs from its own image (`docker build --target fake-upstream`), which no run has built.
+  CI's `docker` job now runs the script after each push and on each pull request, on the runner's own Docker (#14),
+  and keeps its output as the CI run's artifact. No CI run of it has happened yet.
 - **Sessions at run time, over the admin socket** (Linux, #15): a session is added with the caller's key, listed,
   served on the model API and the proxy, and refused at once after its revoke or its TTL. No added key reaches the
   audit log, and a peer outside `admin_uids` gets no reply. Evidence: `results/session/admin-socket/` (#15's tests, six

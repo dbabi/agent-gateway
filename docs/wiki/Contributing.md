@@ -54,7 +54,7 @@ Run the scripts from the repo root.
 |---|---|---|---|
 | `scripts/check.sh` | gofmt, `go vet`, `go test -race -count=1` and shellcheck. It stops at the first failure. | Go 1.26.11 or later, and shellcheck. A Go in `$HOME/sdk/go1.26.11/bin` comes first on `PATH`. | The terminal: `gofmt: ok`, `go vet: ok`, one `ok` line per package, then `shellcheck: ok`. |
 | `scripts/e2e-cli.sh` | Runs Claude Code and Codex, unmodified, through the gateway against the stand-in upstream, which checks the key the gateway adds. Everything is on `127.0.0.1`, and every key is fake. | `claude` 2.1.333 and `codex` 0.172.0 exactly, Go, `jq`, `nc`, `openssl`, and `shasum` or `sha256sum`. Ports 18120, 18121 and 18129 must be free. | `results/e2e-cli/<UTC time>/`. The last line starts with `PASS:`. |
-| `scripts/docker-quickstart.sh` | Runs the README quickstart in Docker, then probes the proxy, direct egress, a canary and a URL image. | An Apple M3 or later Mac on macOS 15 or later, with Lima. The script runs inside the VM that `scripts/vm/lima.yaml` defines. That file sets `nestedVirtualization: true`, which Lima supports only on such a Mac. The quickstart does not need it: on an older Apple Silicon Mac, delete that line first. | The folder you name. Copy it to `results/docker-quickstart/<UTC time>/`. |
+| `scripts/docker-quickstart.sh` | Runs the README quickstart in Docker, then probes the proxy, direct egress, a canary and a URL image. | An Apple M3 or later Mac on macOS 15 or later, with Lima. The script runs inside the VM that `scripts/vm/lima.yaml` defines. That file sets `nestedVirtualization: true`, which Lima supports only on such a Mac. The quickstart does not need it: on an older Apple Silicon Mac, delete that line first. CI's `docker` job runs it on a runner's own Docker. | The folder you name. Copy it to `results/docker-quickstart/<UTC time>/`. |
 | `scripts/bench.sh` | Runs the gateway's benchmarks, with the host's load before and after. | Go | `results/bench/gateway-<UTC time>.txt` |
 
 `<UTC time>` looks like `20261130T014605Z`, as `date -u +%Y%m%dT%H%M%SZ` prints it.
@@ -108,7 +108,7 @@ CI ([`ci.yml`](../../.github/workflows/ci.yml)) runs on every pull request, on e
 | `test` | Passes only if both `unit` runs passed | Yes |
 | `lint` | gofmt, `go vet`, staticcheck, shellcheck and govulncheck | Yes |
 | `e2e` | `scripts/e2e-cli.sh` on Linux amd64, with the Claude Code and Codex it pins, after `test` passes. Its run directory is the run's artifact. | No |
-| `docker` | Builds the image, runs `agent-gateway version` and checks that the image holds no `fake-upstream`, after `test` passes | No |
+| `docker` | Builds the image, runs `agent-gateway version` and checks that the image holds no `fake-upstream`, after `test` passes. Then runs `scripts/docker-quickstart.sh` on the runner's Docker; its output directory is the run's artifact. | No |
 
 The [`fuzz` workflow](Testing.md#nightly-fuzzing) fuzzes every fuzz test for 30 minutes each night, and for 1 minute in a pull request that changes it. A crash uploads its input: commit it to the package's `testdata/fuzz/<fuzz test>/` with the fix.
 
@@ -120,8 +120,7 @@ go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 ```
 
-CI does not run `scripts/docker-quickstart.sh`, because it needs a VM. It is planned for CI ([#14](https://github.com/dbabi/agent-gateway/issues/14)).
-Until then, the pull request names the `results/` folder of your own run.
+CI runs `scripts/e2e-cli.sh` ([#13](https://github.com/dbabi/agent-gateway/issues/13)) and `scripts/docker-quickstart.sh` ([#14](https://github.com/dbabi/agent-gateway/issues/14)) on each pull request, so the pull request can name its CI run as the evidence of those runs, or the `results/` folder of your own.
 
 ## 4. Open the pull request
 

@@ -644,3 +644,16 @@ Each decision, and why. Newest last.
     Limits: the job installs no `bwrap`, which Codex's read-only sandbox uses on Linux, so there Codex's `echo hi` may
     fail while its turn still goes through the gateway; it runs on amd64 only; and no CI run of it has happened yet,
     so the first one is its evidence.
+62. **CI runs the Docker quickstart on the runner's own Docker** (#14). `scripts/docker-quickstart.sh` ran only in the
+    Lima VM: it copied the sources from `/src`, the VM's mount of the repo, so on a runner its first step after the
+    cleanup failed (`results/ci/docker-quickstart/before-after.txt`), and it ran every `docker` through `sudo`, for a
+    login whose `docker` group was not active yet. Now it finds the repo from its own path, which is `/src` in the VM,
+    and goes through `sudo` only when `docker info` fails without it, as in the VM; a runner's user is in the group
+    already, so there `docker cp` writes as that user and the closing `chown` needs no `sudo` either. CI's `docker`
+    job, after its image checks, runs the script into `$RUNNER_TEMP` and uploads that directory, whether it passed or
+    not, so its probes, Claude Code's output and the logs are in every CI run; a run file that holds a key is deleted
+    before the script fails, as in the e2e run (61). The job has a 20-minute timeout now. The probes still stay on the
+    runner: the allowlisted registry is the stand-in, reached through `unsafe_test_hosts` (18). Limits: the script was
+    not run here, only its new lines in a fake repo with a fake `docker` (they read the repo, copy the five paths and
+    pick `sudo` or not as they should); the job runs on amd64 only; and no CI run of it has happened yet, so the first
+    one is its evidence.

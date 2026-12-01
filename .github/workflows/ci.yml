@@ -1,5 +1,5 @@
-# go test on Linux arm64 and amd64, lint, and scripts/e2e-cli.sh with the CLIs it pins. The Docker quickstart run
-# needs a VM, so it stays local (scripts/), with its evidence under results/.
+# go test on Linux arm64 and amd64, lint, scripts/e2e-cli.sh with the CLIs it pins, and the Docker quickstart
+# (scripts/docker-quickstart.sh) on the runner's own Docker. Their runs are this workflow's artifacts.
 name: ci
 on:
   push:
@@ -79,6 +79,7 @@ jobs:
   docker:
     needs: test
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
@@ -89,3 +90,9 @@ jobs:
           docker export "$(docker create agent-gateway)" | tar -tv | tee files.txt
           grep -q 'usr/local/bin/agent-gateway$' files.txt
           if grep fake-upstream files.txt; then echo "the gateway image holds fake-upstream"; exit 1; fi
+      # the README quickstart, measured (#14): Claude Code in a --network none container reaches the stand-in only
+      # through the gateway's two sockets, and the proxy's and the gateway's probes answer as they should
+      - run: scripts/docker-quickstart.sh "$RUNNER_TEMP/docker-quickstart"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: docker-quickstart, path: '${{ runner.temp }}/docker-quickstart/'}
