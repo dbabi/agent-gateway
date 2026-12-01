@@ -329,7 +329,7 @@ The caller picks the key. warmpool mints its own in the same shape as `agent-gat
 | `ttl_s: want 0 (no expiry) to 2592000` | `ttl_s` is below 0 or past 30 days |
 | `policy: want the name of one of the config's policies` | `policy` names no entry of [`policies`](#policies). The reply does not quote it. |
 | `a session name is 1 to 48 of a-z, 0-9 and -` | The name breaks `^[a-z0-9-]{1,48}$` |
-| `session wp-1: the name is taken` | A live session has that name, with another key, other canaries or another policy (or none where it has one), or the name is in the config file. A name whose TTL ran out stays taken until the sweep a second later ends it. To change a session's policy, revoke it and add it again with a new key: the old key stays taken while its tomb lasts. |
+| `session wp-1: the name is taken` | A live session has that name, with another key, other canaries or another policy (or none where it has one), or the name is in the config file. A name whose TTL ran out stays taken until the sweep a second later ends it. To change a session's policy, revoke it and add it again with a new key and new canaries: the old ones stay taken while its [tomb](#ttl-revoke-and-tombs) lasts. |
 | `session wp-1: value 0 is not 24 to 512 URL-safe characters (mint one with agent-gateway mint)` | A key or canary breaks the [sessions](#sessions) rule |
 | `session wp-1: value 1 is used twice` | The value is used twice in the request, or a live session or a tomb holds it (see below) |
 | `session wp-1: value 0 is a real upstream key` | The value is an upstream's real key |

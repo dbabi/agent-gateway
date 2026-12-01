@@ -629,8 +629,8 @@ Each decision, and why. Newest last.
     `TestParsePolicies`, `TestAdminPolicy` and `TestStoreAdd` failed on the base, where one policy covered every
     session; the before run adds to the base only the two fields the tests read, which nothing set or read there; 8
     mutants, each caught by a named test).
-    Limits: a policy covers the model API only, and the proxy's allowlist and the caps are the same for every session.
-    A session keeps its policy until it ends: to change it, revoke the session and add it again with a new key, since
-    the old one stays taken while its tomb lasts (45), and a change to a policy in the config file needs a restart
-    (#17). `session.list` does not show a session's policy. No e2e run covers a named policy: `scripts/e2e-cli.sh` runs
-    both CLIs under the default policy only, and was not run for this change.
+    Limits: a policy covers the model API only, and the proxy's allowlist and the caps are the same for every session. A
+    session keeps its policy until it ends: to change it, revoke the session and add it again with a new key and new
+    canaries, since the old ones stay taken while its tomb lasts (45), and a change to a policy in the config file needs
+    a restart (#17). `session.list` does not show a session's policy. No e2e run covers a named policy:
+    `scripts/e2e-cli.sh` runs both CLIs under the default policy only, and was not run for this change.
