@@ -651,4 +651,9 @@ Each decision, and why. Newest last.
     (`results/canary/speed/bench.txt`). Text made to cost the views the most, 4 MiB of `x`, `0x`, newlines, `:`, `|`,
     `+` or `12` and a newline, scanned 0.93 to 6.1 times as fast in turns, the one below 1 within the noise
     (`results/canary/speed/worst.txt`). Limits: the JSON-unescaped forms are still built whole, up to two copies of a
-    body, and a buffered reply's forms are scanned in every view, with no `ResetHex`.
+    body, and a buffered reply's forms are scanned in every view, with no `ResetHex`. The 200 MB/s is the benchmark
+    body's: prose whose text has only `\\` and `\n` escapes and no `+`, `/`, `:`, `|`, `0x` or line number, so each view
+    skips all it can. 16 MiB of this repo's Go source, with its `//` comments, `:=`, `||`, `0x` constants and escapes in
+    strings, makes the views read it: in one `scripts/bench.sh` run at load 16 to 19, its request checks ran at 127.9 to
+    145.8 MB/s, short of 200, where the prose ran at 310.9 to 352.2 (`BenchmarkRequestChecks/source-16384KiB`,
+    `results/bench/gateway-20261201T084325Z.txt`).
