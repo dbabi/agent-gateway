@@ -43,18 +43,18 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   `go test`. `TestReplayPins` ties it to the CLI versions pinned in `scripts/e2e-cli.sh`.
 - **Tests cover every schema refusal, cap and canary case**: URL image and PDF (both vendors), `mcp_servers`,
   `container`, `previous_response_id`, `background`, file ids, server tools (both vendors, inside Codex namespaces,
-  search results and `tool_choice.tools`, state named in an allowed one's config, and each family's blocks and items
-  on a later turn), unknown fields and betas (with the vendor's wording), models, `max_tokens`, bad JSON, depth, value
+  search results and `tool_choice.tools`, state named in an allowed one's config, and each family's blocks and items on
+  a later turn), unknown fields and betas (with the vendor's wording), models, `max_tokens`, bad JSON, depth, value
   count, encodings, body and gunzipped-body caps, read timeout, reply caps (buffered and streamed), per-session request
   and tunnel caps, bodies checked at once (a second body waits for the slot), the box-wide connection cap, and listener
-  limits. Canaries are tested raw, split, split across
-  numbered lines (`cat -n`, `nl`, `grep -n` with context lines), in `xxd` (`-e` too) and `hexdump -C` dumps (also
-  after a piped command), base64, hex, JSON-escaped, in a forwarded header, in a tool input, in a reply body, and in
-  a stream. The real key is tested reflected in a body, base64, hex, the other forms the canary scan reads, a header
-  (its name too, and split across two), and split across SSE events. A buffered reply that is not UTF-8, which an
-  SDK could read as UTF-16, is refused, and so is a type with another charset. The audit log is checked for secret
-  values, and an audit failure fails closed, in the gateway and in the proxy. The log rotates at its size cap, and a
-  rotation that fails fails closed too (`results/audit/rotation/`). Run `scripts/check.sh`
+  limits. Canaries are tested raw, split, split across numbered lines (`cat -n`, `nl`, `grep -n` with context lines), in
+  `xxd` (`-e` too) and `hexdump -C` dumps (also after a piped command), base64, hex, JSON-escaped, in a forwarded
+  header, in a tool input, in a reply body, and in a stream, and the one-pass scanner is fuzzed against the one it
+  replaced (`results/canary/one-pass/`). The real key is tested reflected in a body, base64, hex, the other forms the
+  canary scan reads, a header (its name too, and split across two), and split across SSE events. A buffered reply that
+  is not UTF-8, which an SDK could read as UTF-16, is refused, and so is a type with another charset. The audit log is
+  checked for secret values, and an audit failure fails closed, in the gateway and in the proxy. The log rotates at its
+  size cap, and a rotation that fails fails closed too (`results/audit/rotation/`). Run `scripts/check.sh`
   (`results/check-20261130.txt`).
 - **The Docker quickstart from README.md, measured in a Lima VM**: Claude Code in a `--network none` container reached
   the stand-in only through the gateway's sockets, and the proxy and gateway probes all answered as expected. Re-run
@@ -81,18 +81,20 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   wrote 88,008 records and 103,634 alerts, and the session's own key was served within 43 ms throughout. Evidence:
   `results/session/deny-bounds/` (12 mutants each caught) and the e2e run `results/e2e-cli/20261201T053639Z/`, which
   covers the shared listeners only.
-- **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks run at
-  about 24 MB/s on a loaded shared host, and at about two thirds of that on a body that still holds an escape after one
-  JSON decode, which gets a third scan ([#32](https://github.com/dbabi/agent-gateway/issues/32),
-  `results/gateway/double-escape/bench.txt`).
+- **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks of a
+  16 MiB body that still holds an escape after one JSON decode, so gets a third scan
+  ([#32](https://github.com/dbabi/agent-gateway/issues/32)), run at 29 to 58 MB/s on a host at load average 47 to 69,
+  3.7 to 4.4 times as fast as before one pass over the bytes for every canary and view
+  ([#10](https://github.com/dbabi/agent-gateway/issues/10), `results/canary/one-pass/bench.txt`).
 
 ## Next (in priority order)
 
-1. **Make the canary scanner faster.** At ~24 MB/s, a 1 MiB request costs 45 ms and the 32 MiB cap costs about 1.4 s.
-   The fix is one pass over the bytes for every canary and view, instead of 4 scanners × 5 views, each byte by byte.
-   The line views from #39 cost most where every line starts with a number and holds a `|`, as the Read tool shows a
-   markdown table: such text scans at about 0.6 of its speed before them (`results/canary/separators/bench.txt`).
-   About half a day.
+1. **Make the request checks reach 200 MB/s** ([#10](https://github.com/dbabi/agent-gateway/issues/10)). One pass over
+   the bytes for every canary and view is done (DECISIONS 57), but a 16 MiB body is checked at 49 to 58 MB/s on a host
+   at load average 47 to 69, 3.5 to 4 times short. 200 MB/s leaves 87 ms for that body, and each half takes more alone:
+   `schema.Validate` walks the JSON with encoding/json's tokens for its caps and then decodes it again (177 to 258 ms),
+   and the canary scans build each of the body's three forms whole and scan it on its own (141 to 226 ms). Next: one
+   pass for the caps and the decode, and the unescaped forms scanned as they are decoded. About a day.
 2. **A policy file per session**, instead of one global policy (brief: later).
 3. **Prometheus metrics**: requests, denials by `what`, upstream latency, open tunnels (brief: later).
 4. **Unescape across event boundaries**: a JSON escape split across two `partial_json` deltas is not decoded in the

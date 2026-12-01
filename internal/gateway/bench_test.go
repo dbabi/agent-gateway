@@ -46,7 +46,15 @@ func BenchmarkRoundTrip(b *testing.B) {
 // BenchmarkRequestChecks is the request-side work on bodies of growing size: the schema check and the canary scans,
 // raw and JSON-unescaped once and twice (the body holds escaped backslashes, so it gets all three). Bytes per second
 // is the body's.
-func BenchmarkRequestChecks(b *testing.B) {
+func BenchmarkRequestChecks(b *testing.B) { benchRequest(b, true, true) }
+
+// BenchmarkRequestCanary and BenchmarkRequestSchema are BenchmarkRequestChecks' two parts alone: the canary scans, and
+// the schema check.
+func BenchmarkRequestCanary(b *testing.B) { benchRequest(b, false, true) }
+
+func BenchmarkRequestSchema(b *testing.B) { benchRequest(b, true, false) }
+
+func benchRequest(b *testing.B, validate, scan bool) {
 	e := newEnv(&testing.T{}, nil)
 	ss := e.server.Sessions.Find(e.key)
 	r, _ := http.NewRequest("POST", "/", nil)
@@ -55,10 +63,12 @@ func BenchmarkRequestChecks(b *testing.B) {
 		b.Run(fmt.Sprintf("%dKiB", n>>10), func(b *testing.B) {
 			b.SetBytes(int64(len(body)))
 			for b.Loop() {
-				if _, rj := schema.Validate(schema.Endpoints["/anthropic/v1/messages"], body, &schema.Policy{}); rj != nil {
-					b.Fatal(rj)
+				if validate {
+					if _, rj := schema.Validate(schema.Endpoints["/anthropic/v1/messages"], body, &schema.Policy{}); rj != nil {
+						b.Fatal(rj)
+					}
 				}
-				if e.server.requestCanary(r, ss, "anthropic", body) != "" {
+				if scan && e.server.requestCanary(r, ss, "anthropic", body) != "" {
 					b.Fatal("hit")
 				}
 			}

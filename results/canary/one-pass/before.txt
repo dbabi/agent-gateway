@@ -1,0 +1,23 @@
+# Issue #10: the canary scanner before one pass, against this change's tests.
+# go1.26.11 darwin/arm64, macOS 26.7.3, Apple M5 Pro. Fake canaries only: each test mints its own or uses the fixed
+# fakes in onepass_test.go, and no output below holds one.
+#
+# The scanner is internal/canary/canary.go at 6e5aaa8 (origin/main; the same file as at c945bf7). The tests are this
+# change's onepass_test.go, oracle_test.go and export_test.go, laid over a checkout of 6e5aaa8 with -overlay
+# (lines_test.go is left out: it defines numbered and dumped for canary_test.go, which the old canary.go defines
+# itself):
+#
+#   go test -overlay ov.json -count=1 -v -run 'TestSetOnePass|TestOracleLarge|FuzzOracle' ./internal/canary/ 2>&1 | grep -v '^=== RUN\|^    --- PASS'
+#
+# TestSetOnePass fails. Each canary had a scanner of its own, and each of its 5 views grew a new buffer for every
+# 64 KiB written, so a write allocated 176 times with one canary and 16 times as often with 16. TestOracleLarge and
+# FuzzOracle's seeds pass, as they must here: the scanner under test is the oracle itself.
+
+    onepass_test.go:27: 1 canaries: a 255 KiB write allocated 176 times, hit ""
+    onepass_test.go:27: 16 canaries: a 255 KiB write allocated 2816 times, hit ""
+--- FAIL: TestSetOnePass (2.35s)
+--- PASS: TestOracleLarge (1.79s)
+--- PASS: FuzzOracle (0.03s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/canary	4.893s
+FAIL
