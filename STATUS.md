@@ -1,9 +1,9 @@
 # Status
 
 Updated 2026-11-30. v0 is done and public at https://github.com/dbabi/agent-gateway. CI (unit on amd64 and arm64, lint,
-docker build) runs on every push, and the `main` ruleset requires `test` and `lint`. A nightly workflow fuzzes every
-fuzz test for 30 minutes (#11). The 12 high-priority findings of
-the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are the medium-priority #41 to #50, #51 (caps past
+docker build, and `scripts/e2e-cli.sh` on Linux with the pinned CLIs, #13) runs on every push, and the `main` ruleset
+requires `test` and `lint`. A nightly workflow fuzzes every fuzz test for 30 minutes (#11). The 12 high-priority
+findings of the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are the medium-priority #41 to #50, #51 (caps past
 their most are refused), #52 (a second `serve` no longer takes a running gateway's socket), #53 (shutdown keeps its
 10 s budget with every connection slot held), #55, #56 and #57 (`scripts/e2e-cli.sh -record` records only a passing
 run), each with a regression test that failed before its fix, and so are #40 and #54. Of the low-priority ones, #68 is
@@ -39,9 +39,12 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   run with the script's check that no request carried the session key (#71), on the branch for #85, passed:
   `results/e2e-cli/20261201T032018Z/`.
   Evidence: `scripts/e2e-cli.sh` and `results/e2e-cli/20261130T014605Z/`; again on main 99a4968, after the
-  high-priority fixes: `results/e2e-cli/20261130T194608Z/`.
+  high-priority fixes: `results/e2e-cli/20261130T194608Z/`. Every run there was on macOS: CI's `e2e` job (#13) runs
+  the script on Linux, with Claude Code from npm and Codex from its GitHub release at the pinned versions, and keeps
+  each run as the CI run's artifact. No CI run of it has happened yet.
 - **The replay corpus** (`internal/schema/testdata/replay/`, 5 scrubbed requests) passes the default policy on every
-  `go test`. `TestReplayPins` ties it to the CLI versions pinned in `scripts/e2e-cli.sh`.
+  `go test`. `TestReplayPins` ties it to the CLI versions pinned in `scripts/e2e-cli.sh`, and checks that CI's `e2e`
+  job reads its pins there (`results/ci/e2e/`).
 - **Tests cover every schema refusal, cap and canary case**: URL image and PDF (both vendors), `mcp_servers`,
   `container`, `previous_response_id`, `background`, file ids, server tools (both vendors, inside Codex namespaces,
   search results and `tool_choice.tools`, state named in an allowed one's config, and each family's blocks and items on

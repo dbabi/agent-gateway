@@ -22,7 +22,7 @@ scripts/check.sh
 | The same, and record the replay corpus again | `scripts/e2e-cli.sh -record` | the same | the same | also `internal/schema/testdata/replay/` |
 | The Docker quickstart | `scripts/docker-quickstart.sh <OUTDIR>` | the Lima VM from `scripts/vm/lima.yaml` | 727 ms for the Claude Code turn. The image builds took 0 s, from Docker's cache; a build without the cache was not timed. | `<OUTDIR>`, a source copy in `/tmp` and three images, all inside the VM |
 | Benchmarks | `scripts/bench.sh` | macOS or Linux | about 3 min | `results/bench/gateway-<UTC time>.txt` |
-| CI | runs on each push to `main`, each pull request, manual dispatch, and every Monday at 06:23 UTC | GitHub's Ubuntu runners, amd64 and arm64 | about 1.5 min | the CI run |
+| CI | runs on each push to `main`, each pull request, manual dispatch, and every Monday at 06:23 UTC | GitHub's Ubuntu runners, amd64 and arm64 | about 1.5 min for `unit` and `lint`; the `e2e` job has no time measured yet | the CI run, and the `e2e` job's run directory as its artifact |
 | Nightly fuzzing | `.github/workflows/fuzz.yml`, every night at 02:41 UTC | GitHub's Ubuntu runners, amd64 | 30 min for each fuzz test, 5 at once | a crash input, as the run's artifact |
 
 The times come from one Apple M5 Pro and from [CI run 46349256876](https://github.com/dbabi/agent-gateway/actions/runs/46349256876).
@@ -144,24 +144,26 @@ The gateway, the proxy and the stand-in listen only on `127.0.0.1`, plus one Uni
 
 ### What it pins
 
-The first two settings in [`scripts/e2e-cli.sh`](../../scripts/e2e-cli.sh) pin the CLI versions:
+The first settings in [`scripts/e2e-cli.sh`](../../scripts/e2e-cli.sh) pin the CLI versions, and the Codex release file that CI installs:
 
 ```sh
-CLAUDE_VERSION=2.1.332
+CLAUDE_VERSION=2.1.333
 CODEX_VERSION=0.172.0
+CODEX_SHA256=a2342a8f7f68f088be30620ccfe9cb84162c93a6b56177855961cda3ed6be392
 ```
 
 - The script stops if `claude --version` or `codex --version` reports another version.
 - The replay corpus was recorded with these versions. `TestReplayPins` checks that on every `go test`.
-- The Docker agent image pins Claude Code on its own, as `ARG CLAUDE_CODE_VERSION=2.1.332` in [`examples/docker/Dockerfile.agent`](../../examples/docker/Dockerfile.agent). No test ties the two pins together.
+- CI's [`e2e` job](#ci) reads these lines too ([#13](https://github.com/dbabi/agent-gateway/issues/13)). It installs Claude Code with npm, and Codex from its GitHub release: `codex-x86_64-unknown-linux-musl.tar.gz`, which must have the SHA-256 `CODEX_SHA256`. `TestReplayPins` also checks that the job reads its pins here and names no version of its own.
+- The Docker agent image pins Claude Code on its own, as `ARG CLAUDE_CODE_VERSION=2.1.333` in [`examples/docker/Dockerfile.agent`](../../examples/docker/Dockerfile.agent). No test ties the two pins together.
 
 ### Before you run it
 
 | Need | For |
 |---|---|
-| `claude` 2.1.332 and `codex` 0.172.0 on `PATH` | the CLIs under test. If one is not on `PATH`, set `CLAUDE=` or `CODEX=` to its path. |
+| `claude` 2.1.333 and `codex` 0.172.0 on `PATH` | the CLIs under test. If one is not on `PATH`, set `CLAUDE=` or `CODEX=` to its path. |
 | Go 1.26.11 | building the gateway and the stand-in |
-| `jq`, `nc`, `openssl` and `shasum` | the summary, the port checks, the fake keys and the key fingerprints |
+| `jq`, `nc`, `openssl`, and `shasum` or `sha256sum` | the summary, the port checks, the fake keys and the key fingerprints |
 | Ports 18120, 18121 and 18129 free on `127.0.0.1` | the gateway, the proxy and the stand-in. `GW_PORT=`, `PROXY_PORT=` and `UP_PORT=` move them, for a host whose other users hold those ports. |
 
 The CLIs run under `env -i`.
@@ -259,7 +261,7 @@ It fails if any corpus file was recorded with another version.
 So a new pin fails `go test` until you record the corpus again:
 
 1. Install the new version of the CLI.
-2. Set `CLAUDE_VERSION=` or `CODEX_VERSION=` in `scripts/e2e-cli.sh`. Keep the `NAME=version` form: the test finds the pins with a regular expression.
+2. Set `CLAUDE_VERSION=` or `CODEX_VERSION=` in `scripts/e2e-cli.sh`. Keep the `NAME=version` form: the test and the CI job find the pins with a regular expression. For a new Codex version, set `CODEX_SHA256=` to the `digest` that `gh release view rust-v<version> -R openai/codex --json assets` gives `codex-x86_64-unknown-linux-musl.tar.gz`, without its `sha256:`.
 3. Run `scripts/e2e-cli.sh -record`. It must end with `PASS:`.
 4. Run `scripts/check.sh`.
 5. Put the pin, the new corpus and the new `results/e2e-cli/<UTC time>/` directory in one pull request.
@@ -271,7 +273,8 @@ If the gateway refuses something the new version needs, that CLI fails, and `gat
 - **The real vendors, and TLS to them.** The upstream is the stand-in, over plain HTTP ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
 - **The proxy.** The CLIs get no `HTTPS_PROXY`, so no traffic goes through it. The Docker quickstart's probes cover it.
 - **Every request shape.** Neither CLI sent `count_tokens` or Chat Completions in the recorded runs, so only unit tests cover those.
-- **Linux, and CI.** Every recorded run was on macOS. A CI job is planned ([#13](https://github.com/dbabi/agent-gateway/issues/13)).
+- **Linux, in `results/`.** Every run in `results/e2e-cli/` was on macOS. CI's `e2e` job runs the script on Linux amd64, and keeps each run with the CI run, not in `results/`.
+- **Codex's own sandbox on Linux.** The `e2e` job installs no `bwrap`, which Codex's read-only sandbox uses on Linux, so there its `echo hi` may fail. Its tool turn still goes through the gateway, which is what the run checks.
 
 ## Docker quickstart run: `scripts/docker-quickstart.sh`
 
@@ -404,14 +407,14 @@ The `unit` and `lint` jobs take the Go version from `go.mod`.
 | `unit` | `ubuntu-26.04` (amd64) and `ubuntu-26.04-arm` (arm64), as two legs | `go vet ./...`, then `go test -race -count=1 ./...` | through `test` |
 | `test` | `ubuntu-26.04` | Passes only if both `unit` legs passed. | yes |
 | `lint` | `ubuntu-26.04` | gofmt, `go vet`, staticcheck v0.8.2, shellcheck on `scripts/*.sh` and `examples/docker/*.sh`, and govulncheck v1.10.0 | yes |
+| `e2e` | `ubuntu-26.04`, after `test` | Installs the Claude Code and Codex that `scripts/e2e-cli.sh` pins: Claude Code with npm, and Codex from its GitHub release, checked against `CODEX_SHA256`. Runs the script with stdin from `/dev/null`, then uploads its run directory, once the script has made one, as the artifact `e2e-cli`, whether it passed or not. | no |
 | `docker` | `ubuntu-26.04`, after `test` | Builds the gateway image, runs `agent-gateway version` in it, and lists its files: it must hold `agent-gateway` and no `fake-upstream`. | no |
 
 The ruleset on `main` requires a pull request and the `test` and `lint` checks.
 It blocks force pushes and deleting the branch.
 
-CI does not run `scripts/e2e-cli.sh`, `scripts/docker-quickstart.sh` or `scripts/bench.sh`.
-The first two need the CLIs and a VM, so they run on a developer's machine for now.
-CI jobs for the e2e run ([#13](https://github.com/dbabi/agent-gateway/issues/13)) and the quickstart ([#14](https://github.com/dbabi/agent-gateway/issues/14)) are planned.
+CI does not run `scripts/docker-quickstart.sh` or `scripts/bench.sh`.
+The quickstart needs a VM, so it runs on a developer's machine for now. A CI job for it is planned ([#14](https://github.com/dbabi/agent-gateway/issues/14)).
 
 To run the rest of `lint` locally, after `scripts/check.sh`:
 
@@ -447,9 +450,10 @@ The workflow's commands, run by hand on a scratch module, exit 1 on a crash and 
 | `results/docker-quickstart/<UTC time>/` | you, with `limactl copy`, from the directory the script wrote in the VM | one quickstart run: logs, probes and timing |
 | `results/bench/gateway-<UTC time>.txt` | `scripts/bench.sh` | one benchmark run, with the CPU, Go version and load |
 | `results/fuzz/` | you, by saving the output of the runs | the new fuzz tests' mutants and runs, and the fuzz workflow's exit codes ([#11](https://github.com/dbabi/agent-gateway/issues/11)) |
-| a CI run | GitHub Actions | the job logs, and as artifacts: a fuzz crash's input (`crash-<fuzz test>`) |
+| `results/ci/e2e/` | you, by saving the output of the checks | `TestReplayPins` before and after its check of the `e2e` job, and the script's fingerprint without `shasum` ([#13](https://github.com/dbabi/agent-gateway/issues/13)) |
+| a CI run | GitHub Actions | the job logs, and as artifacts: the e2e run's directory (`e2e-cli`) and a fuzz crash's input (`crash-<fuzz test>`) |
 
-- Never put a key, a session key or a canary value in a committed log, audit record, error message or test fixture ([AGENTS.md](../../AGENTS.md)). The e2e and quickstart scripts fail if a file they keep holds one of their run's keys.
+- Never put a key, a session key or a canary value in a committed log, audit record, error message or test fixture ([AGENTS.md](../../AGENTS.md)). The e2e and quickstart scripts fail if a file they keep holds one of their run's keys. The e2e script deletes that file first, so CI never uploads it.
 - Never attach an audit log from a run with real keys to a pull request. The planned run with real keys keeps only a summary, with no keys, in `results/real-vendors/` ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
 - Each issue names, in its "Evidence path" field, where its proof will go.
 
@@ -486,6 +490,8 @@ A later commit can change a result, so run the test again before you rely on it.
 | The new fuzz tests, `FuzzUnescapeJSON`, `FuzzSSEText` and `FuzzProxyHead`: 7 mutants of the code they fuzz, then 2 minutes each on 4 workers, on an Apple M5 Pro | Each mutant was caught, at the fuzz test's seeds. In their 2 minutes they ran 1.6 million, 5.1 million and 4.0 million inputs, with no crash. | [`results/fuzz/`](../../results/fuzz/) | the fix for [#11](https://github.com/dbabi/agent-gateway/issues/11) |
 | The fuzz workflow's commands, on a scratch module | A fuzz test that crashes exited 1 and left its input where the upload step looks; one that does not exited 0 after its 10 s. | [`results/fuzz/exit-codes.txt`](../../results/fuzz/exit-codes.txt) | the fix for [#11](https://github.com/dbabi/agent-gateway/issues/11) |
 | The nightly fuzz run | Not run yet ([#11](https://github.com/dbabi/agent-gateway/issues/11)) | | |
+| `TestReplayPins` with its check that CI's `e2e` job reads its pins from `scripts/e2e-cli.sh`, before and after the job, and the script's fingerprint on a `PATH` with no `shasum` | Before, `ci.yml` read no pin from the script, and the test failed; after, it passed. With no `shasum`, the old fingerprint stopped the script with exit 127 and no `FAIL` line; the new one gave the fingerprint `shasum` gives. | [`results/ci/e2e/before-after.txt`](../../results/ci/e2e/before-after.txt) | the fix for [#13](https://github.com/dbabi/agent-gateway/issues/13) |
+| The `e2e` job in CI | Not run yet ([#13](https://github.com/dbabi/agent-gateway/issues/13)) | | |
 
 ## Troubleshooting
 

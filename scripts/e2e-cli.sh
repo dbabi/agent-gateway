@@ -7,8 +7,13 @@
 #   scripts/e2e-cli.sh -record    also rewrite internal/schema/testdata/replay from this run, if it passes
 #
 # The CLI versions below are the ones the replay corpus was recorded with (internal/schema TestReplayPins reads them).
+# CI's e2e job reads them too, and installs Claude Code from npm and Codex from its GitHub release, whose
+# codex-x86_64-unknown-linux-musl.tar.gz must have CODEX_SHA256: a new CODEX_VERSION needs its own, the asset's digest
+# in `gh release view rust-v<version> -R openai/codex --json assets`.
 CLAUDE_VERSION=2.1.333
 CODEX_VERSION=0.172.0
+# shellcheck disable=SC2034 # CI's e2e job reads it
+CODEX_SHA256=a2342a8f7f68f088be30620ccfe9cb84162c93a6b56177855961cda3ed6be392
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -47,7 +52,9 @@ go build -o "$TMP/fake-upstream" ./cmd/fake-upstream
 REAL_ANTHROPIC="sk-ant-api03-FAKEREAL$(openssl rand -hex 24)AA"
 REAL_OPENAI="sk-proj-FAKEREAL$(openssl rand -hex 24)"
 SESSION=$("$TMP/agent-gateway" mint)
-fp() { printf %s "$1" | shasum -a 256 | cut -c1-8; }
+# shasum comes with perl, as on macOS; a Linux box without it has coreutils' sha256sum
+if command -v shasum >/dev/null; then sha256() { shasum -a 256; }; else sha256() { sha256sum; }; fi
+fp() { printf %s "$1" | sha256 | cut -c1-8; }
 
 "$TMP/fake-upstream" -listen "127.0.0.1:$UP_PORT" -keys "anthropic=$REAL_ANTHROPIC,openai=$REAL_OPENAI" -placeholder "$SESSION" \
   -log "$TMP/upstream.jsonl" -record "$TMP/bodies.jsonl" 2>"$TMP/upstream.err" &
@@ -119,7 +126,8 @@ mkdir -p "$OUT/$stamp"
 cp "$TMP/upstream.jsonl" "$TMP/audit.jsonl" "$TMP/claude.out" "$TMP/codex.out" "$TMP/gateway.err" "$OUT/$stamp/" 2>/dev/null || true
 for f in "$OUT/$stamp"/*; do
   for k in "$REAL_ANTHROPIC" "$REAL_OPENAI" "$SESSION"; do
-    if grep -qF -- "$k" "$f"; then die "$f holds a key value"; fi
+    # the file goes, so no key stays in results/, nor in CI's upload of them
+    if grep -qF -- "$k" "$f"; then rm -f "$f"; die "$f held a key value; it is deleted"; fi
   done
 done
 

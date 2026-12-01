@@ -628,3 +628,19 @@ Each decision, and why. Newest last.
     with none (`results/fuzz/exit-codes.txt`). Limits: the fuzzers check properties, so a bug that keeps them, such as
     a misread line end that every chunking reads the same, is left to the unit tests; and no nightly run has happened
     yet, so the first one is the evidence of the workflow itself.
+61. **CI runs the e2e run on Linux, with the CLIs the script pins** (#13). `scripts/e2e-cli.sh` ran only on the
+    owner's Mac. Now CI's `e2e` job, after `test`, greps the pins out of the script, installs Claude Code with
+    `npm install -g` and Codex from its GitHub release, `codex-x86_64-unknown-linux-musl.tar.gz`, runs the script with
+    stdin from `/dev/null`, and uploads its run directory. The pins stay in one place: `TestReplayPins` fails if
+    `ci.yml` does not read them from the script or names either version itself, and the script stops if a CLI is not
+    its pin, so the corpus, the test and the job can't drift apart. On the base, `ci.yml` read no pin, and the test
+    failed (`results/ci/e2e/before-after.txt`). The release is not immutable, so the job checks the file against
+    `CODEX_SHA256`, GitHub's own digest of it, which the script keeps next to `CODEX_VERSION`: a new Codex version
+    needs its digest too, or the job fails. npm's own integrity check covers Claude Code, whose version can't be
+    published twice. The script's key fingerprint used `shasum`, which comes with perl: on a Linux box without it, the
+    script stopped with exit 127 and no `FAIL` line, so it now falls back to `sha256sum`, which gives the same
+    fingerprint. A run file that holds a key is now deleted before the script fails, so no key reaches `results/` or
+    the job's public artifact. The keys are fake and made per run, as on the Mac, and every listener is on loopback.
+    Limits: the job installs no `bwrap`, which Codex's read-only sandbox uses on Linux, so there Codex's `echo hi` may
+    fail while its turn still goes through the gateway; it runs on amd64 only; and no CI run of it has happened yet,
+    so the first one is its evidence.
