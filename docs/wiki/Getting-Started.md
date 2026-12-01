@@ -122,7 +122,7 @@ config ok: 1 listeners, 1 proxy listeners, 3 proxy entries
 
 - For a vendor with no key, a line like `2026/11/30 06:05:14 WARNING upstreams.openai: no key set; its requests are refused` comes first. Requests to that vendor then get 502 `upstream_key`.
 - On an error, `check` prints one line and exits 1. [If a step fails](#if-a-step-fails) lists the common ones.
-- `check` does not open the audit log or bind the listeners. It does not catch every config that cannot serve yet ([#66](https://github.com/dbabi/agent-gateway/issues/66)).
+- `check` does not open the audit log or bind the listeners, so a missing directory or a port in use shows up only at `serve`.
 
 ### Step 5: start the gateway
 

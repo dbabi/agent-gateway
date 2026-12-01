@@ -1,0 +1,17 @@
+# go run results/egress/rooted-dns/resolve.go   (from the repo root)
+# Go's own resolver (PreferGo) with this host's /etc/resolv.conf, which has a search list and the default ndots:1,
+# and every query sent to the fake DNS server on 127.0.0.1 in resolve.go. The output leaves out the search domains,
+# and the resolv.conf server that the resolver's error names.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 24.10 22.31 19.92
+
+## before the fix: internal/egress/dial.go as at c945bf7 (main)
+asked AAAA only-search.example.
+asked A    only-search.example.
+asked AAAA only-search.example.<search domain>.
+asked A    only-search.example.<search domain>.
+Addrs("only-search.example"): [93.184.216.99] <nil>
+
+## after the fix (#64)
+asked AAAA only-search.example.
+asked A    only-search.example.
+Addrs("only-search.example"): refused, no_such_name

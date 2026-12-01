@@ -1,0 +1,20 @@
+# go run results/config/check-unservable/hosts.go   (from the repo root, at each state named below)
+# config.Parse on each base_url, and for each one it takes, one POST <base_url>/v1/messages through the gateway's own
+# upstream transport, whose resolver records the names it is asked for and answers none. net/http maps the host to
+# ASCII before it dials: fullwidth digits and ideographic full stops reach the dialer as the IP literal 127.0.0.1, and
+# "." reaches the resolver as the root. Nothing was dialed, and no DNS question left this machine.
+# Apple M5 Pro, go1.26.11 darwin/arm64
+
+## before: internal/config/config.go as at 81fd1ad
+https://.: check: ok; POST /v1/messages: resolve no_such_name: lookup .: no such host; the resolver was asked ["."]
+https://.:443: check: ok; POST /v1/messages: resolve no_such_name: lookup .: no such host; the resolver was asked ["."]
+https://１２７.０.０.１:9: check: ok; POST /v1/messages: resolve non_public: an IP literal is no name; the resolver was asked []
+https://127。0。0。1:9: check: ok; POST /v1/messages: resolve non_public: an IP literal is no name; the resolver was asked []
+https://api.anthropic.com.: check: ok; POST /v1/messages: resolve no_such_name: lookup api.anthropic.com.: no such host; the resolver was asked ["api.anthropic.com."]
+
+## after: only the rooted name passes, and the dialer asks for it with its one final dot (#64)
+https://.: check: config: upstreams.anthropic.base_url "https://.": want a host name of two labels or more, in ASCII letters, digits and hyphens (an IDN in its xn-- form)
+https://.:443: check: config: upstreams.anthropic.base_url "https://.:443": want a host name of two labels or more, in ASCII letters, digits and hyphens (an IDN in its xn-- form)
+https://１２７.０.０.１:9: check: config: upstreams.anthropic.base_url "https://１２７.０.０.１:9": want a host name of two labels or more, in ASCII letters, digits and hyphens (an IDN in its xn-- form)
+https://127。0。0。1:9: check: config: upstreams.anthropic.base_url "https://127。0。0。1:9": want a host name of two labels or more, in ASCII letters, digits and hyphens (an IDN in its xn-- form)
+https://api.anthropic.com.: check: ok; POST /v1/messages: resolve no_such_name: lookup api.anthropic.com.: no such host; the resolver was asked ["api.anthropic.com."]

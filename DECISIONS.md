@@ -206,11 +206,11 @@ Each decision, and why. Newest last.
 34. **A socket file is replaced only if a dial to it is refused** (#52). `bind` removed any socket at its path, so a
     second `serve` with the same config took the running gateway's path, and when its TCP port was taken, its close
     unlinked the path: the first gateway ran on with no way in and no error. Now `bind` dials the file first. A
-    listener that answers is `is in use`, and so is a repeated path in one config (#65). Only a refused dial, or a file
-    gone meanwhile, lets it replace the file; any other dial error, such as `EACCES`, stops `serve`, since it can't
-    tell. `serve` binds every listener before it serves any. A lock file would also stop two `serve`s started at once
-    on one stale socket from both replacing it, and see through macOS refusing a dial when a live socket's backlog is
-    full, but a dial covers the second `serve` this was about.
+    listener that answers is `is in use`, and so was a repeated path in one config, until the config refused it (49).
+    Only a refused dial, or a file gone meanwhile, lets it replace the file; any other dial error, such as `EACCES`,
+    stops `serve`, since it can't tell. `serve` binds every listener before it serves any. A lock file would also stop
+    two `serve`s started at once on one stale socket from both replacing it, and see through macOS refusing a dial
+    when a live socket's backlog is full, but a dial covers the second `serve` this was about.
 35. **A full connection cap never holds up shutdown** (#53). `limited.Accept` waited for a free slot before it called
     `Accept`, and closing the listener did not wake it. `http.Server.Shutdown` waits for `Serve` to return before it
     closes idle connections or reads its context, so with every slot held, `SIGTERM` waited for a connection to close:
@@ -388,3 +388,43 @@ Each decision, and why. Newest last.
     `custom` tool may say `defer_loading`, a boolean, wherever a tools list sits. It only tells the vendor to load the
     tool once a search finds it, and that search is Codex's own, or a server tool the policy must allow. The corpus,
     recorded again from the run that then passed, holds Codex's search turn, and `TestReplay` requires both items.
+48. **A name is looked up rooted** (#64). `Addrs` asked the resolver for the host as written, and a resolver applies
+    its resolv.conf search list to a name with no final dot: Go's tries `<name>.<search domain>` after the name with
+    the default `ndots:1`, and before it with `ndots:5`, the Kubernetes default. So a search domain's wildcard could
+    answer for an allowlisted host or a vendor: for a name that does not exist, or with `ndots:5` for any name, with a
+    public address that passed the check, or a private one that refused the name. Every tunnel carries TLS (20), and
+    the vendor dial checks the certificate, so such an address could not pass for the host, but the dial went there.
+    Now `Addrs` asks for the name with a final dot, which a resolver tries alone, and a name that ends in one keeps
+    it. `Fixed` (`unsafe_test_hosts`) is still looked up by the name as written. With Go's own resolver and a
+    resolv.conf that has a search list, the bare name was asked under a search domain, and is not now
+    (`results/egress/rooted-dns/`).
+49. **A listener named twice is refused** (#65). `listen` and `proxy_listen` were parsed apart, with no check for a
+    repeat, so `check` said `config ok` for a Unix path or a TCP address named twice, in one list or across both, and
+    `serve` then stopped at its bind: `is in use` (34), or `address already in use`. Now every listener of both lists
+    is compared, and a repeat is refused with both forms named. An address is compared and bound unmapped, with no
+    zone (`[::ffff:127.0.0.1]:18120` is `127.0.0.1:18120`). A path is compared with `//` and `/./` read as `/`
+    (`/tmp//./gw.sock` is `/tmp/gw.sock`), and bound as written. `..` is not folded: the kernel follows a symlink
+    before it applies `..`, so with `/opt/bin` a link to `/app/bin`, `/opt/bin/../run/gw.sock` is
+    `/app/run/gw.sock`, while its cleaned form, which this fix bound at first, is `/opt/run/gw.sock`. A path that holds
+    a NUL is refused: a bind reads it only up to the NUL. Port 0 is never a repeat: each such listener gets a port of
+    its own. The admin socket (45), which binds after the others, is compared too: a listener at its path passed
+    `check`, and `serve` stopped at the admin socket's bind (`results/config/dup-listeners/admin-socket.txt`). Limit:
+    two names of one file through a symlink or a `..`, or in two cases or two Unicode normalization forms on a file
+    system that ignores both, as macOS's APFS does by default, pass, and the second bind stops `serve` with
+    `is in use`. Folding case on macOS would refuse two files on a volume that keeps case apart
+    (`results/config/dup-listeners/`).
+50. **`check` refuses a config that cannot serve** (#66). Four configs passed `check`, then failed every client. A
+    `socket_mode` with no owner write, such as `0400`, or with group bits but no group write, such as `0640`, locked
+    out the clients it named: a connect to a Unix socket needs write permission on it. An IP literal as `base_url` got
+    502 for every request, since the pinned dialer dials only names (9), and so did one with a port and no host name,
+    such as `https://:443`, whose URL `Host` is not empty, and one whose host is no ASCII host name: net/http maps a
+    host to ASCII before it dials, so fullwidth digits (`https://１２７.０.０.１:9`) reached the dialer as an IP
+    literal, and `https://.` asked DNS for the root. A `base_url` host now follows `proxy.allow`'s rule: ASCII
+    letters, digits and hyphens, two labels or more, the last not all digits. A final dot may root it, and the dialer
+    keeps the dot (48). A socket path as long as `sun_path` failed its bind, which puts a NUL after the path: past 103
+    bytes on macOS, 107 on Linux, the size `syscall` gives less one. The path is measured as written, the form that
+    binds (49). A `policy.models` that named no model of a vendor in `upstreams` refused every request: `{}` replaced
+    the built-in list with nothing, and a vendor with no upstream gets 502 `upstream_key` whatever its models. Each is
+    now refused, with its reason. `{}` is not read as the built-in list: a list that names nothing is more likely a
+    mistake than a choice. A vendor may still be shut out with an empty list, while another names a model
+    (`results/config/check-unservable/`).

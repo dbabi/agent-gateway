@@ -1,0 +1,17 @@
+# go test -count=1 -run '^TestDuplicateListeners$' -v ./internal/config/
+# after the fix (#65): a listener named twice, in one list or across both, is refused, compared canonical: a path
+# cleaned, an address unmapped with no zone. Two port-0 listeners, and another loopback address on the same port, pass.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 55.88 43.80 31.25
+=== RUN   TestDuplicateListeners
+    config_test.go:133: proxy_listen ["unix:/tmp/gw.sock"]: config: proxy_listen: "unix:/tmp/gw.sock": /tmp/gw.sock is already a listener
+    config_test.go:133: proxy_listen ["127.0.0.1:18120"]: config: proxy_listen: "127.0.0.1:18120": 127.0.0.1:18120 is already a listener
+    config_test.go:133: proxy_listen ["[::ffff:127.0.0.1]:18120"]: config: proxy_listen: "[::ffff:127.0.0.1]:18120": 127.0.0.1:18120 is already a listener
+    config_test.go:133: proxy_listen ["unix:/tmp//./gw.sock"]: config: proxy_listen: "unix:/tmp//./gw.sock": /tmp/gw.sock is already a listener
+    config_test.go:133: proxy_listen ["[::1%lo0]:18120"]: config: proxy_listen: "[::1%lo0]:18120": [::1]:18120 is already a listener
+    config_test.go:133: proxy_listen ["127.0.0.1:18121","127.0.0.1:18121"]: config: proxy_listen: "127.0.0.1:18121": 127.0.0.1:18121 is already a listener
+    config_test.go:133: proxy_listen ["unix:/tmp/px:0","unix:/tmp/px:0"]: config: proxy_listen: "unix:/tmp/px:0": /tmp/px:0 is already a listener
+    config_test.go:133: proxy_listen ["127.0.0.1:0","127.0.0.1:0","127.0.0.2:18120"]: <nil>
+    config_test.go:140: listen [unix:/tmp/gw.sock 127.0.0.1:18120 127.0.0.1:18120]: config: listen: "127.0.0.1:18120": 127.0.0.1:18120 is already a listener
+--- PASS: TestDuplicateListeners (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/config	0.260s

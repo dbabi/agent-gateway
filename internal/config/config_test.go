@@ -1,10 +1,12 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -82,49 +84,60 @@ func TestParse(t *testing.T) {
 	}
 }
 
+// TestParseRefuses: each config is refused, and for its own reason: each case names the start of the error it must
+// get, so a case refused by another check fails (#70). The no-sessions case once emptied the list by adding a field,
+// so it was refused for that field, and the sessions check never ran.
 func TestParseRefuses(t *testing.T) {
-	for name, edit := range map[string][2]string{
-		"an unknown field":         {`"audit_log"`, `"audt_log":"x","audit_log"`},
-		"a public listener":        {`"127.0.0.1:18120"`, `"0.0.0.0:18120"`},
-		"a LAN listener":           {`"127.0.0.1:18120"`, `"192.168.1.5:18120"`},
-		"localhost by name":        {`"127.0.0.1:18120"`, `"localhost:18120"`},
-		"a relative socket":        {`"unix:/tmp/gw.sock"`, `"unix:gw.sock"`},
-		"no port":                  {`"127.0.0.1:18120"`, `"127.0.0.1"`},
-		"a socket open to others":  {`"audit_log"`, `"socket_mode":"0666","audit_log"`},
-		"no audit log":             {`"audit_log":"/tmp/audit.jsonl",`, ``},
-		"audit_max_bytes < 1 MiB":  {`"audit_max_bytes":1073741824`, `"audit_max_bytes":1048575`},
-		"audit_max_bytes > 1 GiB":  {`"audit_max_bytes":1073741824`, `"audit_max_bytes":1073741825`},
-		"audit_keep 0":             {`"audit_keep":1000`, `"audit_keep":0`},
-		"audit_keep 1001":          {`"audit_keep":1000`, `"audit_keep":1001`},
-		"audit_keep alone":         {`"audit_max_bytes":1073741824,`, ``},
-		"plain http upstream":      {`"key_env":"A_KEY"`, `"base_url":"http://api.anthropic.com","key_env":"A_KEY"`},
-		"an unknown vendor":        {`"openai":{`, `"gemini":{`},
-		"no key source":            {`{"key_env":"A_KEY"}`, `{}`},
-		"two key sources":          {`{"key_env":"A_KEY"}`, `{"key_env":"A_KEY","key_file":"/x"}`},
-		"a missing key file":       {`{"key_env":"A_KEY"}`, `{"key_file":"/nonexistent/key"}`},
-		"a test host off loopback": {`["127.0.0.1"]`, `["10.0.0.1"]`},
-		"a short session key":      {k2, "short"},
-		"a duplicate session":      {`"name":"two"`, `"name":"one"`},
-		"an unknown server tool":   {`["web_search"]`, `["web_crawl"]`},
-		"mcp in server_tools":      {`["web_search"]`, `["mcp"]`}, // #35: only mcp_servers opens MCP
-		"a vendor on the proxy":    {`"registry.npmjs.org:443"`, `"api.openai.com:443"`},
-		"an IP on the proxy":       {`"registry.npmjs.org:443"`, `"1.2.3.4:443"`},
-		"a negative cap":           {`"max_body_bytes":1024`, `"max_body_bytes":-1`},
-		"trailing data":            {`"2a00:1:64::/96"]}}`, `"2a00:1:64::/96"]}}{}`},
-		"a NAT64 prefix of /33":    {`"2a00:1:64::/96"`, `"2a00:1:64::/33"`},
-		"an IPv4 NAT64 prefix":     {`"2a00:1:64::/96"`, `"10.0.0.0/8"`},
-		"a NAT64 address, no /len": {`"2a00:1:64::/96"`, `"2a00:1:64::1"`},
-		"a TCP admin_listen":       {`"audit_log"`, `"admin_listen":"127.0.0.1:18122","admin_uids":[0],"audit_log"`},
-		"a relative admin socket":  {`"audit_log"`, `"admin_listen":"unix:admin.sock","admin_uids":[0],"audit_log"`},
-		"admin_listen, no uids":    {`"audit_log"`, `"admin_listen":"unix:/tmp/admin.sock","audit_log"`},
-		"a negative admin uid":     {`"audit_log"`, `"admin_listen":"unix:/tmp/admin.sock","admin_uids":[-1],"audit_log"`},
+	for name, k := range map[string]struct{ old, new, want string }{
+		"an unknown field":         {`"audit_log"`, `"audt_log":"x","audit_log"`, `json: unknown field "audt_log"`},
+		"no listener":              {`"listen":["unix:/tmp/gw.sock","127.0.0.1:18120","[::1]:18120"]`, `"listen":[]`, `listen: at least one listener is required`},
+		"a public listener":        {`"127.0.0.1:18120"`, `"0.0.0.0:18120"`, `listen: "0.0.0.0:18120": want unix:/path or a loopback`},
+		"a LAN listener":           {`"127.0.0.1:18120"`, `"192.168.1.5:18120"`, `listen: "192.168.1.5:18120": want unix:/path or a loopback`},
+		"localhost by name":        {`"127.0.0.1:18120"`, `"localhost:18120"`, `listen: "localhost:18120": want unix:/path or a loopback`},
+		"a relative socket":        {`"unix:/tmp/gw.sock"`, `"unix:gw.sock"`, `listen: "unix:gw.sock": a Unix socket needs an absolute path`},
+		"no port":                  {`"127.0.0.1:18120"`, `"127.0.0.1"`, `listen: "127.0.0.1": want unix:/path or a loopback`},
+		"a socket open to others":  {`"audit_log"`, `"socket_mode":"0666","audit_log"`, `socket_mode "0666": want octal like 0600 or 0660, never open to others`},
+		"no audit log":             {`"audit_log":"/tmp/audit.jsonl",`, ``, `audit_log is required`},
+		"audit_max_bytes < 1 MiB":  {`"audit_max_bytes":1073741824`, `"audit_max_bytes":1048575`, `audit_max_bytes: 1048575: want 0 (no rotation) or 1048576 to 1073741824`},
+		"audit_max_bytes > 1 GiB":  {`"audit_max_bytes":1073741824`, `"audit_max_bytes":1073741825`, `audit_max_bytes: 1073741825: want 0 (no rotation) or 1048576 to 1073741824`},
+		"audit_keep 0":             {`"audit_keep":1000`, `"audit_keep":0`, `audit_keep: 0: want 1 to 1000 with audit_max_bytes, and 0 without`},
+		"audit_keep 1001":          {`"audit_keep":1000`, `"audit_keep":1001`, `audit_keep: 1001: want 1 to 1000 with audit_max_bytes, and 0 without`},
+		"audit_keep alone":         {`"audit_max_bytes":1073741824,`, ``, `audit_keep: 1000: want 1 to 1000 with audit_max_bytes, and 0 without`},
+		"plain http upstream":      {`"key_env":"A_KEY"`, `"base_url":"http://api.anthropic.com","key_env":"A_KEY"`, `upstreams.anthropic.base_url: https only`},
+		"an unknown vendor":        {`"openai":{`, `"gemini":{`, `upstreams: "gemini": only anthropic and openai`},
+		"no key source":            {`{"key_env":"A_KEY"}`, `{}`, `upstreams.anthropic: key_env or key_file is required`},
+		"two key sources":          {`{"key_env":"A_KEY"}`, `{"key_env":"A_KEY","key_file":"/x"}`, `upstreams.anthropic: key_env or key_file, not both`},
+		"a missing key file":       {`{"key_env":"A_KEY"}`, `{"key_file":"/nonexistent/key"}`, `upstreams.anthropic.key_file: open /nonexistent/key`},
+		"a test host off loopback": {`["127.0.0.1"]`, `["10.0.0.1"]`, `unsafe_test_hosts: stand-in.test: "10.0.0.1" is not a loopback address`},
+		"localhost as a test host": {`"unsafe_test_hosts":{`, `"unsafe_test_hosts":{"localhost":["127.0.0.1"],`, `unsafe_test_hosts: "localhost" is no host name`},
+		"no sessions":              {sessions(), `"sessions":[]`, `sessions: at least one session is required`},
+		"a short session key":      {k2, "short", `sessions: session two: value 0 is not 24 to 512 URL-safe characters`},
+		"a duplicate session":      {`"name":"two"`, `"name":"one"`, `sessions: session 1: a unique name is required`},
+		"an unknown server tool":   {`["web_search"]`, `["web_crawl"]`, `policy.server_tools: "web_crawl": want one of`},
+		"mcp in server_tools":      {`["web_search"]`, `["mcp"]`, `policy.server_tools: "mcp": want one of`}, // #35: only mcp_servers opens MCP
+		// each models case also names a model that serves, so no other check refuses it
+		"an unknown models vendor": {`"policy":{`, `"policy":{"models":{"anthropic":{"claude-opus-5-5":32000},"gemini":{"gemini-3-pro":65536}},`, `policy.models: "gemini": only anthropic and openai`},
+		"a model of 0 max tokens":  {`"policy":{`, `"policy":{"models":{"anthropic":{"claude-opus-5-5":32000,"claude-haiku-4-5":0}},`, `policy.models.anthropic.claude-haiku-4-5: max output tokens must be at least 1`},
+		"a vendor on the proxy":    {`"registry.npmjs.org:443"`, `"api.openai.com:443"`, `proxy.allow: api.openai.com:443: the vendors' APIs go through the gateway`},
+		"an IP on the proxy":       {`"registry.npmjs.org:443"`, `"1.2.3.4:443"`, `proxy.allow: "1.2.3.4:443": host is an IP address`},
+		"a negative cap":           {`"max_body_bytes":1024`, `"max_body_bytes":-1`, `caps.max_body_bytes: -1: want 0 (the default) to`},
+		"trailing data":            {`"2a00:1:64::/96"]}}`, `"2a00:1:64::/96"]}}{}`, `trailing data after the JSON object`},
+		"a NAT64 prefix of /33":    {`"2a00:1:64::/96"`, `"2a00:1:64::/33"`, `proxy.nat64_prefixes: "2a00:1:64::/33": a NAT64 prefix is /32`},
+		"an IPv4 NAT64 prefix":     {`"2a00:1:64::/96"`, `"10.0.0.0/8"`, `proxy.nat64_prefixes: "10.0.0.0/8" is no IPv6 prefix`},
+		"a NAT64 address, no /len": {`"2a00:1:64::/96"`, `"2a00:1:64::1"`, `proxy.nat64_prefixes: netip.ParsePrefix("2a00:1:64::1")`},
+		"a TCP admin_listen":       {`"audit_log"`, `"admin_listen":"127.0.0.1:18122","admin_uids":[0],"audit_log"`, `admin_listen: "127.0.0.1:18122": want unix:/path: the admin socket checks its peer's uid`},
+		"a relative admin socket":  {`"audit_log"`, `"admin_listen":"unix:admin.sock","admin_uids":[0],"audit_log"`, `admin_listen: "unix:admin.sock": a Unix socket needs an absolute path`},
+		"admin_listen, no uids":    {`"audit_log"`, `"admin_listen":"unix:/tmp/admin.sock","audit_log"`, `admin_uids: at least one uid is required with admin_listen`},
+		"a negative admin uid":     {`"audit_log"`, `"admin_listen":"unix:/tmp/admin.sock","admin_uids":[-1],"audit_log"`, `json: cannot unmarshal number -1 into Go struct field File.admin_uids`},
 	} {
-		b := strings.Replace(base(), edit[0], edit[1], 1)
+		b := strings.Replace(base(), k.old, k.new, 1)
 		if b == base() {
 			t.Fatalf("%s: the edit changed nothing", name)
 		}
-		if _, err := Parse([]byte(b), env); err == nil {
-			t.Errorf("%s: accepted", name)
+		_, err := Parse([]byte(b), env)
+		t.Logf("%-24s %v", name+":", err)
+		if err == nil || !strings.HasPrefix(err.Error(), "config: "+k.want) {
+			t.Errorf("%s: %v, want %q", name, err, "config: "+k.want)
 		}
 	}
 	// no sessions: the sessions check, not an unknown field, refuses it (#70's case)
@@ -145,11 +158,122 @@ func TestParseRefuses(t *testing.T) {
 	}
 	// a real key reused as a session key
 	b := strings.Replace(base(), k2, "sk-proj-real-0123456789abcdef", 1)
-	if _, err := Parse([]byte(b), env); err == nil || !strings.Contains(err.Error(), "real upstream key") {
+	if _, err := Parse([]byte(b), env); err == nil || !strings.Contains(err.Error(), "config: session two: a real upstream key used as a session value") {
 		t.Errorf("a real key as a session key: %v", err)
 	}
-	if _, err := Parse([]byte(base()), func(k string) string { return map[string]string{"A_KEY": "bad\x01key", "O_KEY": "x"}[k] }); err == nil {
-		t.Error("a key with a control byte: accepted")
+	if _, err := Parse([]byte(base()), func(k string) string { return map[string]string{"A_KEY": "bad\x01key", "O_KEY": "x"}[k] }); err == nil ||
+		!strings.Contains(err.Error(), "config: upstreams.anthropic: the key holds a byte outside printable ASCII") {
+		t.Errorf("a key with a control byte: %v", err)
+	}
+}
+
+// TestDuplicateListeners: a listener used twice, in one list or across both, is refused (#65). check said "config ok",
+// and serve then stopped at bind: a Unix path's second bind found the first listener live ("is in use"), and a TCP
+// address's failed with "address already in use". A path is compared with "//" and "/./" read as "/", and never with
+// ".." folded: after a symlink, /opt/bin/.. need not be /opt. An address is compared with its IPv4-mapped form unmapped
+// and its zone dropped. Port 0 is never a repeat: each such listener gets a port of its own. Each listener is kept in
+// the form serve binds: a path as written, which the kernel reads through its symlinks, and an address unmapped with no
+// zone, which listenLoopback takes. So the sun_path check (#66) measures the path that binds. The admin socket's path
+// counts as a listener's.
+func TestDuplicateListeners(t *testing.T) {
+	proxy := `"proxy_listen":["127.0.0.1:18121"]`
+	for _, k := range []struct{ proxyListen, want string }{
+		{`"unix:/tmp/gw.sock"`, `"unix:/tmp/gw.sock": /tmp/gw.sock is already a listener`},
+		{`"127.0.0.1:18120"`, `"127.0.0.1:18120": 127.0.0.1:18120 is already a listener`},
+		{`"[::ffff:127.0.0.1]:18120"`, `"[::ffff:127.0.0.1]:18120": 127.0.0.1:18120 is already a listener`},
+		{`"unix:/tmp//./gw.sock"`, `"unix:/tmp//./gw.sock": /tmp/gw.sock is already a listener`},
+		{`"unix:/./tmp/././gw.sock"`, `"unix:/./tmp/././gw.sock": /tmp/gw.sock is already a listener`},
+		{`"unix:/tmp/gw.sock\u0000x"`, `"unix:/tmp/gw.sock\x00x": a Unix socket path holds no NUL byte`}, // a bind would cut it at the NUL
+		{`"[::1%lo0]:18120"`, `"[::1%lo0]:18120": [::1]:18120 is already a listener`},
+		{`"127.0.0.1:18121","127.0.0.1:18121"`, `"127.0.0.1:18121": 127.0.0.1:18121 is already a listener`},
+		{`"unix:/tmp/px:0","unix:/tmp/px:0"`, `"unix:/tmp/px:0": /tmp/px:0 is already a listener`}, // a path, not a port
+		{`"127.0.0.1:0","127.0.0.1:0","127.0.0.2:18120"`, ""},                                      // two ephemeral ports, and another address
+		{`"unix:/opt/bin/../run/gw.sock","unix:/opt/run/gw.sock"`, ""},                             // two files if /opt/bin is a symlink
+	} {
+		_, err := Parse([]byte(strings.Replace(base(), proxy, `"proxy_listen":[`+k.proxyListen+`]`, 1)), env)
+		t.Logf("proxy_listen [%s]: %v", k.proxyListen, err)
+		if k.want == "" && err != nil || k.want != "" && (err == nil || !strings.Contains(err.Error(), "config: proxy_listen: "+k.want)) {
+			t.Errorf("proxy_listen [%s]: %v, want %q", k.proxyListen, err, k.want)
+		}
+	}
+	// within listen
+	_, err := Parse([]byte(strings.Replace(base(), `"[::1]:18120"`, `"127.0.0.1:18120"`, 1)), env)
+	t.Logf("listen [unix:/tmp/gw.sock 127.0.0.1:18120 127.0.0.1:18120]: %v", err)
+	if err == nil || !strings.Contains(err.Error(), `config: listen: "127.0.0.1:18120": 127.0.0.1:18120 is already a listener`) {
+		t.Errorf("a repeat within listen: %v", err)
+	}
+	// the admin socket (#15) binds after the others, so a listener at its path is a repeat too
+	_, err = Parse([]byte(strings.Replace(base(), `"audit_log"`, `"admin_listen":"unix:/tmp//gw.sock","admin_uids":[0],"audit_log"`, 1)), env)
+	t.Logf("admin_listen unix:/tmp//gw.sock: %v", err)
+	if err == nil || !strings.Contains(err.Error(), `config: listen: "unix:/tmp/gw.sock": /tmp/gw.sock is already a listener`) {
+		t.Errorf("a listener at the admin socket's path: %v", err)
+	}
+	// the forms serve binds: each path as written, each address unmapped with no zone
+	c, err := Parse([]byte(strings.Replace(base(), `"listen":["unix:/tmp/gw.sock","127.0.0.1:18120","[::1]:18120"],`+proxy,
+		`"listen":["unix:/tmp/app/bin/../run/gw.sock","[::ffff:127.0.0.1]:18120"],"proxy_listen":["unix:/tmp//./px.sock","[::1%lo0]:18121"]`, 1)), env)
+	if err != nil {
+		t.Fatalf("the forms bound: %v", err)
+	}
+	got := fmt.Sprint(c.Listen, c.ProxyListen)
+	t.Logf("the forms bound: %s", got)
+	if got != "[{unix /tmp/app/bin/../run/gw.sock} {tcp 127.0.0.1:18120}] [{unix /tmp//./px.sock} {tcp [::1]:18121}]" {
+		t.Errorf("the forms bound: %s", got)
+	}
+}
+
+// TestCheckRejectsUnservable: a config that check passed but that cannot serve is refused (#66). A socket mode with no
+// owner write, or group bits with no group write, locks out the clients it names: a connect needs write permission. An
+// IP literal in base_url fails every request, since the dialer dials only names, and so does a host that is no ASCII
+// host name: net/http maps "１２７.０.０.１" to the IP literal 127.0.0.1 before it dials, and "." would ask DNS for the
+// root. A socket path as long as sun_path (104 bytes on macOS, 108 on Linux), as written, fails its bind, which needs a
+// NUL after the path. A models list with no model in it, for a vendor in upstreams, refuses every request.
+func TestCheckRejectsUnservable(t *testing.T) {
+	most := len(syscall.RawSockaddrUnix{}.Path) - 1 // the longest path a bind takes, before its NUL
+	path := func(n int) string { return "/tmp/" + strings.Repeat("s", n-len("/tmp/")) }
+	for _, k := range []struct{ name, old, new, want string }{
+		{"socket_mode 0400", `"audit_log"`, `"socket_mode":"0400","audit_log"`, `socket_mode "0400": a client needs write`},
+		{"socket_mode 0000", `"audit_log"`, `"socket_mode":"0000","audit_log"`, `socket_mode "0000": a client needs write`},
+		{"socket_mode 0640", `"audit_log"`, `"socket_mode":"0640","audit_log"`, `socket_mode "0640": a client needs write`},
+		{"socket_mode 0060", `"audit_log"`, `"socket_mode":"0060","audit_log"`, `socket_mode "0060": a client needs write`},
+		{"socket_mode 0620", `"audit_log"`, `"socket_mode":"0620","audit_log"`, ""},
+		{"base_url https://1.2.3.4", `"key_env":"A_KEY"`, `"base_url":"https://1.2.3.4","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://1.2.3.4": the host is an IP address`},
+		{"base_url https://[::1]:8443", `"key_env":"A_KEY"`, `"base_url":"https://[::1]:8443","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://[::1]:8443": the host is an IP address`},
+		{"base_url https://:443, no host name", `"key_env":"A_KEY"`, `"base_url":"https://:443","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://:443": want scheme://host[:port][/path]`},
+		{"base_url https://., the root", `"key_env":"A_KEY"`, `"base_url":"https://.","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://.": want a host name of two labels or more`},
+		{"base_url https://.:443", `"key_env":"A_KEY"`, `"base_url":"https://.:443","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://.:443": want a host name of two labels or more`},
+		{"base_url with fullwidth digits", `"key_env":"A_KEY"`, `"base_url":"https://１２７.０.０.１:9","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://１２７.０.０.１:9": want a host name of two labels or more`},
+		{"base_url with ideographic full stops", `"key_env":"A_KEY"`, `"base_url":"https://127。0。0。1:9","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://127。0。0。1:9": want a host name of two labels or more`},
+		{"base_url with one label", `"key_env":"A_KEY"`, `"base_url":"https://upstream","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://upstream": want a host name of two labels or more`},
+		{"a rooted base_url", `"key_env":"A_KEY"`, `"base_url":"https://api.anthropic.com.","key_env":"A_KEY"`, ""}, // the dialer keeps its dot (#64)
+		{"an overlong socket path", `"unix:/tmp/gw.sock"`, `"unix:` + path(most+1) + `"`, fmt.Sprintf(`a Unix socket path is at most %d bytes`, most)},
+		{"the longest socket path", `"unix:/tmp/gw.sock"`, `"unix:` + path(most) + `"`, ""},
+		{"a socket path overlong as written", `"unix:/tmp/gw.sock"`, `"unix:/tmp` + strings.Repeat("/.", 60) + `/gw.sock"`, fmt.Sprintf(`a Unix socket path is at most %d bytes here, and this one is 132`, most)}, // 12 bytes as /tmp/gw.sock
+		{"models {}", `"policy":{`, `"policy":{"models":{},`, `policy.models: it names no model`},
+		{"models with an empty vendor only", `"policy":{`, `"policy":{"models":{"anthropic":{}},`, `policy.models: it names no model`},
+		{"models with one vendor shut out", `"policy":{`, `"policy":{"models":{"anthropic":{},"openai":{"gpt-5.5":128000}},`, ""},
+	} {
+		b := strings.Replace(base(), k.old, k.new, 1)
+		if b == base() {
+			t.Fatalf("%s: the edit changed nothing", k.name)
+		}
+		_, err := Parse([]byte(b), env)
+		t.Logf("%s: %v", k.name, err)
+		if k.want == "" && err != nil || k.want != "" && (err == nil || !strings.Contains(err.Error(), k.want)) {
+			t.Errorf("%s: %v, want %q", k.name, err, k.want)
+		}
+	}
+	// models only for a vendor with no upstream: its requests get 502 upstream_key, and the other vendor's 403 model
+	one := strings.Replace(base(), `,"openai":{"base_url":"http://stand-in.test:18129/v1x","key_env":"O_KEY"}`, "", 1)
+	for _, models := range []string{`{"openai":{"gpt-5.5":128000}}`, `{"anthropic":{},"openai":{"gpt-5.5":128000}}`} {
+		b := strings.Replace(one, `"policy":{`, `"policy":{"models":`+models+",", 1)
+		if one == base() || b == one {
+			t.Fatal("the edit changed nothing")
+		}
+		_, err := Parse([]byte(b), env)
+		t.Logf("models %s, no openai upstream: %v", models, err)
+		if err == nil || !strings.Contains(err.Error(), "policy.models: it names no model of a vendor in upstreams") {
+			t.Errorf("models %s, no openai upstream: %v", models, err)
+		}
 	}
 }
 
