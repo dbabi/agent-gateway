@@ -19,7 +19,7 @@ func base() string {
 	return `{"listen":["unix:/tmp/gw.sock","127.0.0.1:18120","[::1]:18120"],"proxy_listen":["127.0.0.1:18121"],
 	"audit_log":"/tmp/audit.jsonl",
 	"upstreams":{"anthropic":{"key_env":"A_KEY"},"openai":{"base_url":"http://stand-in.test:18129/v1x","key_env":"O_KEY"}},
-	"unsafe_test_hosts":{"stand-in.test":["127.0.0.1"]},
+	"unsafe_test_hosts":{"stand-in.test":["127.0.0.1"]},"deny_prefixes":["168.63.129.16/32","2a00:1:dead::/48"],
 	"sessions":[{"name":"one","key":"` + k1 + `","canaries":["ghp_` + strings.Repeat("Ab", 18) + `"]},{"name":"two","key":"` + k2 + `"}],
 	"policy":{"server_tools":["web_search"],"url_images":true},
 	"caps":{"max_body_bytes":1024,"session_requests":2,"proxy_idle_s":9},
@@ -58,6 +58,9 @@ func TestParse(t *testing.T) {
 	}
 	if len(c.NAT64) != 1 || c.NAT64[0].String() != "2a00:1:64::/96" {
 		t.Errorf("nat64_prefixes %v", c.NAT64)
+	}
+	if len(c.Deny) != 2 || c.Deny[0].String() != "168.63.129.16/32" || c.Deny[1].String() != "2a00:1:dead::/48" {
+		t.Errorf("deny_prefixes %v", c.Deny)
 	}
 	if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "unsafe_test_hosts") {
 		t.Errorf("warnings %v", c.Warnings)
@@ -102,6 +105,17 @@ func TestParseRefuses(t *testing.T) {
 	}
 	if _, err := Parse([]byte(strings.Replace(base(), `"sessions":[{"name":"one"`, `"sessions":[],"x":[{"name":"one"`, 1)), env); err == nil {
 		t.Error("no sessions: accepted")
+	}
+	// a deny prefix with host bits, an IPv4-mapped one (answers are checked unmapped) and one with no /len, each with
+	// the error Configuration.md quotes
+	for edit, want := range map[string]string{
+		`"168.63.129.16/24"`:         `config: deny_prefixes: "168.63.129.16/24" has bits set past /24`,
+		`"::ffff:168.63.129.16/128"`: `config: deny_prefixes: "::ffff:168.63.129.16/128" is IPv4-mapped: write an IPv4 prefix as IPv4`,
+		`"168.63.129.16"`:            `config: deny_prefixes: netip.ParsePrefix("168.63.129.16"): no '/'`,
+	} {
+		if _, err := Parse([]byte(strings.Replace(base(), `"168.63.129.16/32"`, edit, 1)), env); err == nil || err.Error() != want {
+			t.Errorf("deny_prefixes %s: %v, want %s", edit, err, want)
+		}
 	}
 	// a real key reused as a session key
 	b := strings.Replace(base(), k2, "sk-proj-real-0123456789abcdef", 1)

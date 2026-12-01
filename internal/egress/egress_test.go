@@ -141,10 +141,18 @@ var names = resolver{
 	"two.example":    {"93.184.216.1", "93.184.216.2"},
 	"kelvin.example": {"93.184.216.34"},
 	"nat64.example":  {"2a00:1:64::5db8:d822", "2a00:1:64::a9fe:a9fe"},
+	"own4.example":   {"93.184.215.99"}, // one of box's addresses
 }
 
+// box is the interface list every test's Dialer reads (own: boxAddrs), never this machine's: a public IPv4 address in
+// its /24, a public IPv6 address in its /64, a DHCPv6 /128, loopback and link-local.
+var box = prefixes([]string{"93.184.215.99/24", "2600:ffff:200::abcd/64", "2600:ffff:300::5/128", "127.0.0.1/8", "::1/128",
+	"fe80::1/64"})
+
+func boxAddrs() ([]netip.Prefix, error) { return box, nil }
+
 func TestAddrs(t *testing.T) {
-	d := &Dialer{Resolver: names, Fixed: map[string][]netip.Addr{"stand-in.test": {netip.MustParseAddr("127.0.0.1")}}}
+	d := &Dialer{Resolver: names, Fixed: map[string][]netip.Addr{"stand-in.test": {netip.MustParseAddr("127.0.0.1")}}, own: boxAddrs}
 	as, err := d.Addrs(context.Background(), "pub.example")
 	if err != nil || len(as) != 2 || as[0].String() != "93.184.216.34" || as[1].String() != "93.184.216.35" {
 		t.Fatalf("pub: %v %v (want the answers unmapped and deduplicated, in order)", as, err)
@@ -168,10 +176,132 @@ func TestAddrs(t *testing.T) {
 	}
 }
 
+// answers is one name for testAnswers: its answers, and the check that refuses it ("" if none does).
+type answers struct {
+	host string
+	as   []string
+	want string
+}
+
+// testAnswers resolves each row's name with d and a resolver of the rows, and logs the check that refused it.
+func testAnswers(t *testing.T, d *Dialer, rows []answers) {
+	t.Helper()
+	r := resolver{}
+	for _, k := range rows {
+		r[k.host] = k.as
+	}
+	d.Resolver = r
+	for _, k := range rows {
+		as, err := d.Addrs(context.Background(), k.host)
+		var rf *Refused
+		got := ""
+		switch {
+		case errors.As(err, &rf) && rf.Reason == NonPublic && rf.Err != nil: // "<host> answered <addr> (<check>)"
+			_, got, _ = strings.Cut(strings.TrimSuffix(rf.Err.Error(), ")"), " (")
+		case err != nil:
+			got = err.Error()
+		}
+		t.Logf("%-14s %-30s %q", k.host, strings.Join(k.as, " "), got)
+		if got != k.want || k.want == "" && len(as) != len(k.as) {
+			t.Errorf("%s answering %v: %q %v, want %q", k.host, k.as, got, as, k.want)
+		}
+	}
+}
+
+// TestAddrsOwn: an answer that is one of the box's addresses, or in the network of one of its global ones, refuses the
+// whole name, and so does an answer that carries such an IPv4 address under NAT64 or 6to4 (#83). An IPv6 network
+// counts as at least its /64. The box's interfaces are read at each lookup, after the name resolves: if they cannot
+// be, the name is refused.
+func TestAddrsOwn(t *testing.T) {
+	d := &Dialer{NAT64: []netip.Prefix{netip.MustParsePrefix("2a00:1:64::/96")}, own: boxAddrs,
+		Fixed: map[string][]netip.Addr{"stand-in.test": {netip.MustParseAddr("127.0.0.1")}}}
+	testAnswers(t, d, []answers{
+		{"addr4.example", []string{"93.184.215.99"}, "own_address"},
+		{"mapped.example", []string{"::ffff:93.184.215.99"}, "own_address"},
+		{"addr6.example", []string{"2600:ffff:200::abcd"}, "own_address"},
+		{"lan4.example", []string{"93.184.215.7"}, "own_prefix"},
+		{"lan6.example", []string{"2600:ffff:200::99"}, "own_prefix"},
+		{"dhcp6.example", []string{"2600:ffff:300::77"}, "own_prefix"}, // the /64 of the box's /128
+		{"nat64.example", []string{"64:ff9b::5db8:d763"}, "wraps 93.184.215.99 own_address"},
+		{"own64.example", []string{"2a00:1:64::5db8:d763"}, "wraps 93.184.215.99 own_address"},
+		{"6to4.example", []string{"2002:5db8:d707::1"}, "wraps 93.184.215.7 own_prefix"},
+		{"mixed.example", []string{"93.184.216.34", "93.184.215.7"}, "own_prefix"}, // one own answer refuses the name
+		{"pub.example", []string{"93.184.216.34"}, ""},
+		{"next6.example", []string{"2600:ffff:201::99"}, ""}, // outside each of the box's /64s
+	})
+	// a fixed name gets no check, though loopback is the box's own
+	if as, err := d.Addrs(context.Background(), "stand-in.test"); err != nil || len(as) != 1 || as[0].String() != "127.0.0.1" {
+		t.Errorf("a fixed name: %v %v", as, err)
+	}
+	// with no interface list, a name that resolves is refused; a fixed name, an IP literal and NXDOMAIN read none
+	d.own = func() ([]netip.Prefix, error) { return nil, errors.New("netlink: permission denied") }
+	for _, k := range [][2]string{{"pub.example", Unresolved}, {"none.example", NoSuchName}, {"stand-in.test", ""},
+		{"93.184.215.99", NonPublic}} {
+		as, err := d.Addrs(context.Background(), k[0])
+		var rf *Refused
+		got := ""
+		if errors.As(err, &rf) {
+			got = rf.Reason
+		}
+		t.Logf("no interface list: %-14s %v %v", k[0], as, err)
+		if got != k[1] || k[1] == "" && err != nil {
+			t.Errorf("no interface list: %s: %v %v, want %q", k[0], as, err, k[1])
+		}
+	}
+}
+
+// TestAddrsDeny: an answer in deny_prefixes refuses the whole name, and so does an answer that carries such an IPv4
+// address under NAT64 or 6to4 (#83). ParseDeny takes an IPv4 or IPv6 prefix of any length with no bit set past it,
+// and refuses an IPv4-mapped one, which no answer could match: answers are checked unmapped.
+func TestAddrsDeny(t *testing.T) {
+	d := &Dialer{Deny: prefixes([]string{"168.63.129.16/32", "2a00:1:dead::/48"}), own: boxAddrs}
+	testAnswers(t, d, []answers{
+		{"wire.example", []string{"168.63.129.16"}, "deny_prefixes"},
+		{"mapped.example", []string{"::ffff:168.63.129.16"}, "deny_prefixes"},
+		{"dead.example", []string{"2a00:1:dead:1::1"}, "deny_prefixes"},
+		{"nat64.example", []string{"64:ff9b::a83f:8110"}, "wraps 168.63.129.16 deny_prefixes"},
+		{"6to4.example", []string{"2002:a83f:8110::1"}, "wraps 168.63.129.16 deny_prefixes"},
+		{"next4.example", []string{"168.63.129.17"}, ""},
+		{"next6.example", []string{"2a00:1:deaf::1"}, ""},
+	})
+	for _, s := range []string{"168.63.129.16/32", "2a00:1:dead::/48", "0.0.0.0/0"} {
+		if p, err := ParseDeny(s); err != nil || p.String() != s {
+			t.Errorf("%s: %v %v", s, p, err)
+		}
+	}
+	for _, s := range []string{"::ffff:168.63.129.16/128", "168.63.129.16/24", "168.63.129.16", "fe80::%eth0/64", "x"} {
+		if p, err := ParseDeny(s); err == nil {
+			t.Errorf("%s: accepted as %v", s, p)
+		}
+	}
+}
+
+// TestOwnAddrs reads this machine's interface list, as Addrs does in production: it holds loopback's 127.0.0.1/8, and
+// every entry is a valid prefix with IPv4 unmapped. It logs counts only, never an address.
+func TestOwnAddrs(t *testing.T) {
+	own, err := ownAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n4 := 0
+	for i, p := range own {
+		if !p.IsValid() || p.Addr().Is4In6() {
+			t.Errorf("entry %d of %d: valid %v, IPv4-mapped %v", i, len(own), p.IsValid(), p.Addr().Is4In6())
+		}
+		if p.Addr().Is4() {
+			n4++
+		}
+	}
+	t.Logf("%d interface addresses: %d IPv4, %d IPv6", len(own), n4, len(own)-n4)
+	if !slices.Contains(own, netip.MustParsePrefix("127.0.0.1/8")) {
+		t.Errorf("no 127.0.0.1/8 among the %d entries", len(own))
+	}
+}
+
 // Dial tries the checked answers in order and dials only IP literals.
 func TestDial(t *testing.T) {
 	var tried []string
-	d := &Dialer{Resolver: names, dial: func(_ context.Context, _, addr string) (net.Conn, error) {
+	d := &Dialer{Resolver: names, own: boxAddrs, dial: func(_ context.Context, _, addr string) (net.Conn, error) {
 		tried = append(tried, addr)
 		if addr == "93.184.216.1:443" {
 			return nil, syscall.ECONNREFUSED
@@ -241,13 +371,14 @@ func newHarness(t *testing.T, mod func(*Proxy)) *harness {
 	lb := &lockedBuf{}
 	al := audit.New(lb)
 	al.Forbid(key)
-	d := &Dialer{Resolver: names, dial: func(ctx context.Context, n, addr string) (net.Conn, error) {
+	d := &Dialer{Resolver: names, own: boxAddrs, dial: func(ctx context.Context, n, addr string) (net.Conn, error) {
 		if strings.HasPrefix(addr, "93.184.216.1:") {
 			return nil, syscall.ECONNREFUSED
 		}
 		return new(net.Dialer).DialContext(ctx, n, echo.Addr().String())
 	}}
-	allow := []Entry{{"pub.example", 443}, {"mixed.example", 443}, {"none.example", 443}, {"two.example", 443}, {"api.anthropic.com", 443}}
+	allow := []Entry{{"pub.example", 443}, {"mixed.example", 443}, {"none.example", 443}, {"two.example", 443}, {"api.anthropic.com", 443},
+		{"own4.example", 443}}
 	p := &Proxy{Allow: allow, Dialer: d, Sessions: st, RequireSession: true, Audit: al, MaxConns: 8, Idle: 2 * time.Second,
 		Vendors: []string{"api.anthropic.com", "api.openai.com"}}
 	if mod != nil {
@@ -315,6 +446,7 @@ func TestProxyRefusals(t *testing.T) {
 		{"not on the list", "evil.example:443", basic(h.key), 403, "not_allowlisted"},
 		{"a listed host on another port", "pub.example:80", basic(h.key), 403, "not_allowlisted"},
 		{"a non-public answer", "mixed.example:443", basic(h.key), 403, "non_public"},
+		{"the box's own address", "own4.example:443", basic(h.key), 403, "non_public"}, // #83
 		{"no such name", "none.example:443", "Bearer " + h.key, 502, "resolve_failed"},
 	} {
 		resp, conn, _ := h.connect(t, c.target, c.auth)
@@ -343,12 +475,13 @@ func TestProxyRefusals(t *testing.T) {
 	if strings.Contains(h.log.String(), h.key) {
 		t.Fatalf("the audit log holds the session key: %s", h.log)
 	}
-	// a refused target is named only in its canonical, grammar-checked form
-	if !strings.Contains(h.log.String(), `"entry":"evil.example:443"`) || strings.Contains(h.log.String(), "93.184.216.34") {
+	// a refused target is named only in its canonical, grammar-checked form, and the box's own address in no record
+	if !strings.Contains(h.log.String(), `"entry":"evil.example:443"`) || strings.Contains(h.log.String(), "93.184.216.34") ||
+		strings.Contains(h.log.String(), "93.184.215.99") {
 		t.Fatalf("audit entries: %s", h.log)
 	}
-	if n := strings.Count(h.log.String(), `"decision":"deny"`); n != 10 {
-		t.Fatalf("%d deny records, want 10:\n%s", n, h.log)
+	if n := strings.Count(h.log.String(), `"decision":"deny"`); n != 11 {
+		t.Fatalf("%d deny records, want 11:\n%s", n, h.log)
 	}
 }
 

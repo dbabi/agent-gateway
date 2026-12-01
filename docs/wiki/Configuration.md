@@ -59,7 +59,7 @@ Run the steps below in that directory, on the machine that will run the gateway.
    ```
 
 [Getting Started](Getting-Started.md) then points Claude Code and Codex at the gateway, and adds the proxy.
-The [README](../../README.md#config) shows a config with every top-level field except `unsafe_test_hosts`. It shows only some of the fields inside them.
+The [README](../../README.md#config) shows a config with every top-level field except `deny_prefixes` and `unsafe_test_hosts`. It shows only some of the fields inside them.
 [examples/docker/gw.json](../../examples/docker/gw.json) is the config the Docker quickstart uses.
 
 ### What `check` tells you
@@ -87,6 +87,7 @@ Open bug: this check misses a stray `}` or `]` after the object, and anything th
 | `policy` | object | everything closed | What a request may use beyond the closed schemas |
 | `caps` | object | see [caps](#caps) | Size, time and connection caps |
 | `proxy` | object | `{"allow": [], "require_session": true}` | The proxy's allowlist, and whether a CONNECT needs a session key |
+| `deny_prefixes` | list of strings | `[]` | More networks that no DNS answer may be in, such as `168.63.129.16/32`. See [`deny_prefixes`](#deny_prefixes). |
 | `unsafe_test_hosts` | object | `{}` | For tests only: host names answered with loopback addresses |
 
 ## Listeners: `listen` and `proxy_listen`
@@ -192,8 +193,8 @@ The names are `anthropic` and `openai`. Any other name is refused: `config: upst
 
 - The gateway adds the vendor's own path to `base_url`: `/v1/messages`, `/v1/messages/count_tokens`, `/v1/responses`, `/v1/chat/completions` or `/v1/models`.
 - So leave `/v1` out of `base_url`. With `https://api.openai.com/v1`, a request for `/v1/models` goes to `/v1/v1/models`.
-- Each time the gateway opens a new connection to the host, it resolves the host itself. Every answer must be a public address, and the gateway connects only to those addresses. A request on a connection that is already open does no new lookup.
-- A host on a private network therefore fails: each request gets 502 `upstream`.
+- Each time the gateway opens a new connection to the host, it resolves the host itself. Every answer must be a public address, not one of the box's own or in one of its networks, and in no prefix of [`deny_prefixes`](#deny_prefixes). The gateway connects only to those addresses. A request on a connection that is already open does no new lookup.
+- A host on a private network therefore fails, and so does a host in the box's own network: each request gets 502 `upstream`.
 
 Open bug: `check` accepts an IP address as the host. The gateway connects only to host names, so every request fails with 502 `upstream`, and stderr shows `resolve non_public: an IP literal is no name`. Fix planned: [#66](https://github.com/dbabi/agent-gateway/issues/66).
 
@@ -428,7 +429,7 @@ Each entry is a host name and a port, such as `registry.npmjs.org:443`.
 
 At each CONNECT:
 
-- The proxy resolves the name itself. If any answer is not a public address, it refuses the whole name.
+- The proxy resolves the name itself. If any answer is not a public address, is one of the box's own or in one of its networks, or is in [`deny_prefixes`](#deny_prefixes), it refuses the whole name.
 - It connects only to the addresses it checked. A name that changes its answer after the check is never reached at the new address.
 - After the 200, the tunnel's first record must be a TLS ClientHello whose server name (SNI) is the CONNECT host, within 10 s, or `caps.proxy_idle_s` if that is shorter. Case does not matter. If the server answers with a HelloRetryRequest, the second ClientHello is checked the same way. So every entry must be a TLS port: plain HTTP or SSH inside a tunnel is refused.
 - It relays the tunnel's bytes as they are, that ClientHello first. It never terminates TLS.
@@ -441,7 +442,7 @@ Each refusal carries an `Agent-Gateway-Denial: code=<code>` header:
 | 407 `proxy_auth` | No known session key, while `require_session` is `true` |
 | 403 `not_allowlisted` | The target is not in `allow` |
 | 403 `llm_vendor` | The target is a vendor API host |
-| 403 `non_public` | An answer for the name is not a public address |
+| 403 `non_public` | An answer for the name is not a public address, is one of the box's own or in one of its networks, or is in [`deny_prefixes`](#deny_prefixes) |
 | 403 `sni_mismatch` | The tunnel's first record is not a TLS ClientHello for the host. This one comes inside the tunnel, after the 200, so a TLS client sees only a failed handshake. [How It Works](How-It-Works.md#first-record-the-tls-server-name) lists its `what` values. |
 | 429 `session_conns`, 503 `too_many_conns` | A cap. See [caps](#caps). |
 
@@ -457,6 +458,42 @@ Open bugs:
 - `false`: a CONNECT with no key, or a wrong one, is served. Any local process that can reach a proxy listener can then use the proxy.
 - With `false`, a CONNECT with no key has an empty session in its audit record. `session_conns` does not apply to it. It takes its slot from `max_conns` more that only such connections share, so they can't take a session's.
 - When `proxy_listen` has an entry, `false` logs `WARNING proxy.require_session is false: any local process may use the proxy`.
+
+## `deny_prefixes`
+
+More networks that no DNS answer may be in.
+The proxy uses it, and so do the gateway's own connections to the vendors.
+
+```json
+"deny_prefixes": ["168.63.129.16/32"]
+```
+
+Without this field, every DNS answer still gets two checks:
+
+- It must be a public address: loopback, private, link-local and the other special-purpose ranges are refused. [How It Works](How-It-Works.md#dns-check-of-every-answer) lists them.
+- It must not be the box's own: an address on one of its interfaces, or in the network of one of its global addresses, is refused. An IPv6 network counts as at least its /64. The gateway reads its interfaces again at each lookup.
+
+List here what those miss, such as:
+
+- a public address that no agent should reach, such as Azure's platform address `168.63.129.16`;
+- the box's own public address when it is on none of its interfaces, as behind the 1:1 NAT of most cloud VMs;
+- a network that the box reaches through an on-link route, with no address of its own in it.
+
+The rules:
+
+- Each entry is an IPv4 or IPv6 prefix of any length, `/0` included, with no bits set past its length.
+- Write an IPv4 network as IPv4. The gateway checks an IPv4-mapped answer as IPv4, so a prefix such as `::ffff:168.63.129.16/128` would match nothing. It is refused.
+- A NAT64 or 6to4 answer whose IPv4 address is in a listed prefix is refused too.
+- A name with an answer in a listed prefix gets 403 `non_public` from the proxy. A vendor request to such a host gets 502 `upstream`. The address, and the check that refused it, go only to stderr.
+- Names in `unsafe_test_hosts` get no check, this one included.
+
+| Entry | Error |
+|---|---|
+| `168.63.129.16` | `config: deny_prefixes: netip.ParsePrefix("168.63.129.16"): no '/'` |
+| `168.63.129.16/24` | `config: deny_prefixes: "168.63.129.16/24" has bits set past /24` |
+| `::ffff:168.63.129.16/128` | `config: deny_prefixes: "::ffff:168.63.129.16/128" is IPv4-mapped: write an IPv4 prefix as IPv4` |
+
+[DECISIONS.md](../../DECISIONS.md) item 43 says why, and what the check of the box's own addresses misses.
 
 ## `unsafe_test_hosts`
 

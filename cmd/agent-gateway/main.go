@@ -121,7 +121,7 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 	for _, s := range c.Sessions.All() {
 		al.Forbid(s.Secrets()...)
 	}
-	d := &egress.Dialer{Fixed: c.TestHosts, NAT64: c.NAT64}
+	d := &egress.Dialer{Fixed: c.TestHosts, NAT64: c.NAT64, Deny: c.Deny}
 	gw := &gateway.Server{Policy: c.Policy, Sessions: c.Sessions, Upstreams: c.Upstreams, Transport: d.Transport(), Audit: al, Caps: c.Caps}
 	h := gw.Handler()
 	var lns []net.Listener

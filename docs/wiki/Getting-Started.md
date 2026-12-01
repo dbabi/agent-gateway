@@ -462,7 +462,7 @@ pip install <package>
 - An install script that downloads from another host gets 403 for that host until you add it to `proxy.allow`.
 - The proxy accepts only `CONNECT`. A plain-HTTP request through it gets 405 `plain_http`, so `http://` registries do not work through it. Plain HTTP inside a tunnel gets 403 `sni_mismatch`.
 - The proxy never opens the TLS. It cannot see or check what a package holds.
-- The proxy resolves each name itself, and refuses the name if any answer is not a public address. It refuses IP literals and the vendors' API hosts.
+- The proxy resolves each name itself, and refuses the name if any answer is not a public address, is one of the box's own or in one of its networks, or is in [`deny_prefixes`](Configuration.md#deny_prefixes). It refuses IP literals and the vendors' API hosts.
 - An IPv6 answer is public only in `2000::/3` and outside the special-purpose ranges, or under NAT64 with a public IPv4 address in it. On an IPv6-only host whose NAT64 uses a prefix of its own, name that prefix in [`proxy.nat64_prefixes`](Configuration.md#nat64_prefixes).
 - The proxy checks the TLS server name (SNI) that the tool sends first in the tunnel. A tool that sends none, or another name, gets 403 `sni_mismatch` inside the tunnel.
 - A tunnel closes when no byte has moved either way for `caps.proxy_idle_s`, 300 seconds by default ([Configuration](Configuration.md#caps)). A long download is not idle, even when the tool sends nothing while it runs.
@@ -570,7 +570,7 @@ Connection: close
 | `proxy_auth` | 407 | No session key in `Proxy-Authorization`, or a wrong one. |
 | `not_allowlisted` | 403 | The `host:port` is not in `proxy.allow`, or it is an IP literal. |
 | `llm_vendor` | 403 | A vendor's API host. Model requests go through the gateway. |
-| `non_public` | 403 | The name has an answer that is not a public address. |
+| `non_public` | 403 | The name has an answer that is not a public address, is one of the box's own or in one of its networks, or is in `deny_prefixes`. |
 | `plain_http` | 405 | A request that is not `CONNECT`. |
 | `session_conns` | 429 | The session already has 32 tunnels open, the default `caps.session_conns`. |
 | `sni_mismatch` | 403 | The tunnel's first record is not a TLS ClientHello whose server name is the CONNECT host, or the second ClientHello after a HelloRetryRequest is not. |
