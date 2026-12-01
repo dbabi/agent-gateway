@@ -90,10 +90,11 @@ func (s *Server) Handler() http.Handler {
 
 // SessionHandler serves every route on ss's own socket (#82), as Handler does, but takes only ss's key, and only while
 // ss is live. Another session's key or canary, live or in its tomb, gets 403 wrong_session and an alert record. Any
-// other key gets 401 session, and so does ss's own once ss has ended. deny bounds the records of every refusal there,
-// and their DENY lines, in place of the quota on refusals made before a session is known; alerts bounds the
-// wrong_session alerts and their ALERT lines, apart, so the refusals can't use up a key replay's (#97). A nil quota
-// bounds nothing. It panics as Handler does.
+// other key gets 401 session, and so does ss's own once ss has ended. deny bounds the records of its refusals, and
+// their DENY lines, in place of the quota on refusals made before a session is known; alerts bounds, apart, its
+// wrong_session alerts and the records of its canary refusals (a request or a reply that carried one of ss's
+// canaries), so a flood of other refusals can't hide a key replay or an exfiltration attempt (#97). A nil quota bounds
+// nothing. It panics as Handler does.
 func (s *Server) SessionHandler(ss *session.Session, deny, alerts *audit.Quota) http.Handler {
 	s.setup()
 	o := &own{ss, deny, alerts}
@@ -427,7 +428,7 @@ var rePtr = regexp.MustCompile(`^(?:/(?:[A-Za-z_$][A-Za-z0-9_$.-]{0,63}|[0-9]{1,
 // closed-vocabulary name (a model, a type, a beta) or a canary's slot. Request bytes that hold a key or a canary
 // (audit.Log.Holds) are dropped. A refusal made before the body is read whole closes the connection, and one made
 // before a session is known is only counted past preAuthPerSec a second (s.pre). On a session's own socket, every
-// refusal is only counted once that socket's quota is spent.
+// refusal is only counted once that socket's quota for it is spent: alerts for a canary refusal, deny for the rest.
 func (s *Server) deny(w http.ResponseWriter, q *req, status int, what, ptr, wording, name string) {
 	if !rePtr.MatchString(ptr) {
 		ptr = ""
@@ -455,8 +456,12 @@ func (s *Server) deny(w http.ResponseWriter, q *req, status int, what, ptr, word
 	}
 	var ok bool
 	switch {
-	case q.own != nil: // a session's own socket: every refusal there is under its own quota (#97)
-		ok = q.own.deny.Allow()
+	case q.own != nil: // a session's own socket: every refusal there is under one of its quotas (#97)
+		quota := q.own.deny
+		if what == "canary" || what == "canary_reply" { // an exfiltration attempt: no flood of 401s may hide it
+			quota = q.own.alerts
+		}
+		ok = quota.Allow()
 	case q.session != nil:
 		ok = true
 	default:

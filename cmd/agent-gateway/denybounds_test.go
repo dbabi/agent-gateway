@@ -243,7 +243,7 @@ func TestSessionDenyBounds(t *testing.T) {
 			alerts++
 		case r.Type == "suppressed" && r.Socket == "wp-alpha":
 			i := 0
-			if r.Reason == "wrong_session" {
+			if r.Of == "alerts" {
 				i = 1
 			}
 			counted[i] += r.N

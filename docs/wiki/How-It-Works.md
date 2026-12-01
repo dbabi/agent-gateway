@@ -198,7 +198,7 @@ On a session's own socket ([#82](https://github.com/dbabi/agent-gateway/issues/8
 - Otherwise `session.Store.Owner` looks the value up among every live and tombstoned session's key and canaries. If another session holds it, the request gets 403 `wrong_session`, and `wrongSession` writes an `alert` record with `socket`, `owner` and `live`. The 403 names no session.
 - Any other value gets 401 `session`: a real key, an unknown one, the bound session's own decoy, and its own key once it has ended.
 - Both refusals are made before a session is known, so their records carry `socket` and no `session`.
-- Every refusal on the socket, before the key or after it, has its record and `DENY` line under the socket's own quota, in place of the one above: 10 at once, then 1 a second, with a `suppressed` record a second that counts the rest. The `wrong_session` alerts have a quota of their own, as large, so a flood of 401s can't hide them ([#97](https://github.com/dbabi/agent-gateway/issues/97), [Configuration](Configuration.md#records-on-a-sessions-sockets)).
+- Every refusal on the socket, before the key or after it, has its record and `DENY` line under the socket's own quota, in place of the one above: 10 at once, then 1 a second, with a `suppressed` record a second that counts the rest. The `wrong_session` alerts, and the records of the canary refusals (403 `canary`, 502 `canary_reply`), have a quota of their own, as large, so a flood of 401s can't hide a key replay or an exfiltration attempt ([#97](https://github.com/dbabi/agent-gateway/issues/97), [Configuration](Configuration.md#records-on-a-sessions-sockets)).
 
 The agent's auth headers never go to the vendor, and the canary scan skips them: they always hold the session key.
 
@@ -690,7 +690,7 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 | `session_add` | The admin socket adds a new session. A repeated add writes none. | `session`, `ttl_s`, `uid` (the caller's) |
 | `session_revoke` | The admin socket revokes a live session. | `session`, `uid` |
 | `session_expire` | The sweep ends a session whose TTL ran out. | `session` |
-| `suppressed` | Each second in which a session's sockets had refusals, or `wrong_session` alerts, past their quota ([#97](https://github.com/dbabi/agent-gateway/issues/97)), and at a revoke, a TTL's end or the stop | `socket`, `n` (how many records were not written), and `reason` `wrong_session` for alerts |
+| `suppressed` | Each second in which a session's sockets had refusals, or alerts (`wrong_session` alerts and canary refusals), past their quota ([#97](https://github.com/dbabi/agent-gateway/issues/97)), and at a revoke, a TTL's end or the stop | `socket`, `n` (how many records were not written), and `of` `alerts` for the alerts' quota |
 | `audit_redacted` | A record held a forbidden value. | `of`: the `type` of the record it replaced |
 
 `endpoint` is the vendor's own path, such as `/v1/messages`.
