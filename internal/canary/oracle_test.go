@@ -1,7 +1,10 @@
 // The canary scanner before #10, kept as the oracle that FuzzOracle checks the one-pass scanner against. It is
-// internal/canary/canary.go at c945bf7, verbatim but for this comment, the package clause and the imports, and less
-// Prefix, Mint and the constants only Mint uses. It is in the external test package, so its names are its own. That
-// file was adapted from agentbox internal/canary (github.com/dbabi/agentbox, Apache-2.0, same owner).
+// internal/canary/canary.go at c945bf7, verbatim but for this comment, the package clause and the imports, less
+// Prefix, Mint and the constants only Mint uses, and for one fix that canary.go has too: the hex view's tail keeps one
+// byte more, for the 0 that a 0x prefix drops when a write or a 64 KiB piece ends between the 0 and the x. Without it,
+// that tail was one digit short of the hex after the drop, and a 0x before the last digit hid the value. It is in the
+// external test package, so its names are its own. That file was adapted from agentbox internal/canary
+// (github.com/dbabi/agentbox, Apache-2.0, same owner).
 package canary_test
 
 import (
@@ -371,7 +374,11 @@ func (s *Scanner) write(p []byte) {
 				s.hit = true
 			}
 		}
-		if keep := s.max - 1 + s.lines[i].part; len(h) > keep {
+		keep := s.max - 1 + s.lines[i].part
+		if v.hex {
+			keep++ // not in c945bf7: see the top of this file
+		}
+		if len(h) > keep {
 			h = append(h[:0:0], h[len(h)-keep:]...)
 		}
 		s.tails[i] = h

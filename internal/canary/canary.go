@@ -370,15 +370,15 @@ func (f *finder) build() {
 	}
 }
 
-// find marks the canaries with a needle in view v's bytes h that ends past from: what h holds before from, it held
-// when it was searched last. A needle counts only where its canary's own tail in v began, or after.
-func (f *finder) find(h []byte, from, v int, s *Set) {
+// find marks the canaries with a needle in h that ends past from: what h holds before from, it held when it was
+// searched last.
+func (f *finder) find(h []byte, from int, s *Set) {
 	lo := max(0, from-f.long+1)
 	if f.grams == nil {
 		if f.read += len(h) - lo; f.read <= direct {
 			for i, n := range f.needles {
-				if sc := &s.scans[f.owner[i]]; !sc.hit && bytes.Contains(h[max(lo, sc.off[v]):], n) {
-					s.found(f.owner[i])
+				if o := f.owner[i]; !s.hits[o] && bytes.Contains(h[lo:], n) {
+					s.found(o)
 				}
 			}
 			return
@@ -390,7 +390,7 @@ func (f *finder) find(h []byte, from, v int, s *Set) {
 		b := f.bucket(g)
 		for _, e := range f.grams[f.start[b]:f.start[b+1]] {
 			n, o := f.needles[e.needle], f.owner[e.needle]
-			if at := i - int(e.off); e.bytes == g && at >= s.scans[o].off[v] && at+len(n) <= len(h) && bytes.Equal(h[at:at+len(n)], n) {
+			if at := i - int(e.off); e.bytes == g && at >= 0 && at+len(n) <= len(h) && bytes.Equal(h[at:at+len(n)], n) {
 				s.found(o)
 			}
 		}
@@ -400,13 +400,13 @@ func (f *finder) find(h []byte, from, v int, s *Set) {
 // Set looks for several canaries in a stream of writes, with bounded memory. One pass over each write feeds every
 // view, and each view's bytes are searched once for every canary's forms. Each view keeps a tail of what it kept, one
 // byte short of the longest needle (the hex of the longest canary), so a match across writes is found. The dump view
-// also keeps the digits it may still drop (dumpPart). A shorter canary is still found only in the tail it would keep
-// alone, one byte short of its own hex, so a Set finds exactly what a scanner for each canary finds: a longer tail
-// would find a hex form whose 0x prefix a write splits, where that canary's own tail lost the 0 and held one digit too
-// few until it filled again. Hit names the slot of the first canary found, never its value.
+// also keeps the digits it may still drop (dumpPart), and the hex view a byte more for the 0 that a 0x prefix drops
+// when a write, or a 64 KiB piece of one, ends between the 0 and the x. So no drop cuts into what a needle needs, and
+// a shorter canary is found exactly where a scanner of its own finds it. Hit names the slot of the first canary found,
+// never its value.
 type Set struct {
 	names []string
-	scans []scan          // one for each valid canary, in names' order
+	hits  []bool          // one for each valid canary, in names' order
 	finds [nForms]*finder // every canary's forms
 	views [nViews][]byte  // what each view kept: the last write's tail, then the current write's
 	num   line            // the numbered view's place in the current line
@@ -414,14 +414,6 @@ type Set struct {
 	prev  byte            // the last byte written, for a 0x prefix that spans writes
 	keep  int             // a tail's length
 	left  int             // the canaries not found yet
-}
-
-// scan is one canary's part of a Set: keep is the tail it would keep alone, and off[v] how many of view v's bytes come
-// before that tail. Each view's bytes past off[v] are what that view held for the canary alone.
-type scan struct {
-	hit  bool
-	keep int
-	off  [nViews]int
 }
 
 // NewSet returns a Set over the valid values; names[i] is the slot name of values[i] that Hit reports.
@@ -438,7 +430,7 @@ func NewSet(names, values []string) *Set {
 }
 
 func (s *Set) init(values []string) {
-	s.scans, s.left = make([]scan, len(values)), len(values)
+	s.hits, s.left = make([]bool, len(values)), len(values)
 	if len(values) == 0 {
 		return
 	}
@@ -448,10 +440,9 @@ func (s *Set) init(values []string) {
 		for f, ns := range forms(v) {
 			for _, n := range ns {
 				needles[f], owner[f] = append(needles[f], n), append(owner[f], i)
-				s.scans[i].keep = max(s.scans[i].keep, len(n)-1)
+				s.keep = max(s.keep, len(n)-1)
 			}
 		}
-		s.keep = max(s.keep, s.scans[i].keep)
 	}
 	for f := range s.finds {
 		s.finds[f] = newFinder(needles[f], owner[f])
@@ -459,8 +450,8 @@ func (s *Set) init(values []string) {
 }
 
 func (s *Set) found(i int) {
-	if !s.scans[i].hit {
-		s.scans[i].hit = true
+	if !s.hits[i] {
+		s.hits[i] = true
 		s.left--
 	}
 }
@@ -547,18 +538,14 @@ func (s *Set) write(p []byte) {
 	s.views = [nViews][]byte{raw[:nr], num[:nn], dump, b64[:n6], hx[:nh]}
 	for i, v := range s.views {
 		if i != numberedView || !same {
-			s.finds[formOf[i]].find(v, from[i], i, s)
+			s.finds[formOf[i]].find(v, from[i], s)
 		}
-		part := 0
-		if i == dumpedView {
-			part = s.dump.part // the digits it may still drop
-		}
-		keep := s.keep + part
-		for j := range s.scans {
-			// the shared tail, less the tail this canary would keep of what it held alone: a drop that cut into its
-			// own tail keeps it short until it fills again
-			sc := &s.scans[j]
-			sc.off[i] = min(len(v), keep) - min(len(v)-sc.off[i], sc.keep+part)
+		keep := s.keep
+		switch i {
+		case dumpedView:
+			keep += s.dump.part // the digits it may still drop
+		case hexView:
+			keep++ // a 0 at the end, which an x next drops as a 0x prefix, still leaves a needle less one byte
 		}
 		if len(v) > keep {
 			s.views[i] = v[:copy(v, v[len(v)-keep:])]
@@ -569,8 +556,8 @@ func (s *Set) write(p []byte) {
 
 // Hit is the slot name of the first canary found so far, or "".
 func (s *Set) Hit() string {
-	for i, sc := range s.scans {
-		if sc.hit {
+	for i, hit := range s.hits {
+		if hit {
 			return s.names[i]
 		}
 	}
@@ -583,10 +570,8 @@ func (s *Set) Reset() {
 		s.views[i] = s.views[i][:0]
 	}
 	s.num, s.dump, s.prev = line{}, line{}, 0 // the line views' places: digits held back are no longer in the tails
-	for i := range s.scans {
-		s.scans[i].hit, s.scans[i].off = false, [nViews]int{}
-	}
-	s.left = len(s.scans)
+	clear(s.hits)
+	s.left = len(s.hits)
 }
 
 // Scanner looks for one canary: a Set of one, whose Hit is whether it was found.

@@ -292,8 +292,9 @@ Each view drops the bytes outside its alphabet. A table gives each byte's class,
 The numbered and hex dump views move their place in the line only at a newline, a `:` or a `|`, and read every byte only while they are at a line's start or in a dump.
 From one write to the next, each view keeps a tail of the bytes left, and every canary shares it.
 Each tail is one byte shorter than the longest pattern: the hex form of the longest canary, which is twice its length.
-A shorter canary is found only in the part of the tail it would keep alone, so a Set finds exactly what one scanner for each canary finds.
+The hex view's tail is one byte longer, for a `0x` before a value's last digit that a write or a 64 KiB piece cuts between the `0` and the `x`: the `x` drops that `0` from the tail, which still holds the rest of the value.
 The hex dump view's tail also holds the digits it may still drop as an `xxd -e` group.
+So no drop cuts a pattern short, and a Set finds exactly what one scanner for each canary finds.
 So a canary split across two writes is still found.
 The scanner reads in 64 KiB pieces, so a large body costs about as much memory as a small one.
 Each view's bytes are then searched once for every canary's patterns. Every pattern is at least 24 bytes long, so the search reads an 8-byte gram every 17 to 64 bytes and looks it up in a table of each pattern's grams at the offsets such a read can land on. Only a pattern whose gram is there is compared in full.

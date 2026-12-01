@@ -99,8 +99,8 @@ func FuzzOracle(f *testing.F) {
 	f.Add([]byte(d[:30]+"\n7:"+d[30:len(d)-2]+"\n12:"), len(d)+3, "")
 	f.Add([]byte(canary.XXDE([]byte(d+"\n"), 4)), 40, d)
 	// a hex form with a 0x before its last digit, cut between the 0 and the x, and in 1-byte writes (cut 7), where the
-	// x is a write of its own: the canary's own tail has lost the 0 and holds one digit too few, so a Set must not find
-	// it with the longer tail another canary needs
+	// x is a write of its own: the x drops the 0 from the hex view's tail, which keeps a byte more for it, so the value
+	// is found alone and next to a longer canary, whose longer tail found it when a canary's own tail did not
 	for _, c := range []string{oracleDecoy, oracleKey} {
 		h := hex.EncodeToString([]byte(c))
 		for _, cut := range []int{len(h), 7} {

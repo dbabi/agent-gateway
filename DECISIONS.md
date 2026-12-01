@@ -297,29 +297,33 @@ Each decision, and why. Newest last.
     base64 forms, the hex). A session with a decoy did all that twice for each of a request body's three forms (as
     sent, and JSON-unescaped once and twice).
     Now a `canary.Set` reads each write once: a table gives each byte's class, and one loop appends the byte to each of
-    the raw, numbered, base64 and hex views that keeps it. The line views move their place only at a newline, a `:` or
-    a `|`, and read every byte only while one is at a line's start or in a dump. All the canaries share the views and
-    their tails, one byte short of the longest pattern. Each view's bytes are then searched once for every canary's
-    patterns: each is at least 24 bytes long, so the search reads an 8-byte gram every 17 to 64 bytes, looks it up in a
-    table of each pattern's grams at the offsets such a read can land on, and compares a pattern in full only where its
-    gram is. Until it has searched 1 KiB, a Set searches pattern by pattern, so the scan of a header value, which the
-    reply check runs with a fresh scanner for each, builds no table. The gateway now `Reset`s one Set between a
-    request's forms, and between a buffered reply's, where it made a new one for each. Once a Set's buffers have grown,
-    a write allocates nothing (`TestSetOnePass`; before, a 255 KiB write allocated 176 times with one canary and 2816
-    with 16: `results/canary/one-pass/before.txt`). The views, the 64 KiB pieces and the points at which a write is
-    searched are the old scanner's, and each canary is found only in the part of the shared tail it would keep alone,
-    so a Set finds exactly what a scanner for each canary found, even a value whose last digits a line number or an
-    `xxd -e` group could still drop after the write. With the longest canary's tail for all, a Set found more: a
-    shorter canary's hex with a `0x` before its last digit, cut by a write between the `0` and the `x`. That canary's
-    own scanner lost the `0` from its tail at the `x`, and held one digit too few until its tail filled again, so a Set
-    keeps, for each canary and view, where that canary's own tail starts, from write to write. Four seeds pin it, cut
-    there and written a byte at a time, and fail without it (`results/canary/one-pass/shared-tail.txt`). The old
-    scanner is kept as the oracle (`internal/canary/oracle_test.go`): `FuzzOracle` checks each canary against it,
-    alone and in a Set, in one write, in two and in writes of 1 to 7 bytes, and `TestOracleLarge` across a 64 KiB
-    boundary. It ran for 3 minutes on every core, 1.38 million inputs, with no difference
-    (`results/canary/one-pass/fuzz.txt`). Limit, as before: a canary's own scanner misses that hex form too, alone or
-    as the longest in a Set, though one write finds it; a tail one byte longer in the hex view would find it, and this
-    change keeps what the scanner found.
+    the raw, numbered, base64 and hex views that keeps it. The line views move their place only at a newline, a `:` or a
+    `|`, and read every byte only while one is at a line's start or in a dump. All the canaries share the views and
+    their tails, one byte short of the longest pattern, and in the hex view as long as it (below). Each view's bytes are
+    then searched once for every canary's patterns: each is at least 24 bytes long, so the search reads an 8-byte gram
+    every 17 to 64 bytes, looks it up in a table of each pattern's grams at the offsets such a read can land on, and
+    compares a pattern in full only where its gram is. Until it has searched 1 KiB, a Set searches pattern by pattern,
+    so the scan of a header value, which the reply check runs with a fresh scanner for each, builds no table. The
+    gateway now `Reset`s one Set between a request's forms, and between a buffered reply's, where it made a new one for
+    each: `TestScanReset` checks that `Reset` forgets each line view's place, a text column that a `|` left open too.
+    Once a Set's buffers have grown, a write allocates nothing (`TestSetOnePass`; before, a 255 KiB write allocated 176
+    times with one canary and 2816 with 16: `results/canary/one-pass/before.txt`). The views, the 64 KiB pieces and the
+    points at which a write is searched are the old scanner's, so a Set finds what a scanner for each canary found, even
+    a value whose last digits a line number or an `xxd -e` group could still drop after the write, and one form more: a
+    value's hex with a `0x` before its last digit, cut between the `0` and the `x` by a write or by a 64 KiB piece of
+    one. The `x` drops the `0` from a tail one byte short of the hex, which then held one digit too few, so the old
+    scanner missed it. A piece needs no second write: the canary scan reads a request body in one, and the agent picks
+    the offset, so a body with no backslash, which gets no unescaped forms, and the `0` at offset 65535 took the session
+    key's hex to the vendor, on origin/main 6e5aaa8 too. Now the hex view keeps one byte more, for that `0`
+    (`TestScanStream`, `TestScanLarge` and `TestRequestCanary` fail without it: `results/canary/one-pass/hex-tail.txt`).
+    No other drop cuts a pattern short: a line number is at most 11 bytes, and the numbered view looks for the raw
+    value, half as long as the hex its tail is kept for, while the dump view's tail also holds the digits it may drop.
+    So one tail for all the canaries finds what each canary's own would. Before the byte it found more: the longest
+    canary's tail held a shorter canary's hex after that drop, where the shorter one's own tail did not, and 4
+    `FuzzOracle` seeds pin it (`results/canary/one-pass/shared-tail.txt`). The old scanner, with the byte added, is kept
+    as the oracle (`internal/canary/oracle_test.go`): `FuzzOracle` checks each canary against it, alone and in a Set, in
+    one write, in two and in writes of 1 to 7 bytes, and `TestOracleLarge` across a 64 KiB boundary. It ran for 3
+    minutes on every core, 3.26 million inputs, with no difference (`results/canary/one-pass/fuzz.txt`).
     On a host shared with other agents' builds and VMs, at load average 57 to 69, `scripts/bench.sh` ran the request
     checks of the 16 MiB body at 8.4 to 11.9 MB/s before (origin/main 6e5aaa8,
     `results/bench/gateway-20261201T031103Z.txt`) and at 28.7 to 49.8 MB/s after
