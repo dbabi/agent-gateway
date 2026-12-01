@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,6 +43,10 @@ type File struct {
 	// whose uid is in AdminUIDs. With it, listen and sessions may be empty.
 	AdminListen string   `json:"admin_listen"`
 	AdminUIDs   []uint32 `json:"admin_uids"`
+	// SessionDir holds two sockets for each session the admin socket adds, <session_dir>/<name>/gw.sock and proxy.sock,
+	// which take only that session's key, from peers whose uid is in RelayUIDs (#82).
+	SessionDir string   `json:"session_dir"`
+	RelayUIDs  []uint32 `json:"relay_uids"`
 	// AuditMaxBytes caps one audit file, and AuditKeep counts the old files kept (#85). Both 0: no rotation.
 	AuditMaxBytes int64 `json:"audit_max_bytes"`
 	AuditKeep     int   `json:"audit_keep"`
@@ -77,10 +82,12 @@ type Caps struct {
 	MaxReplyBytes   int64 `json:"max_reply_bytes"`
 	MaxBodies       int   `json:"max_bodies"`
 	BodyTimeoutSec  int   `json:"body_timeout_s"`
-	MaxConns        int   `json:"max_conns"`        // per listener, model API and proxy each
+	MaxConns        int   `json:"max_conns"`        // per listener, model API and proxy each, and each session socket
 	SessionRequests int   `json:"session_requests"` // in-flight model requests per session
 	SessionConns    int   `json:"session_conns"`    // proxy tunnels per session
 	ProxyIdleSec    int   `json:"proxy_idle_s"`
+	// SessionSocketsConns caps the connections across every session socket together.
+	SessionSocketsConns int `json:"session_sockets_conns"`
 }
 
 // Proxy is the CONNECT proxy's allowlist.
@@ -118,8 +125,15 @@ type Config struct {
 	TestHosts           map[string][]netip.Addr
 	AdminListen         string // the admin socket's path, or "" for none
 	AdminUIDs           []uint32
+	SessionDir          string // the session sockets' directory, or "" for none
+	RelayUIDs           []uint32
+	SocketsConns        int // the cap across every session socket
 	Warnings            []string
 }
+
+// maxSessionDir keeps <session_dir>/<name>/proxy.sock, with a name of 48 bytes, within a Unix socket's path on macOS:
+// 103 bytes (104 with its NUL). Linux allows 107.
+const maxSessionDir = 103 - len("/") - 48 - len("/proxy.sock")
 
 // DefaultBase are the vendors' API base URLs.
 var DefaultBase = map[string]string{"anthropic": "https://api.anthropic.com", "openai": "https://api.openai.com"}
@@ -162,6 +176,21 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 		}
 		c.AdminListen, c.AdminUIDs = l[0].Addr, f.AdminUIDs
 	}
+	switch p := f.SessionDir; {
+	case p == "" && len(f.RelayUIDs) > 0:
+		return nil, errors.New("config: relay_uids: only with session_dir")
+	case p == "":
+	case c.AdminListen == "":
+		return nil, errors.New("config: session_dir: needs admin_listen: only a session added there gets sockets")
+	case !filepath.IsAbs(p) || filepath.Clean(p) != p:
+		return nil, fmt.Errorf("config: session_dir: %q: want a clean absolute path", p)
+	case len(p) > maxSessionDir:
+		return nil, fmt.Errorf("config: session_dir: %q: at most %d bytes, so <session_dir>/<name>/proxy.sock fits a Unix socket path", p, maxSessionDir)
+	case len(f.RelayUIDs) == 0: // no default uid: a missing list fails closed
+		return nil, errors.New("config: relay_uids: at least one uid is required with session_dir")
+	default:
+		c.SessionDir, c.RelayUIDs = p, f.RelayUIDs
+	}
 	if len(f.Listen) == 0 && c.AdminListen == "" {
 		return nil, errors.New("config: listen: at least one listener is required")
 	}
@@ -170,6 +199,9 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 	}
 	if c.ProxyListen, err = listeners("proxy_listen", f.ProxyListen); err != nil {
 		return nil, err
+	}
+	if c.SessionDir != "" && len(c.Listen)+len(c.ProxyListen) > 0 {
+		c.Warnings = append(c.Warnings, "session_dir with listen or proxy_listen: a session added over the admin socket is also taken on those listeners, by its key alone")
 	}
 	c.SocketMode = 0o600
 	if f.SocketMode != "" {
@@ -247,6 +279,7 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 		{"max_bodies", int64(cp.MaxBodies), 1 << 20}, {"body_timeout_s", int64(cp.BodyTimeoutSec), 86400},
 		{"max_conns", int64(cp.MaxConns), 1 << 20}, {"session_requests", int64(cp.SessionRequests), 1 << 20},
 		{"session_conns", int64(cp.SessionConns), 1 << 20}, {"proxy_idle_s", int64(cp.ProxyIdleSec), 86400},
+		{"session_sockets_conns", int64(cp.SessionSocketsConns), 1 << 20},
 	} {
 		if k.v < 0 || k.v > k.most {
 			return nil, fmt.Errorf("config: caps.%s: %d: want 0 (the default) to %d", k.name, k.v, k.most)
@@ -260,8 +293,9 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 		caps.BodyTimeout = time.Duration(cp.BodyTimeoutSec) * time.Second
 	}
 	c.Caps = caps
-	c.MaxConns, c.ProxyIdle = 64, 5*time.Minute
+	c.MaxConns, c.ProxyIdle, c.SocketsConns = 64, 5*time.Minute, 512 // 512: warmpool's relay's total
 	setInt(&c.MaxConns, cp.MaxConns)
+	setInt(&c.SocketsConns, cp.SessionSocketsConns)
 	if cp.ProxyIdleSec > 0 {
 		c.ProxyIdle = time.Duration(cp.ProxyIdleSec) * time.Second
 	}

@@ -61,7 +61,7 @@ The first step that fails answers the agent, and the vendor gets nothing.
 |---|---|---|---|
 | 1 | [Connection cap](#1-connection-cap) | `limit` in `cmd/agent-gateway/main.go` | none: the connection waits |
 | 2 | [Route](#2-route) | `Server.serve`, `schema.Endpoints` | 404 `endpoint` |
-| 3 | [Session](#3-session) | `clientKey`, `session.Store.Find` | 401 `session` |
+| 3 | [Session](#3-session) | `clientKey`, `session.Store.Find`, and `session.Store.Owner` on a session's own socket | 401 `session`, 403 `wrong_session` |
 | 4 | [Slots](#4-slots) | `Session.TryLLM`, then a body slot | 429 `session_requests`, 503 `body_slots` |
 | 5 | [Body caps](#5-body-caps) | `Server.readBody` | 413 `body_bytes` or `decoded_bytes`, 408 `read_timeout`, 400 `field` |
 | 6 | [Schema](#6-schema) | `schema.Validate` | 400 or 403, with a `what` for each check |
@@ -109,7 +109,7 @@ For an OpenAI request with the `web_search` server tool, the body is:
 |---|---|---|
 | 400 | `invalid_request_error` | `field` with the vendor's wording, `beta_header` |
 | 401 | `authentication_error` | `session` |
-| 403 | `permission_error` | `canary`, `url_field`, `server_tool`, `tool_type`, `block_type`, `source_type`, `model`, `max_tokens`, and `field` with no wording |
+| 403 | `permission_error` | `wrong_session`, `canary`, `url_field`, `server_tool`, `tool_type`, `block_type`, `source_type`, `model`, `max_tokens`, and `field` with no wording |
 | 404 | `not_found_error` | `endpoint` |
 | 408 | `timeout_error` | `read_timeout` |
 | 413 | `request_too_large` | `body_bytes`, `decoded_bytes` |
@@ -135,6 +135,12 @@ A socket file already at the path is replaced only if a dial to it is refused, s
 
 In a container with `--network none`, `agent-gateway forward` relays a loopback port to the socket, byte for byte.
 The [Docker quickstart](../../README.md#quickstart-next-to-docker) uses it.
+
+A session's own sockets ([session sockets](Configuration.md#session-sockets-session_dir-and-relay_uids), [#82](https://github.com/dbabi/agent-gateway/issues/82)) are listeners too. `sockets.go` in `cmd/agent-gateway` serves them.
+`sockets.ensure` binds a session's `gw.sock` and `proxy.sock` at its add, mode 0600, in a 0700 dir that `checkDir` checks. Every bind after start runs under one lock, so no two change the umask at once.
+Each socket's listener, a `peered`, hands a connection on only when its `SO_PEERCRED` uid is in `relay_uids`, and closes any other one with no byte back.
+It takes a slot of the socket's own `caps.max_conns` first, before the accept, as `limit` does. Then, once a connection has come and its peer passed, it takes a slot of `caps.session_sockets_conns`, the cap across every session socket. Taken before the accept, each idle socket would hold a shared slot, and enough idle sockets would hold them all.
+`gw.sock`'s HTTP server has keep-alives off, so it serves one request per connection and sends `Connection: close`.
 
 An accept error, such as too many open files (EMFILE), does not stop a listener. The proxy and `forward` try again after a pause that doubles from 5 ms to 1 s (`egress.Accept`), on any error but a closed listener. The HTTP server does the same for EMFILE and the other errors that Go calls temporary.
 A listener that still stops takes no other with it. `serve` logs it and goes on until a signal comes or the last listener stops, then returns the error, so the process exits non-zero.
@@ -182,6 +188,13 @@ The [admin socket](Configuration.md#the-admin-socket) adds and revokes sessions 
 - `Store.Revoke` ends an added session at once. A config session can't be revoked.
 - A session added with a TTL is refused from the moment it runs out. Once a second, `Store.Sweep` ends it, and `serve` writes a `session_expire` record.
 - An ended session leaves a tomb for `session.TombTTL`, an hour, and at most `session.MaxTombs`, 128, are kept. While a tomb lasts, its values stay taken: an add that uses one gets `is used twice`. When `Sweep` drops a tomb, it returns the tomb's values, and `serve` stops forbidding them in the audit log.
+
+On a session's own socket ([#82](https://github.com/dbabi/agent-gateway/issues/82)), `Server.SessionHandler` serves the route, bound to that session:
+
+- The key must find that session, live. Then the request goes on as on a shared listener.
+- Otherwise `session.Store.Owner` looks the value up among every live and tombstoned session's key and canaries. If another session holds it, the request gets 403 `wrong_session`, and `wrongSession` writes an `alert` record with `socket`, `owner` and `live`. The 403 names no session.
+- Any other value gets 401 `session`: a real key, an unknown one, the bound session's own decoy, and its own key once it has ended.
+- Both refusals are made before a session is known, so their records carry `socket` and no `session`, under the quota of 10 a second. The alert is never under it.
 
 The agent's auth headers never go to the vendor, and the canary scan skips them: they always hold the session key.
 
@@ -500,7 +513,7 @@ With no `proxy_listen` in the config, there is no proxy.
 | # | Step | Function | Refusal: status and `code` |
 |---|---|---|---|
 | 1 | Request head: one request, at most 16 KiB, within 5 s. At most `caps.max_conns` connections wait for theirs at once (default 64): a new one closes the one that has waited longest. | `Proxy.ServeConn`, `awaitHead` | none: the connection closes |
-| 2 | [Auth](#auth) | `proxyKey`, `session.Store.Find` | 407 `proxy_auth` |
+| 2 | [Auth](#auth) | `proxyKey`, `session.Store.Find`, and `session.Store.Owner` on a session's own socket | 407 `proxy_auth`, 403 `wrong_session` |
 | 3 | Connection cap: `caps.max_conns` connections whose session key checked out, across the proxy's listeners (default 64). With `require_session: false`, as many again for connections with no key. | `Proxy.ServeConn` | 503 `too_many_conns` |
 | 4 | Method: CONNECT only | `Proxy.ServeConn` | 405 `plain_http` |
 | 5 | [Target](#allowlist-and-vendor-refusal) | `ParseEntry` | 403 `not_allowlisted` |
@@ -541,6 +554,10 @@ So connections with no key can't starve a session of tunnels. The sessions share
 Then any local process that can reach the socket can use the proxy, with no tunnel cap per session.
 Such a connection takes its slot once its head is read, from `caps.max_conns` more that only these connections share. So one process can hold all of those, but none of the sessions'.
 agent-gateway prints a warning at start when it is set.
+
+On a session's own `proxy.sock` ([#82](https://github.com/dbabi/agent-gateway/issues/82)), `Proxy.ServeSession` binds each connection to that session.
+Its key must find that session, live, whatever `require_session` says. A key or canary of another session, live or in its tomb, gets 403 `wrong_session` and an `alert` record; any other key, or none, gets 407 `proxy_auth`. `refuseSocket` writes both refusals' records, with `socket` and an empty `session`.
+The session sockets have a `Proxy` of their own, whose `max_conns` is `caps.session_sockets_conns`, so their tunnels take none of the shared proxy's slots.
 
 ### Allowlist and vendor refusal
 
@@ -662,10 +679,10 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 |---|---|---|
 | `start` | `serve` starts | `version`, `listeners`, `proxy_listeners`, `admin` (whether the admin socket is on) |
 | `stop` | `serve` stops | none |
-| `llm` | The gateway allows or refuses a request. | `id`, `decision`. Allow: `session`, `vendor`, `endpoint`, `model`, `stream`, `server_tools`, `body.sha256`, `body.len`. Refusal: `status`, `what`, `vendor`, and when known `endpoint`, `session`, `ptr`, `name`. Refusals before the session check past 10 a second: only `decision` and `suppressed`, their count, with no `id`. |
+| `llm` | The gateway allows or refuses a request. | `id`, `decision`. Allow: `session`, `vendor`, `endpoint`, `model`, `stream`, `server_tools`, `body.sha256`, `body.len`. Refusal: `status`, `what`, `vendor`, and when known `endpoint`, `session`, `ptr`, `name`, and `socket` on a session's own socket. Refusals before the session check past 10 a second: only `decision` and `suppressed`, their count, with no `id`. |
 | `llm_end` | The vendor's reply ends. | `id`, `session`, `status` (the vendor's), `outcome`, `bytes` (what reached the agent), `ms` |
-| `alert` | A reply is refused or cut for the real key or a canary, or a stream for its size or an event's, or for an event that reads as two texts. | `id`, `session`, `reason` (`reflect`, `canary_reply`, `reply_bytes`, `event_bytes` or `event_lines`), `where` (`header`, `body` or `stream`) |
-| `connect` | The proxy allows or refuses a CONNECT. A tunnel refused at a ClientHello gets a second one, a refusal with `code` `sni_mismatch`, after its allow record. | `decision`, `session` (empty with no session key). Allow: `entry`, `addr`. Refusal: `code`, and when known `entry`, `what`. |
+| `alert` | A reply is refused or cut for the real key or a canary, or a stream for its size or an event's, or for an event that reads as two texts. Also a request on a session's own socket with another session's key or canary. | `id`, `session`, `reason` (`reflect`, `canary_reply`, `reply_bytes`, `event_bytes` or `event_lines`), `where` (`header`, `body` or `stream`). For a request on a session's own socket: `reason` `wrong_session`, `where` (`gw.sock`, with `id`, or `proxy.sock`), `socket` (its session), `owner` (the session that holds the value) and `live`, and no `session`. |
+| `connect` | The proxy allows or refuses a CONNECT. A tunnel refused at a ClientHello gets a second one, a refusal with `code` `sni_mismatch`, after its allow record. | `decision`, `session` (empty with no session key). Allow: `entry`, `addr`. Refusal: `code`, and when known `entry`, `what`. A refusal of the key on a session's own socket: `socket`, and `session` empty. |
 | `connect_end` | A tunnel closes. A tunnel refused at a ClientHello has none. | `session`, `entry`, `up` and `down` (bytes), `ms` |
 | `session_add` | The admin socket adds a new session. A repeated add writes none. | `session`, `ttl_s`, `uid` (the caller's) |
 | `session_revoke` | The admin socket revokes a live session. | `session`, `uid` |
@@ -699,19 +716,20 @@ It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway (
 |---|---|---|
 | [cmd/agent-gateway/main.go](../../cmd/agent-gateway/main.go) | The binary: `serve`, `check`, `mint`, `forward` and `version` | `run`, `serve`, `bind`, `listenLoopback`, `limit`, `forward` |
 | [cmd/agent-gateway/admin.go](../../cmd/agent-gateway/admin.go) | The admin socket: its calls, its records and the sweep. `peerUID` is in `peer_linux.go`. | `admin.conn`, `admin.do`, `admin.sweep`, `peerUID` |
+| [cmd/agent-gateway/sockets.go](../../cmd/agent-gateway/sockets.go) | Each added session's own `gw.sock` and `proxy.sock`: made at its add, closed at its revoke or TTL, their peer check and caps | `sockets.ensure`, `sockets.prune`, `sockets.stop`, `peered`, `checkDir` |
 | [cmd/fake-upstream/main.go](../../cmd/fake-upstream/main.go) | The stand-in upstream for tests. It checks the injected key on every request. | `main` |
 | [internal/config/config.go](../../internal/config/config.go) | The config file: parse it, check every field, load the real keys | `Load`, `Parse`, `loadKey`, `listeners`, `VendorHosts` |
-| [internal/session/session.go](../../internal/session/session.go) | Sessions by session key, their slots, and the sessions added and ended at run time | `NewStore`, `Store.Find`, `Store.Add`, `Store.Revoke`, `Store.Sweep`, `Session.Scanner`, `Session.TryLLM`, `Session.TryConn`, `Session.Share` |
+| [internal/session/session.go](../../internal/session/session.go) | Sessions by session key, their slots, and the sessions added and ended at run time | `NewStore`, `Store.Find`, `Store.Owner`, `Store.Add`, `Store.Revoke`, `Store.Sweep`, `Session.Scanner`, `Session.TryLLM`, `Session.TryConn`, `Session.Share` |
 | [internal/schema/schema.go](../../internal/schema/schema.go) | The routes, the closed schemas and the beta list | `Endpoints`, `Validate`, `urlScan`, `CheckBetas`, `Betas` |
 | [internal/schema/policy.go](../../internal/schema/policy.go) | What a policy can open, and the model allowlist | `Policy`, `Families`, `DefaultModels` |
 | [internal/schema/json.go](../../internal/schema/json.go) | The JSON depth and value caps | `decodeLimited`, `walkJSON`, `MaxDepth`, `MaxValues` |
-| [internal/gateway/gateway.go](../../internal/gateway/gateway.go) | The request path and the reply relay | `Server.serve`, `readBody`, `requestCanary`, `deny`, `send`, `relay`, `alert`, `DefaultCaps` |
+| [internal/gateway/gateway.go](../../internal/gateway/gateway.go) | The request path and the reply relay | `Server.Handler`, `Server.SessionHandler`, `Server.serve`, `readBody`, `requestCanary`, `deny`, `send`, `relay`, `alert`, `wrongSession`, `DefaultCaps` |
 | [internal/gateway/reflect.go](../../internal/gateway/reflect.go) | The reflect matcher for the real key | `newMatcher`, `feed`, `rest`, `contains` |
 | [internal/gateway/views.go](../../internal/gateway/views.go) | The JSON-unescaped and SSE-joined views | `unescapeJSON`, `unescapedViews`, `sseText.feed`, `deltaText` |
 | [internal/canary/canary.go](../../internal/canary/canary.go) | Minting canaries, and scanning for them | `Mint`, `Valid`, `New`, `NewSet`, `Set.Hit` |
 | [internal/egress/check.go](../../internal/egress/check.go) | Address checks, the check of the box itself, and allowlist entries | `CheckAddr`, `Private4`, `Private6`, `hostCheck`, `ownAddrs`, `ParseDeny`, `ParseEntry` |
 | [internal/egress/dial.go](../../internal/egress/dial.go) | DNS in the process, and pinned dialing | `Dialer.Addrs`, `Dialer.Dial`, `Dialer.Transport` |
-| [internal/egress/proxy.go](../../internal/egress/proxy.go) | The CONNECT proxy | `Proxy.Serve`, `Proxy.ServeConn`, `proxyKey`, `tunnel`, `refuse` |
+| [internal/egress/proxy.go](../../internal/egress/proxy.go) | The CONNECT proxy | `Proxy.Serve`, `Proxy.ServeSession`, `Proxy.ServeConn`, `proxyKey`, `tunnel`, `refuse`, `refuseSocket` |
 | [internal/egress/hello.go](../../internal/egress/hello.go) | A tunnel's first record and its SNI, and whether the server asks for a retry. New code, not from agentbox. | `peekRecord`, `helloSNI`, `helloRetry`, `tlsReader` |
 | [internal/audit/audit.go](../../internal/audit/audit.go) | The audit log | `Open`, `Forbid`, `Unforbid`, `Write`, `ErrSecret` |
 | [scripts/](../../scripts/) | `check.sh`, `e2e-cli.sh`, `docker-quickstart.sh`, `bench.sh`, and the Lima VM config in `vm/` | |

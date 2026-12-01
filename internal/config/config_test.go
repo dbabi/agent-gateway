@@ -181,7 +181,8 @@ func TestCapOverflowRejected(t *testing.T) {
 	caps := `"caps":{"max_body_bytes":1024,"session_requests":2,"proxy_idle_s":9}`
 	for _, edit := range []string{`"max_reply_bytes":9223372036854775807`, `"body_timeout_s":9300000000`,
 		`"max_body_bytes":9223372036854775807`, `"proxy_idle_s":9300000000`, `"max_bodies":9223372036854775807`,
-		`"max_conns":9223372036854775807`, `"session_requests":9223372036854775807`, `"session_conns":9223372036854775807`} {
+		`"max_conns":9223372036854775807`, `"session_requests":9223372036854775807`, `"session_conns":9223372036854775807`,
+		`"session_sockets_conns":9223372036854775807`, `"session_sockets_conns":1048577`} {
 		b := strings.Replace(base(), caps, `"caps":{`+edit+`}`, 1)
 		if b == base() {
 			t.Fatal("the edit changed nothing")
@@ -191,14 +192,76 @@ func TestCapOverflowRejected(t *testing.T) {
 		}
 	}
 	most := `"caps":{"max_body_bytes":1073741824,"max_reply_bytes":1073741824,"max_bodies":1048576,"body_timeout_s":86400,
-		"max_conns":1048576,"session_requests":1048576,"session_conns":1048576,"proxy_idle_s":86400}`
+		"max_conns":1048576,"session_requests":1048576,"session_conns":1048576,"proxy_idle_s":86400,"session_sockets_conns":1048576}`
 	c, err := Parse([]byte(strings.Replace(base(), caps, most, 1)), env)
 	if err != nil {
 		t.Fatalf("each cap at its most: %v", err)
 	}
 	if c.Caps.MaxBody != 1<<30 || c.Caps.MaxReply != 1<<30 || c.Caps.MaxBodies != 1<<20 || c.Caps.BodyTimeout != 24*time.Hour ||
-		c.MaxConns != 1<<20 || c.ProxyIdle != 24*time.Hour {
-		t.Errorf("each cap at its most: %+v, max_conns %d, proxy_idle %v", c.Caps, c.MaxConns, c.ProxyIdle)
+		c.MaxConns != 1<<20 || c.ProxyIdle != 24*time.Hour || c.SocketsConns != 1<<20 {
+		t.Errorf("each cap at its most: %+v, max_conns %d, proxy_idle %v, session_sockets_conns %d", c.Caps, c.MaxConns, c.ProxyIdle, c.SocketsConns)
+	}
+}
+
+// Session sockets (#82): warmpool's own config (its docs/design/egress.md, 4.7, with key_env for its key file) parses,
+// with session_dir, relay_uids [0] and the cap across every session socket at its default, 512, and no warning. With
+// listen too, it warns that an added session is also taken there. A session_dir of 43 bytes passes. Each other misuse
+// of session_dir or relay_uids is refused with its own text.
+func TestParseSessionDir(t *testing.T) {
+	warmpool := `{
+	"admin_listen": "unix:/run/warmpool-gw/admin.sock",
+	"admin_uids": [0],
+	"session_dir": "/run/warmpool-gw/s",
+	"relay_uids": [0],
+	"audit_log": "/var/lib/warmpool-gw/audit.jsonl",
+	"audit_max_bytes": 67108864,
+	"audit_keep": 8,
+	"upstreams": {"anthropic": {"key_env": "A_KEY"}},
+	"proxy": {"allow": ["registry.npmjs.org:443", "proxy.golang.org:443", "sum.golang.org:443"]},
+	"caps": {"session_conns": 64},
+	"deny_prefixes": ["168.63.129.16/32"]
+}`
+	c, err := Parse([]byte(warmpool), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.SessionDir != "/run/warmpool-gw/s" || !slices.Equal(c.RelayUIDs, []uint32{0}) || c.SocketsConns != 512 || c.MaxConns != 64 ||
+		len(c.Listen)+len(c.ProxyListen) != 0 || len(c.Warnings) != 0 {
+		t.Errorf("warmpool's config: session_dir %q, relay_uids %v, session_sockets_conns %d, max_conns %d, %d listeners, warnings %v",
+			c.SessionDir, c.RelayUIDs, c.SocketsConns, c.MaxConns, len(c.Listen)+len(c.ProxyListen), c.Warnings)
+	}
+	c, err = Parse([]byte(strings.Replace(warmpool, `"admin_uids"`, `"listen": ["127.0.0.1:18120"], "admin_uids"`, 1)), env)
+	if err != nil || len(c.Warnings) != 1 || c.Warnings[0] != "session_dir with listen or proxy_listen: a session added over the admin socket is also taken on those listeners, by its key alone" {
+		t.Errorf("with listen: %v, warnings %v", err, c.Warnings)
+	}
+	d43, d44 := "/"+strings.Repeat("d", 42), "/"+strings.Repeat("d", 43)
+	if c, err := Parse([]byte(strings.Replace(warmpool, `"/run/warmpool-gw/s"`, `"`+d43+`"`, 1)), env); err != nil || c.SessionDir != d43 {
+		t.Errorf("a session_dir of 43 bytes: %v", err)
+	}
+	for name, tc := range map[string]struct{ old, new, want string }{
+		"no admin_listen": {`"admin_listen": "unix:/run/warmpool-gw/admin.sock",`, ``,
+			"config: session_dir: needs admin_listen: only a session added there gets sockets"},
+		"a relative session_dir": {`"/run/warmpool-gw/s"`, `"run/warmpool-gw/s"`,
+			`config: session_dir: "run/warmpool-gw/s": want a clean absolute path`},
+		"an unclean session_dir": {`"/run/warmpool-gw/s"`, `"/run/warmpool-gw/s/"`,
+			`config: session_dir: "/run/warmpool-gw/s/": want a clean absolute path`},
+		"a session_dir over 43 bytes": {`"/run/warmpool-gw/s"`, `"` + d44 + `"`,
+			`config: session_dir: "` + d44 + `": at most 43 bytes, so <session_dir>/<name>/proxy.sock fits a Unix socket path`},
+		"no relay_uids":                  {`"relay_uids": [0],`, ``, "config: relay_uids: at least one uid is required with session_dir"},
+		"empty relay_uids":               {`"relay_uids": [0]`, `"relay_uids": []`, "config: relay_uids: at least one uid is required with session_dir"},
+		"relay_uids without session_dir": {`"session_dir": "/run/warmpool-gw/s",`, ``, "config: relay_uids: only with session_dir"},
+		"a negative relay uid": {`"relay_uids": [0]`, `"relay_uids": [-1]`,
+			"config: json: cannot unmarshal number -1 into Go struct field File.relay_uids of type uint32"},
+		"a relay uid past 2^32-1": {`"relay_uids": [0]`, `"relay_uids": [4294967296]`,
+			"config: json: cannot unmarshal number 4294967296 into Go struct field File.relay_uids of type uint32"},
+	} {
+		b := strings.Replace(warmpool, tc.old, tc.new, 1)
+		if b == warmpool {
+			t.Fatalf("%s: the edit changed nothing", name)
+		}
+		if _, err := Parse([]byte(b), env); err == nil || err.Error() != tc.want {
+			t.Errorf("%s: %v, want %q", name, err, tc.want)
+		}
 	}
 }
 

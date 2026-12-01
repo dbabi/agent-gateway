@@ -74,19 +74,25 @@ func Accept(ln net.Listener) (net.Conn, error) {
 	}
 }
 
-// Serve accepts on ln until it is closed.
-func (p *Proxy) Serve(ln net.Listener) error {
+// Serve accepts on ln, a shared listener, until it is closed: the key of any live session is taken.
+func (p *Proxy) Serve(ln net.Listener) error { return p.ServeSession(ln, nil) }
+
+// ServeSession accepts on ln, ss's own socket (#82), until it is closed: only ss's key is taken, and only while ss is
+// live. Another session's key or canary, live or in its tomb, gets 403 wrong_session and an alert record. Any other
+// key, or none, gets 407 proxy_auth, whatever RequireSession says. With ss nil it is Serve.
+func (p *Proxy) ServeSession(ln net.Listener, ss *session.Session) error {
 	for {
 		c, err := Accept(ln)
 		if err != nil {
 			return err
 		}
-		go p.ServeConn(c)
+		go p.ServeConn(c, ss)
 	}
 }
 
-// ServeConn answers one connection: one request, then a tunnel or a refusal.
-func (p *Proxy) ServeConn(c net.Conn) {
+// ServeConn answers one connection: one request, then a tunnel or a refusal. bound is the session whose own socket c
+// came on, or nil.
+func (p *Proxy) ServeConn(c net.Conn, bound *session.Session) {
 	defer c.Close()
 	p.once.Do(func() {
 		n := max(p.MaxConns, 1)
@@ -101,7 +107,20 @@ func (p *Proxy) ServeConn(c net.Conn) {
 		return // no request, or a newer connection closed this one: nothing to answer
 	}
 	c.SetReadDeadline(time.Time{})
-	s := p.Sessions.Find(proxyKey(req.Header.Get("Proxy-Authorization")))
+	k := proxyKey(req.Header.Get("Proxy-Authorization"))
+	s := p.Sessions.Find(k)
+	if bound != nil && s != bound {
+		if owner, live, ok := p.Sessions.Owner(k); ok && owner != bound.Name {
+			// as from a template saved with another session's key; the 403 never names that session
+			log.Printf("ALERT proxy: wrong_session: a key or canary of session %s (live %v) on session %s's proxy.sock", owner, live, bound.Name)
+			p.Audit.Write(map[string]any{"type": "alert", "reason": "wrong_session", "where": "proxy.sock", "socket": bound.Name,
+				"owner": owner, "live": live})
+			p.refuseSocket(c, bound, 403, "wrong_session")
+			return
+		}
+		p.refuseSocket(c, bound, 407, "proxy_auth")
+		return
+	}
 	if s == nil && p.RequireSession {
 		p.refuse(c, nil, "", 407, "proxy_auth", "")
 		return
@@ -290,6 +309,18 @@ func (p *Proxy) refuse(c net.Conn, s *session.Session, entry string, status int,
 		rec["what"] = what
 	}
 	p.Audit.Write(rec)
+	answer(c, status, code, what)
+}
+
+// refuseSocket refuses a CONNECT on bound's own socket that does not carry bound's key, and audits it with the socket's
+// name and no session.
+func (p *Proxy) refuseSocket(c net.Conn, bound *session.Session, status int, code string) {
+	p.Audit.Write(map[string]any{"type": "connect", "decision": "deny", "session": "", "socket": bound.Name, "code": code})
+	answer(c, status, code, "")
+}
+
+// answer writes a refusal: an Agent-Gateway-Denial header, Proxy-Authenticate on a 407, and a JSON body.
+func answer(c net.Conn, status int, code, what string) {
 	body, _ := json.Marshal(map[string]any{"error": map[string]any{"type": "agent_gateway_denial", "code": code, "what": what,
 		"message": "agent-gateway proxy: " + strings.TrimSuffix(code+" "+what, " ")}})
 	h := "HTTP/1.1 " + strconv.Itoa(status) + " " + http.StatusText(status) + "\r\nAgent-Gateway-Denial: code=" + code

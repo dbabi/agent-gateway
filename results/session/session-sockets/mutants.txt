@@ -1,0 +1,196 @@
+# Mutants of the code #82's tests cover, each applied to a fresh copy of this branch's tree, then the test that
+# should catch it. Each diff is the branch's file (<) against the mutant (>). Lines the gateway logs are left out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 29.92 28.65 28.76
+
+## the gateway's bound check off: any live session's key works on a session's gw.sock
+# internal/gateway/gateway.go: 164c164
+# < 	if bound != nil && q.session != bound {
+# ---
+# > 	if false && bound != nil && q.session != bound {
+# go test -count=1 -run 'TestSessionSocket$' ./internal/gateway/
+--- FAIL: TestSessionSocket (0.02s)
+    gateway_test.go:928: a live session's key: 200  , "", x-should-retry ""; want 403 wrong_session permission_error, false
+    gateway_test.go:928: a live session's canary: 401 session authentication_error, "what=session id=gw_6e2009e61f1a3984", x-should-retry "false"; want 403 wrong_session permission_error, false
+    gateway_test.go:928: a revoked session's key: 401 session authentication_error, "what=session id=gw_d8f9573edff2f5d9", x-should-retry "false"; want 403 wrong_session permission_error, false
+    gateway_test.go:928: a config session's key: 200  , "", x-should-retry ""; want 403 wrong_session permission_error, false
+    gateway_test.go:928: a config session's canary: 401 session authentication_error, "what=session id=gw_df75c90c73501a20", x-should-retry "false"; want 403 wrong_session permission_error, false
+    gateway_test.go:973: the audit log: alerts [], want [{wp-bravo true} {wp-bravo true} {wp-charlie false} {s1 true} {s1 true}]; deny records map[session:7], want 5 wrong_session and 4 session
+    gateway_test.go:976: stderr: 0 ALERT lines, want 5, with the owner and the socket
+    gateway_test.go:985: a wrong_session past the quota: 0 alert records, want 6
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.300s
+FAIL
+
+## the proxy's bound check off: any live session's key works on a session's proxy.sock
+# internal/egress/proxy.go: 112c112
+# < 	if bound != nil && s != bound {
+# ---
+# > 	if false && bound != nil && s != bound {
+# go test -count=1 -run 'TestProxySessionSocket$' ./internal/egress/
+--- FAIL: TestProxySessionSocket (0.01s)
+    egress_test.go:545: require_session true, a live session's key: 200 "", body code ""; want 403 wrong_session
+    egress_test.go:545: require_session true, a live session's canary: 407 "code=proxy_auth", body code "proxy_auth"; want 403 wrong_session
+    egress_test.go:545: require_session true, a revoked session's key: 407 "code=proxy_auth", body code "proxy_auth"; want 403 wrong_session
+    egress_test.go:545: require_session true, a config session's key: 200 "", body code ""; want 403 wrong_session
+    egress_test.go:583: require_session true: alerts [], want [{wp-bravo true} {wp-bravo true} {wp-charlie false} {s1 true}]; deny records on the socket map[], want 4 wrong_session and 2 proxy_auth
+    egress_test.go:545: require_session false, a live session's key: 200 "", body code ""; want 403 wrong_session
+    egress_test.go:545: require_session false, a live session's canary: 200 "", body code ""; want 403 wrong_session
+    egress_test.go:545: require_session false, a revoked session's key: 200 "", body code ""; want 403 wrong_session
+    egress_test.go:545: require_session false, a config session's key: 200 "", body code ""; want 403 wrong_session
+    egress_test.go:545: require_session false, a minted key: 200 "", body code ""; want 407 proxy_auth
+    egress_test.go:549: require_session false, a minted key: no Proxy-Authenticate
+    egress_test.go:545: require_session false, no key: 200 "", body code ""; want 407 proxy_auth
+    egress_test.go:549: require_session false, no key: no Proxy-Authenticate
+    egress_test.go:583: require_session false: alerts [], want [{wp-bravo true} {wp-bravo true} {wp-charlie false} {s1 true}]; deny records on the socket map[], want 4 wrong_session and 2 proxy_auth
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.280s
+FAIL
+
+## the proxy's 407 left to RequireSession: with require_session false, an unknown key gets a tunnel on a session's proxy.sock
+# internal/egress/proxy.go: 121,122d120
+# < 		p.refuseSocket(c, bound, 407, "proxy_auth")
+# < 		return
+# go test -count=1 -run 'TestProxySessionSocket$' ./internal/egress/
+--- FAIL: TestProxySessionSocket (0.01s)
+    egress_test.go:583: require_session true: alerts [{wp-bravo true} {wp-bravo true} {wp-charlie false} {s1 true}], want [{wp-bravo true} {wp-bravo true} {wp-charlie false} {s1 true}]; deny records on the socket map[wrong_session:4], want 4 wrong_session and 2 proxy_auth
+    egress_test.go:545: require_session false, a minted key: 200 "", body code ""; want 407 proxy_auth
+    egress_test.go:549: require_session false, a minted key: no Proxy-Authenticate
+    egress_test.go:545: require_session false, no key: 200 "", body code ""; want 407 proxy_auth
+    egress_test.go:549: require_session false, no key: no Proxy-Authenticate
+    egress_test.go:583: require_session false: alerts [{wp-bravo true} {wp-bravo true} {wp-charlie false} {s1 true}], want [{wp-bravo true} {wp-bravo true} {wp-charlie false} {s1 true}]; deny records on the socket map[wrong_session:4], want 4 wrong_session and 2 proxy_auth
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.272s
+FAIL
+
+## the gateway's owner check dropped: the socket's own decoy, and its own key once revoked, get wrong_session
+# internal/gateway/gateway.go: 166c166
+# < 		if owner, live, ok := s.Sessions.Owner(k); ok && owner != bound.Name {
+# ---
+# > 		if owner, live, ok := s.Sessions.Owner(k); ok {
+# go test -count=1 -run 'TestSessionSocket$' ./internal/gateway/
+--- FAIL: TestSessionSocket (0.02s)
+    gateway_test.go:938: its own decoy on its socket: 403 wrong_session, want 401 session
+    gateway_test.go:948: its own key once revoked: 403 wrong_session, want 401 session, not wrong_session
+    gateway_test.go:973: the audit log: alerts [{wp-bravo true} {wp-bravo true} {wp-charlie false} {s1 true} {s1 true} {wp-alpha true} {wp-alpha false}], want [{wp-bravo true} {wp-bravo true} {wp-charlie false} {s1 true} {s1 true}]; deny records map[session:2 wrong_session:7], want 5 wrong_session and 4 session
+    gateway_test.go:976: stderr: 7 ALERT lines, want 5, with the owner and the socket
+    gateway_test.go:985: a wrong_session past the quota: 8 alert records, want 6
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.287s
+FAIL
+
+## close without closeAll: the revoke unlinks both sockets, but the connections they took stay open
+# cmd/agent-gateway/sockets.go: 54,55c54,55
+# < 	o.gw.closeAll()
+# < 	o.prox.closeAll()
+# ---
+# > 	o.gw.Close()
+# > 	o.prox.Close()
+# go test -count=1 -run 'TestSessionSockets$' ./cmd/agent-gateway/
+--- FAIL: TestSessionSockets (2.01s)
+    sockets_test.go:240: the revoke's ack, with a tunnel and a request open on wp-alpha's sockets, after 538µs
+    sockets_test.go:251: the tunnel after the revoke's ack: read unix ->/tmp/agent-gateway-test-2094705364/s/wp-alpha/proxy.sock: i/o timeout, want it closed
+    sockets_test.go:268: wp-ttl's sockets and dir gone 1.394s after its add with ttl_s 1
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	2.289s
+FAIL
+
+## keep-alives on: a session's gw.sock serves a second request on one connection
+# cmd/agent-gateway/sockets.go: 103d102
+# < 	srv.SetKeepAlivesEnabled(false)
+# go test -count=1 -run 'TestSessionSockets$' ./cmd/agent-gateway/
+--- FAIL: TestSessionSockets (2.03s)
+    sockets_test.go:178: after the first reply on one connection: 'H' <nil>, want EOF
+    sockets_test.go:240: the revoke's ack, with a tunnel and a request open on wp-alpha's sockets, after 967µs
+    sockets_test.go:268: wp-ttl's sockets and dir gone 1.904s after its add with ttl_s 1
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	2.366s
+FAIL
+
+## the peer check off: a peer outside relay_uids is served
+# cmd/agent-gateway/sockets.go: 202c202
+# < 		case !slices.Contains(l.uids, uid):
+# ---
+# > 		case false && !slices.Contains(l.uids, uid):
+# go test -count=1 -run 'TestSessionSockets$' ./cmd/agent-gateway/
+--- FAIL: TestSessionSockets (2.02s)
+    sockets_test.go:214: a peer outside relay_uids on gw.sock: 194 bytes back, <nil>; want the connection closed with none
+    sockets_test.go:214: a peer outside relay_uids on proxy.sock: 321 bytes back, <nil>; want the connection closed with none
+    sockets_test.go:240: the revoke's ack, with a tunnel and a request open on wp-alpha's sockets, after 788µs
+    sockets_test.go:268: wp-ttl's sockets and dir gone 1.895s after its add with ttl_s 1
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	3.627s
+FAIL
+
+## a private cap instead of the shared one: each socket gets its own session_sockets_conns
+# cmd/agent-gateway/sockets.go: 125c125
+# < 		all: s.all, done: make(chan struct{}), conns: map[*peeredConn]bool{}}, nil
+# ---
+# > 		all: make(chan struct{}, cap(s.all)), done: make(chan struct{}), conns: map[*peeredConn]bool{}}, nil
+# go test -count=1 -run 'TestLimitShared$' ./cmd/agent-gateway/
+--- FAIL: TestLimitShared (0.21s)
+    sockets_test.go:356: shared cap 1: a connection on the other socket was taken while one was held
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.474s
+FAIL
+
+## the shared slot taken before the accept, as limit takes its own: an idle socket holds one
+# cmd/agent-gateway/sockets.go: 190a191
+# > 	l.all <- struct{}{}
+# 207,213d207
+# < 			select {
+# < 			case l.all <- struct{}{}:
+# < 			case <-l.done:
+# < 				c.Close()
+# < 				<-l.own
+# < 				return nil, net.ErrClosed
+# < 			}
+# go test -count=1 -run 'TestLimitShared$' ./cmd/agent-gateway/
+--- FAIL: TestLimitShared (2.20s)
+    sockets_test.go:351: shared cap 1: the second idle socket took no connection: the first one's idle accept held the shared slot
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	2.470s
+FAIL
+
+## no prune at a revoke: the revoked session's sockets stay
+# cmd/agent-gateway/admin.go: 166,168d165
+# < 		if a.socks != nil { // the ack comes after both sockets are gone, with every connection they took
+# < 			a.socks.prune(a.st)
+# < 		}
+# go test -count=1 -run 'TestSessionSockets$' ./cmd/agent-gateway/
+--- FAIL: TestSessionSockets (2.01s)
+    sockets_test.go:240: the revoke's ack, with a tunnel and a request open on wp-alpha's sockets, after 150µs
+    sockets_test.go:243: /tmp/agent-gateway-test-462862708/s/wp-alpha/gw.sock after the revoke's ack: <nil>, want it gone
+    sockets_test.go:243: /tmp/agent-gateway-test-462862708/s/wp-alpha/proxy.sock after the revoke's ack: <nil>, want it gone
+    sockets_test.go:243: /tmp/agent-gateway-test-462862708/s/wp-alpha after the revoke's ack: <nil>, want it gone
+    sockets_test.go:251: the tunnel after the revoke's ack: read unix ->/tmp/agent-gateway-test-462862708/s/wp-alpha/proxy.sock: i/o timeout, want it closed
+    sockets_test.go:268: wp-ttl's sockets and dir gone 1.001s after its add with ttl_s 1
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	2.277s
+FAIL
+
+## no prune at a sweep: the sockets of a session past its TTL stay
+# cmd/agent-gateway/admin.go: 204,206d203
+# < 	if a.socks != nil { // the sockets of the sessions past their TTL
+# < 		a.socks.prune(a.st)
+# < 	}
+# go test -count=1 -run 'TestSessionSockets$' ./cmd/agent-gateway/
+--- FAIL: TestSessionSockets (5.15s)
+    sockets_test.go:240: the revoke's ack, with a tunnel and a request open on wp-alpha's sockets, after 808µs
+    sockets_test.go:264: a session's sockets were still there 5 s into its TTL of 1 s
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	5.423s
+FAIL
+
+## session_sockets always in hello, with no session_dir too
+# cmd/agent-gateway/admin.go: 54c54
+# < 	if c.SessionDir != "" {
+# ---
+# > 	if true {
+# go test -count=1 -run 'TestAdmin$' ./cmd/agent-gateway/
+--- FAIL: TestAdmin (0.01s)
+    admin_test.go:238: hello: {"features":["admin","body_shares","own_addrs","session_sockets"],"ok":true,"proto":1,"test_hosts":2,"version":"dev"}, want {"features":["admin","body_shares","own_addrs"],"ok":true,"proto":1,"test_hosts":2,"version":"dev"}
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.271s
+FAIL
+
+# 12 of 12 mutants caught. Load averages after: 26.74 28.14 28.58

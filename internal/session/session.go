@@ -176,6 +176,19 @@ func (st *Store) Find(k string) *Session {
 	return s
 }
 
+// Owner names the session, live or in its tomb, that holds k as its key or one of its canaries: ok is false when none
+// does, as for a real key, and for a value whose tomb is dropped. live says whether that session is still live. A
+// session socket (#82) refuses another session's value with it, as wrong_session.
+func (st *Store) Owner(k string) (name string, live, ok bool) {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	s := st.vals[sha256.Sum256([]byte(k))]
+	if s == nil || !slices.ContainsFunc(s.Secrets(), func(v string) bool { return subtle.ConstantTimeCompare([]byte(v), []byte(k)) == 1 }) {
+		return "", false, false
+	}
+	return s.Name, st.live(s), true
+}
+
 // All is every session in the store, for Forbid.
 func (st *Store) All() []*Session {
 	st.mu.RLock()

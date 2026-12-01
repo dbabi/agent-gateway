@@ -31,8 +31,8 @@ const (
 
 // features are what hello offers: a caller adds no session to a gateway that lacks one it needs. Each names a change
 // that warmpool's egress design requires (its docs/design/egress.md, 4.6): this admin socket (#15), a body share per
-// session (#29) and the box's own addresses refused (#83). session_sockets (#82) and deny_bounds (#97) are not here
-// yet.
+// session (#29) and the box's own addresses refused (#83). newAdmin adds session_sockets (#82) when session_dir is set;
+// deny_bounds (#97) is not here yet.
 var features = []string{"admin", "body_shares", "own_addrs"}
 
 // admin serves the admin socket.
@@ -43,14 +43,19 @@ type admin struct {
 	uids  []uint32
 	peer  func(net.Conn) (uint32, error)
 	hello map[string]any
+	socks *sockets // the session sockets, or nil with no session_dir
 
 	mu      sync.Mutex // one call or sweep at a time, and none after stop
 	stopped bool
 }
 
 func newAdmin(c *config.Config, al *audit.Log) *admin {
+	feats := features
+	if c.SessionDir != "" {
+		feats = append(slices.Clip(features), "session_sockets")
+	}
 	a := &admin{st: c.Sessions, al: al, uids: c.AdminUIDs, peer: peer,
-		hello: map[string]any{"ok": true, "proto": 1, "version": version, "features": features, "test_hosts": len(c.TestHosts)}}
+		hello: map[string]any{"ok": true, "proto": 1, "version": version, "features": feats, "test_hosts": len(c.TestHosts)}}
 	for _, u := range c.Upstreams {
 		if u.Key != "" {
 			a.real = append(a.real, u.Key)
@@ -143,6 +148,12 @@ func (a *admin) do(line []byte, uid uint32) map[string]any {
 		if added { // a re-add, as a caller's resync after its reconnect, writes nothing
 			a.record(map[string]any{"type": "session_add", "session": r.Name, "ttl_s": r.TTL, "uid": uid})
 		}
+		// a re-add too, which makes sockets an earlier add failed to make; the session stays added if this fails
+		if a.socks != nil {
+			if err := a.socks.ensure(a.st.Find(r.Key)); err != nil {
+				return fail("session " + r.Name + ": its sockets: " + err.Error()) // paths and names only, never a value
+			}
+		}
 		return ack
 	case "session.revoke":
 		revoked, err := a.st.Revoke(r.Name)
@@ -151,6 +162,9 @@ func (a *admin) do(line []byte, uid uint32) map[string]any {
 		}
 		if revoked {
 			a.record(map[string]any{"type": "session_revoke", "session": r.Name, "uid": uid})
+		}
+		if a.socks != nil { // the ack comes after both sockets are gone, with every connection they took
+			a.socks.prune(a.st)
 		}
 		return ack
 	case "session.list":
@@ -187,6 +201,9 @@ func (a *admin) sweep() {
 		a.record(map[string]any{"type": "session_expire", "session": n})
 	}
 	a.al.Unforbid(dropped...)
+	if a.socks != nil { // the sockets of the sessions past their TTL
+		a.socks.prune(a.st)
+	}
 }
 
 // stop ends calls and sweeps: none writes a record after it returns.

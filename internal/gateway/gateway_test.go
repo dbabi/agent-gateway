@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -864,6 +865,129 @@ func TestAddedSession(t *testing.T) {
 	}
 	if strings.Contains(e.log.String(), k) || strings.Contains(e.stderr.String(), k) {
 		t.Error("the audit log or stderr holds the added key")
+	}
+}
+
+// A session's own socket (#82) takes only its key. Another session's key or canary, live or in its tomb, a config
+// session's too, gets 403 wrong_session, which names no session, and an alert record that names both; its deny record
+// has the socket and no session. Any other key gets 401 session and no alert: a minted key, the real key, the socket's
+// own session's decoy, and its own key once it is revoked. The shared listener still takes every live session's key.
+func TestSessionSocket(t *testing.T) {
+	e := newEnv(t, nil)
+	st := e.server.Sessions
+	ka, da, kb, db, kc := canary.Mint(), canary.Mint(), canary.Mint(), canary.Mint(), canary.Mint()
+	e.server.Audit.Forbid(ka, da, kb, db, kc) // as the admin socket does
+	for _, s := range []session.Session{{Name: "wp-alpha", Key: ka, Canaries: []string{da}},
+		{Name: "wp-bravo", Key: kb, Canaries: []string{db}}, {Name: "wp-charlie", Key: kc}} {
+		if added, err := st.Add(s, 0, realAnthropic, realOpenAI); !added || err != nil {
+			t.Fatalf("Add %s: %v %v", s.Name, added, err)
+		}
+	}
+	if revoked, err := st.Revoke("wp-charlie"); !revoked || err != nil {
+		t.Fatalf("Revoke: %v %v", revoked, err)
+	}
+	sa := httptest.NewServer(e.server.SessionHandler(st.Find(ka)))
+	t.Cleanup(sa.Close)
+	post := func(base, key string) *http.Response {
+		t.Helper()
+		r, _ := http.NewRequest("POST", base+"/anthropic/v1/messages", strings.NewReader(msg("hi")))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Api-Key", key)
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatalf("POST: %v", err)
+		}
+		return resp
+	}
+	if resp := post(sa.URL, ka); resp.StatusCode != 200 {
+		t.Fatalf("its own key on its socket: %d", resp.StatusCode)
+	}
+	type alert struct {
+		Owner string
+		Live  bool
+	}
+	var want []alert
+	for _, c := range []struct {
+		what, key string
+		owner     alert
+	}{
+		{"a live session's key", kb, alert{"wp-bravo", true}}, {"a live session's canary", db, alert{"wp-bravo", true}},
+		{"a revoked session's key", kc, alert{"wp-charlie", false}}, {"a config session's key", e.key, alert{"s1", true}},
+		{"a config session's canary", e.decoy, alert{"s1", true}},
+	} {
+		resp := post(sa.URL, c.key)
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		var b struct {
+			Error        struct{ Type string }
+			AgentGateway struct{ What string } `json:"agent_gateway"`
+		}
+		json.Unmarshal(raw, &b)
+		if resp.StatusCode != 403 || b.AgentGateway.What != "wrong_session" || b.Error.Type != "permission_error" ||
+			!strings.HasPrefix(resp.Header.Get("Agent-Gateway-Denial"), "what=wrong_session ") || resp.Header.Get("X-Should-Retry") != "false" {
+			t.Errorf("%s: %d %s %s, %q, x-should-retry %q; want 403 wrong_session permission_error, false", c.what, resp.StatusCode,
+				b.AgentGateway.What, b.Error.Type, resp.Header.Get("Agent-Gateway-Denial"), resp.Header.Get("X-Should-Retry"))
+		}
+		if strings.Contains(string(raw), c.owner.Owner) || strings.Contains(fmt.Sprint(resp.Header), c.owner.Owner) {
+			t.Errorf("%s: the refusal names the session %s", c.what, c.owner.Owner)
+		}
+		want = append(want, c.owner)
+	}
+	for what, key := range map[string]string{"a minted key": canary.Mint(), "the real key": realAnthropic, "its own decoy": da} {
+		if status, what2, _ := denial(t, post(sa.URL, key)); status != 401 || what2 != "session" {
+			t.Errorf("%s on its socket: %d %s, want 401 session", what, status, what2)
+		}
+	}
+	if resp := post(e.gw.URL, kb); resp.StatusCode != 200 {
+		t.Errorf("another session's key on the shared listener: %d, want 200", resp.StatusCode)
+	}
+	if revoked, err := st.Revoke("wp-alpha"); !revoked || err != nil {
+		t.Fatalf("Revoke: %v %v", revoked, err)
+	}
+	if status, what, _ := denial(t, post(sa.URL, ka)); status != 401 || what != "session" {
+		t.Errorf("its own key once revoked: %d %s, want 401 session, not wrong_session", status, what)
+	}
+	var alerts []alert
+	denies := map[string]int{}
+	for _, ln := range strings.Split(strings.TrimSpace(e.log.String()), "\n") {
+		var r struct {
+			Type, Decision, What, Reason, Where, Socket, Owner string
+			Session                                            *string
+			Live                                               bool
+		}
+		json.Unmarshal([]byte(ln), &r)
+		switch {
+		case r.Type == "alert":
+			if r.Reason != "wrong_session" || r.Where != "gw.sock" || r.Socket != "wp-alpha" || r.Session != nil {
+				t.Errorf("an alert record: %s", ln)
+			}
+			alerts = append(alerts, alert{r.Owner, r.Live})
+		case r.Type == "llm" && r.Decision == "deny":
+			if r.Socket != "wp-alpha" || r.Session != nil {
+				t.Errorf("a deny record on the socket: %s", ln)
+			}
+			denies[r.What]++
+		}
+	}
+	if !slices.Equal(alerts, want) || denies["wrong_session"] != len(want) || denies["session"] != 4 {
+		t.Errorf("the audit log: alerts %v, want %v; deny records %v, want %d wrong_session and 4 session", alerts, want, denies, len(want))
+	}
+	if n := strings.Count(e.stderr.String(), "ALERT "); n != len(want) || !strings.Contains(e.stderr.String(), "wrong_session: a key or canary of session wp-bravo (live true) on session wp-alpha's gw.sock") {
+		t.Errorf("stderr: %d ALERT lines, want %d, with the owner and the socket", n, len(want))
+	}
+	// the alert is never under the quota: once refusals with no session have used up the second's records, a
+	// wrong_session still gets its alert
+	for range 2 * preAuthPerSec {
+		denial(t, post(sa.URL, canary.Mint()))
+	}
+	denial(t, post(sa.URL, kb))
+	if n := strings.Count(e.log.String(), `"reason":"wrong_session"`); n != len(want)+1 {
+		t.Errorf("a wrong_session past the quota: %d alert records, want %d", n, len(want)+1)
+	}
+	for _, k := range []string{ka, da, kb, db, kc} {
+		if strings.Contains(e.log.String(), k) || strings.Contains(e.stderr.String(), k) {
+			t.Error("the audit log or stderr holds an added session's value")
+		}
 	}
 }
 

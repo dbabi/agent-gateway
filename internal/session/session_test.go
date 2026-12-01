@@ -176,6 +176,49 @@ func TestStoreRevoke(t *testing.T) {
 	}
 }
 
+// Owner (#82) names the session that holds a key or canary, live or in its tomb, and says which: a session socket
+// refuses another session's value as wrong_session with it. It finds no value it was not given: a prefix, a real key,
+// or a value once its tomb is dropped.
+func TestOwner(t *testing.T) {
+	cfg, decoy, real := canary.Mint(), "ghp_"+strings.Repeat("D3", 18), canary.Mint()
+	st, err := NewStore([]Session{{Name: "cfg", Key: cfg, Canaries: []string{decoy}}}, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	st.now = func() time.Time { return now }
+	k, c := canary.Mint(), canary.Mint()
+	if added, err := st.Add(Session{Name: "wp-1", Key: k, Canaries: []string{c}}, 0, real); !added || err != nil {
+		t.Fatalf("Add: %v %v", added, err)
+	}
+	type owner struct {
+		name     string
+		live, ok bool
+	}
+	vals := map[string]string{"cfg's key": cfg, "cfg's decoy": decoy, "wp-1's key": k, "wp-1's canary": c,
+		"a prefix of wp-1's key": k[:len(k)-1], "a real key": real, "a minted key": canary.Mint(), "no key": ""}
+	check := func(when string, want map[string]owner) {
+		t.Helper()
+		for what, w := range want {
+			if name, live, ok := st.Owner(vals[what]); (owner{name, live, ok}) != w {
+				t.Errorf("%s, %s: Owner = %q %v %v, want %q %v %v", when, what, name, live, ok, w.name, w.live, w.ok)
+			}
+		}
+	}
+	none := owner{}
+	check("live", map[string]owner{"cfg's key": {"cfg", true, true}, "cfg's decoy": {"cfg", true, true},
+		"wp-1's key": {"wp-1", true, true}, "wp-1's canary": {"wp-1", true, true}, "a prefix of wp-1's key": none,
+		"a real key": none, "a minted key": none, "no key": none})
+	if revoked, err := st.Revoke("wp-1"); !revoked || err != nil {
+		t.Fatalf("Revoke: %v %v", revoked, err)
+	}
+	check("revoked", map[string]owner{"wp-1's key": {"wp-1", false, true}, "wp-1's canary": {"wp-1", false, true},
+		"cfg's key": {"cfg", true, true}})
+	now = now.Add(TombTTL)
+	st.Sweep()
+	check("its tomb dropped", map[string]owner{"wp-1's key": none, "wp-1's canary": none, "cfg's decoy": {"cfg", true, true}})
+}
+
 // A key is refused from the instant its TTL runs out, before any Sweep. Sweep then ends it, once, and its tomb keeps
 // its values taken for TombTTL, after which Sweep returns them, and they may be added again. Past MaxTombs, one Sweep
 // drops the oldest tomb first.

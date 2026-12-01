@@ -10,12 +10,14 @@ fixed: the value-count cap, a wait for a full body slot and the proxy's refusal 
 test now (`results/gateway/cap-coverage/`). So is #69: the gateway image holds the gateway alone, and the stand-in has
 a build target of its own. So is #71: `scripts/e2e-cli.sh` fails if the stand-in saw the session key in any request
 (`results/harness/placeholder-check/`). The other 11 findings are open in
-[milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Of what warmpool's egress needs, #85, #83 and #15
-are done: the audit log rotates under `audit_max_bytes` and `audit_keep`, so its size is bounded
+[milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Of what warmpool's egress needs, #85, #83, #15
+and #82 are done: the audit log rotates under `audit_max_bytes` and `audit_keep`, so its size is bounded
 (`results/audit/rotation/`); a DNS answer that is one of the box's own addresses, in the network of one of its global
-addresses, or in the new `deny_prefixes` is refused (`results/egress/own-addrs/`); and on Linux, an admin socket adds,
-revokes and lists sessions while the gateway runs (`results/session/admin-socket/`, `results/audit/forbid-count/bench.txt`).
-Its `hello` lists `admin`, `body_shares` and `own_addrs`; `session_sockets` (#82) and `deny_bounds` (#97) are left.
+addresses, or in the new `deny_prefixes` is refused (`results/egress/own-addrs/`); on Linux, an admin socket adds,
+revokes and lists sessions while the gateway runs (`results/session/admin-socket/`, `results/audit/forbid-count/bench.txt`);
+and with `session_dir`, each session added there gets its own two sockets, which take only its key
+(`results/session/session-sockets/`). Its `hello` lists `admin`, `body_shares` and `own_addrs`, and `session_sockets`
+with `session_dir`; `deny_bounds` (#97) is left.
 Work is tracked in issues and on the project board; the wiki is synced from `docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)
@@ -52,6 +54,13 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   audit log, and a peer outside `admin_uids` gets no reply. Evidence: `results/session/admin-socket/` (#15's tests, six
   mutants each caught, a session added after start got 503 `body_slots` before the fix), and an e2e run on the branch,
   `results/e2e-cli/20261201T033306Z/`. The real `SO_PEERCRED` path runs in CI only (`TestPeerUID`, Linux).
+- **Each added session's own sockets** (Linux, #82): with `session_dir`, a session's add makes its `gw.sock` and
+  `proxy.sock` before it is acked. They take only that session's key, one request per connection, from a peer in
+  `relay_uids`. Another session's key or canary, also a revoked one, gets 403 `wrong_session` and an alert record; any
+  other key gets 401 or 407. A revoke unlinks both and cuts their tunnel and request in flight before its ack, in about
+  1 ms. Evidence: `results/session/session-sockets/` (the new tests failed on the base, where any live key worked on any
+  listener; 12 mutants each caught) and the e2e run `results/e2e-cli/20261201T044512Z/`, which covers the shared
+  listeners only: the session sockets are tested by the unit tests, through the whole binary.
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks run at
   about 24 MB/s on a loaded shared host, and at about two thirds of that on a body that still holds an escape after one
   JSON decode, which gets a third scan ([#32](https://github.com/dbabi/agent-gateway/issues/32),

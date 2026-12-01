@@ -490,6 +490,107 @@ func TestProxyRefusals(t *testing.T) {
 	}
 }
 
+// A session's own proxy socket (#82) takes only its key, whatever RequireSession says. Another session's key or canary,
+// live or in its tomb, a config session's too, gets 403 wrong_session and an alert record that names both sessions; its
+// deny record has the socket and an empty session. Any other key, or none, gets 407 proxy_auth with
+// Proxy-Authenticate. The shared listener still takes every live session's key.
+func TestProxySessionSocket(t *testing.T) {
+	for _, require := range []bool{true, false} {
+		h := newHarness(t, func(p *Proxy) { p.RequireSession = require })
+		ka, kb, db, kc := canary.Mint(), canary.Mint(), canary.Mint(), canary.Mint()
+		h.p.Audit.Forbid(ka, kb, db, kc) // as the admin socket does
+		for _, s := range []session.Session{{Name: "wp-alpha", Key: ka}, {Name: "wp-bravo", Key: kb, Canaries: []string{db}},
+			{Name: "wp-charlie", Key: kc}} {
+			if added, err := h.p.Sessions.Add(s, 0); !added || err != nil {
+				t.Fatalf("Add %s: %v %v", s.Name, added, err)
+			}
+		}
+		if revoked, err := h.p.Sessions.Revoke("wp-charlie"); !revoked || err != nil {
+			t.Fatalf("Revoke: %v %v", revoked, err)
+		}
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		go h.p.ServeSession(ln, h.p.Sessions.Find(ka))
+		hs := *h
+		hs.addr = ln.Addr().String()
+		type alert struct {
+			Owner string
+			Live  bool
+		}
+		var want []alert
+		for _, c := range []struct {
+			what, auth string
+			status     int
+			owner      alert
+		}{
+			{"its own key", basic(ka), 200, alert{}},
+			{"a live session's key", basic(kb), 403, alert{"wp-bravo", true}},
+			{"a live session's canary", "Bearer " + db, 403, alert{"wp-bravo", true}},
+			{"a revoked session's key", basic(kc), 403, alert{"wp-charlie", false}},
+			{"a config session's key", basic(h.key), 403, alert{"s1", true}},
+			{"a minted key", basic(canary.Mint()), 407, alert{}},
+			{"no key", "", 407, alert{}},
+		} {
+			resp, conn, _ := hs.connect(t, "pub.example:443", c.auth)
+			conn.Close()
+			code := map[int]string{403: "wrong_session", 407: "proxy_auth"}[c.status]
+			var body struct {
+				Error struct{ Code string }
+			}
+			json.NewDecoder(resp.Body).Decode(&body)
+			if resp.StatusCode != c.status || body.Error.Code != code || code != "" && resp.Header.Get("Agent-Gateway-Denial") != "code="+code {
+				t.Errorf("require_session %v, %s: %d %q, body code %q; want %d %s", require, c.what, resp.StatusCode,
+					resp.Header.Get("Agent-Gateway-Denial"), body.Error.Code, c.status, code)
+			}
+			if c.status == 407 && resp.Header.Get("Proxy-Authenticate") == "" {
+				t.Errorf("require_session %v, %s: no Proxy-Authenticate", require, c.what)
+			}
+			if c.status == 403 {
+				want = append(want, c.owner)
+			}
+		}
+		if resp, conn, _ := h.connect(t, "pub.example:443", basic(kb)); resp.StatusCode != 200 {
+			t.Errorf("require_session %v: another session's key on the shared listener: %d, want 200", require, resp.StatusCode)
+		} else {
+			conn.Close()
+		}
+		var alerts []alert
+		denies := map[string]int{}
+		for _, ln := range strings.Split(strings.TrimSpace(h.log.String()), "\n") {
+			var r struct {
+				Type, Decision, Code, Reason, Where, Socket, Owner string
+				Session                                            *string
+				Live                                               bool
+			}
+			json.Unmarshal([]byte(ln), &r)
+			switch {
+			case r.Type == "alert":
+				if r.Reason != "wrong_session" || r.Where != "proxy.sock" || r.Socket != "wp-alpha" || r.Session != nil {
+					t.Errorf("require_session %v: an alert record: %s", require, ln)
+				}
+				alerts = append(alerts, alert{r.Owner, r.Live})
+			case r.Type == "connect" && r.Decision == "deny" && r.Socket != "":
+				if r.Socket != "wp-alpha" || r.Session == nil || *r.Session != "" {
+					t.Errorf("require_session %v: a deny record on the socket: %s", require, ln)
+				}
+				denies[r.Code]++
+			}
+		}
+		if !slices.Equal(alerts, want) || denies["wrong_session"] != len(want) || denies["proxy_auth"] != 2 {
+			t.Errorf("require_session %v: alerts %v, want %v; deny records on the socket %v, want %d wrong_session and 2 proxy_auth",
+				require, alerts, want, denies, len(want))
+		}
+		for _, k := range []string{ka, kb, db, kc, h.key} {
+			if strings.Contains(h.log.String(), k) {
+				t.Errorf("require_session %v: the audit log holds a session's value", require)
+			}
+		}
+	}
+}
+
 type failWriter struct{}
 
 func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
