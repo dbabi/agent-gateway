@@ -526,17 +526,18 @@ Each decision, and why. Newest last.
     so one session's flood took the other sessions' records, and proxy.sock's refusals and every `wrong_session` alert
     had no bound at all: 10 s of flood on one session's sockets wrote 88,008 deny records and 103,634 alerts, 27 MB
     (`before.txt`). Now each session's two sockets share two token buckets (`audit.Quota`) of 10 records at once and
-    then 1 a second: one for the record of every refusal on them, and its DENY line, in place of that shared quota; and
-    one for their `wrong_session` alerts and ALERT lines, apart, so a flood of 401s can't hide a key replay. A record
-    past its bucket is only counted, and once a second while that lasts,
-    `{"type":"suppressed","socket":<name>,"n":<count>}` holds the count, with `"reason":"wrong_session"` for the
-    alerts', and a DENY or ALERT line says it. A revoke, a TTL and the stop write the last counts, before the stop
-    record. The same flood now writes 20 deny records, 15 alerts and 17 suppressed records, about 35 KB, which count
-    every other refusal, while the session's own key is served within 61 ms (`after.txt`). `hello` lists `deny_bounds`
-    only when the session sockets and the log are both bounded: with `session_dir` and `audit_max_bytes`. A refusal on
-    proxy.sock names the socket now, as gw.sock's do. Evidence: `results/session/deny-bounds/` (before and after, and 11
-    mutants, each caught by a named test) and the e2e runs `results/e2e-cli/20261201T052210Z/`, and `20261201T053639Z/`
-    after the merge with #94, which cover the shared listeners only. Limits: every kind of refusal on a session's
-    sockets shares one bucket, so that session's own flood of 401s can hide the record of its canary refusal, though not
-    the refusal, which still goes out, nor its count. The buckets' size is fixed, with no config field. The shared
-    listeners keep their quota on refusals before a session, and the shared proxy's 407s have none until #98.
+    then 1 a second: one for the record of every other refusal on them, and its DENY line, in place of that shared
+    quota; and one for their alerts, apart: the `wrong_session` alerts and ALERT lines, and the records of canary
+    refusals (403 `canary`, 502 `canary_reply`) and their DENY lines, so a flood of 401s can't hide a key replay or an
+    exfiltration attempt behind a count. A record past its bucket is only counted, and once a second while that lasts,
+    `{"type":"suppressed","socket":<name>,"n":<count>}` holds the count, with `"of":"alerts"` for the alerts', and a
+    DENY or ALERT line says it. A revoke, a TTL and the stop write the last counts, before the stop record. The same
+    flood now writes 20 deny records, 15 alerts and 17 suppressed records, about 35 KB, which count every other refusal,
+    while the session's own key is served within 43 ms (`after.txt`). `hello` lists `deny_bounds` only when the session
+    sockets and the log are both bounded: with `session_dir` and `audit_max_bytes`. A refusal on proxy.sock names the
+    socket now, as gw.sock's do. Evidence: `results/session/deny-bounds/` (before and after, and 12 mutants, each caught
+    by a named test) and the e2e runs `results/e2e-cli/20261201T052210Z/`, and `20261201T053639Z/` after the merge with
+    #94, which cover the shared listeners only. Limits: a session's alerts share one bucket, so a flood of its key
+    replays or canary refusals hides the records past it, though not the refusals, which still go out, nor their count,
+    and each of those is an attempt already. The buckets' size is fixed, with no config field. The shared listeners keep
+    their quota on refusals before a session, and the shared proxy's 407s have none until #98.

@@ -37,3 +37,17 @@ ok  	github.com/dbabi/agent-gateway/internal/gateway	31.108s
 ok  	github.com/dbabi/agent-gateway/internal/schema	9.584s
 ok  	github.com/dbabi/agent-gateway/internal/session	3.308s
 shellcheck: ok
+
+# again with the canary refusals under the alerts' quota: scripts/check.sh > out 2>&1; echo $?   (exit 0; load averages 19.08 23.15 25.07 at the start)
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	18.097s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.660s
+ok  	github.com/dbabi/agent-gateway/internal/audit	3.164s
+ok  	github.com/dbabi/agent-gateway/internal/canary	3.777s
+ok  	github.com/dbabi/agent-gateway/internal/config	2.222s
+ok  	github.com/dbabi/agent-gateway/internal/egress	12.142s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	29.269s
+ok  	github.com/dbabi/agent-gateway/internal/schema	9.000s
+ok  	github.com/dbabi/agent-gateway/internal/session	3.539s
+shellcheck: ok

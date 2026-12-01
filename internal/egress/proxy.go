@@ -80,8 +80,8 @@ func (p *Proxy) Serve(ln net.Listener) error { return p.serve(ln, nil) }
 // ServeSession accepts on ln, ss's own socket (#82), until it is closed: only ss's key is taken, and only while ss is
 // live. Another session's key or canary, live or in its tomb, gets 403 wrong_session and an alert record. Any other
 // key, or none, gets 407 proxy_auth, whatever RequireSession says. deny bounds the records of every refusal there, and
-// alerts the wrong_session alerts and their ALERT lines, apart, so the refusals can't use up a key replay's (#97). A
-// nil quota bounds nothing.
+// alerts the wrong_session alerts and their ALERT lines, apart, so the refusals can't use up a key replay's (#97). The
+// proxy scans no tunnel for canaries, so it has no canary refusal for alerts. A nil quota bounds nothing.
 func (p *Proxy) ServeSession(ln net.Listener, ss *session.Session, deny, alerts *audit.Quota) error {
 	return p.serve(ln, &own{ss, deny, alerts})
 }

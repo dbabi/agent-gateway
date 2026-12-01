@@ -423,13 +423,13 @@ A session's two sockets share two quotas on the records they write ([#97](https:
 
 | Quota | Records | Bound |
 |---|---|---|
-| Refusals | The record of every refusal on the session's sockets, before its key matched or after, and its `DENY` line. On `gw.sock` this takes the place of the quota on refusals before a session is known. | 10 at once, then 1 a second |
-| Alerts | Its `wrong_session` alerts, and their `ALERT` lines. Apart from the refusals' quota, so a flood of 401s can't hide a key replay. | 10 at once, then 1 a second |
+| Refusals | The record of every other refusal on the session's sockets, before its key matched or after, and its `DENY` line. On `gw.sock` this takes the place of the quota on refusals before a session is known. | 10 at once, then 1 a second |
+| Alerts | Its `wrong_session` alerts and their `ALERT` lines, and the records of its canary refusals, 403 `canary` and 502 `canary_reply`, with their `DENY` lines. Apart from the refusals' quota, so a flood of 401s can't hide a key replay or an exfiltration attempt. | 10 at once, then 1 a second |
 
-- A record past its quota is not written, only counted. Each second in which one was, a record holds the count: `{"n":4127,"socket":"wp-1","type":"suppressed"}` for refusals, and `{"n":3550,"reason":"wrong_session","socket":"wp-1","type":"suppressed"}` for alerts, each with a line such as `DENY suppressed=4127 refusals on session wp-1's sockets, past 10 at once and then 1 a second`.
+- A record past its quota is not written, only counted. Each second in which one was, a record holds the count: `{"n":4127,"socket":"wp-1","type":"suppressed"}` for refusals, and `{"n":3550,"of":"alerts","socket":"wp-1","type":"suppressed"}` for alerts, each with a line such as `DENY suppressed=4127 refusals on session wp-1's sockets, past 10 at once and then 1 a second`.
 - The refusals still go out in full: only their records are counted.
 - A revoke, the sweep after a TTL and the stop write the last counts. The stop writes them before its stop record.
-- Ten seconds of flood on one session's sockets, about 62,000 refusals, wrote 20 deny records, 15 alerts and 17 suppressed records, about 35 KB, while the session's own key was served within 61 ms ([results/session/deny-bounds/after.txt](../../results/session/deny-bounds/after.txt)).
+- Ten seconds of flood on one session's sockets, about 75,000 refusals, wrote 20 deny records, 15 alerts and 17 suppressed records, about 35 KB, while the session's own key was served within 43 ms ([results/session/deny-bounds/after.txt](../../results/session/deny-bounds/after.txt)).
 
 ## `policy`
 

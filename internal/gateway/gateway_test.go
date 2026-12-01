@@ -1227,6 +1227,80 @@ func TestSessionSocket(t *testing.T) {
 	}
 }
 
+// A session's canary refusals on its own socket are under its alerts' quota, not its refusals' (#97): once the
+// session's own flood of 401s has spent the refusals' quota, a request that carries its canary still gets its 403
+// canary record in full, with its DENY line, and so does a reply that carries its key, 502 canary_reply, beside its
+// alert. The 401s past the refusals' quota are only counted.
+func TestSessionSocketCanary(t *testing.T) {
+	e := newEnv(t, nil)
+	var mu sync.Mutex
+	counted := map[string]int{}
+	quota := func(of string) *audit.Quota { // 2 records each, and no refill
+		return audit.NewQuota(2, 0, func(n int) { mu.Lock(); counted[of] += n; mu.Unlock() })
+	}
+	deny, alerts := quota("deny"), quota("alerts")
+	sock := httptest.NewServer(e.server.SessionHandler(e.server.Sessions.Find(e.key), deny, alerts))
+	t.Cleanup(sock.Close)
+	post := func(key, body string) *http.Response {
+		t.Helper()
+		r, _ := http.NewRequest("POST", sock.URL+"/anthropic/v1/messages", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Api-Key", key)
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatalf("POST: %v", err)
+		}
+		return resp
+	}
+	for range 10 {
+		if status, what, _ := denial(t, post(canary.Mint(), msg("hi"))); status != 401 || what != "session" {
+			t.Fatalf("a key of no session: %d %s, want 401 session", status, what)
+		}
+	}
+	if status, what, _ := denial(t, post(e.key, msg("my token is "+e.decoy))); status != 403 || what != "canary" {
+		t.Errorf("its canary in a request: %d %s, want 403 canary", status, what)
+	}
+	if status, what, _ := denial(t, post(e.key, msg("MODE:canary-body"))); status != 502 || what != "canary_reply" {
+		t.Errorf("its key in a reply: %d %s, want 502 canary_reply", status, what)
+	}
+	deny.Flush()
+	alerts.Flush()
+	type rec struct {
+		Type, Decision, What, Name, Session, Socket, Endpoint, ID, Reason string
+		Status                                                            int
+	}
+	var denies []rec
+	alerted := false
+	for _, ln := range strings.Split(strings.TrimSpace(e.log.String()), "\n") {
+		var r rec
+		json.Unmarshal([]byte(ln), &r)
+		switch {
+		case r.Decision == "deny":
+			if !strings.HasPrefix(r.ID, "gw_") {
+				t.Errorf("a deny record with no id: %s", ln)
+			}
+			r.ID = ""
+			denies = append(denies, r)
+		case r.Type == "alert" && r.Reason == "canary_reply" && r.Session == "s1":
+			alerted = true
+		}
+	}
+	want := []rec{
+		{"llm", "deny", "session", "", "", "s1", "/v1/messages", "", "", 401}, {"llm", "deny", "session", "", "", "s1", "/v1/messages", "", "", 401},
+		{"llm", "deny", "canary", "canaries[0]", "s1", "s1", "/v1/messages", "", "", 403},
+		{"llm", "deny", "canary_reply", "key", "s1", "s1", "/v1/messages", "", "", 502},
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	t.Logf("10 refusals of no session, then a canary in a request and one in a reply, under quotas of 2 each: %d deny records, "+
+		"counted %v, %d DENY lines", len(denies), counted, strings.Count(e.stderr.String(), "DENY gw_"))
+	if !slices.Equal(denies, want) || !alerted || counted["deny"] != 8 || counted["alerts"] != 0 ||
+		strings.Count(e.stderr.String(), "DENY gw_") != 4 || !strings.Contains(e.stderr.String(), "what=canary ptr=") {
+		t.Errorf("the deny records %+v, want %+v; the canary_reply alert %v; counted %v, want 8 refusals and no alert; DENY lines: %d, want 4",
+			denies, want, alerted, counted, strings.Count(e.stderr.String(), "DENY gw_"))
+	}
+}
+
 // Handler refuses a Server with no Policy, Sessions, Audit or Transport, or an Upstream with no Base (#40): each
 // would panic in every request it reached. A nil Policy did so in schema.Validate, while the request held its body
 // slots; a nil Transport or Base did so after the request's allow record, which then stood for a request that never

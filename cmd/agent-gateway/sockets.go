@@ -25,8 +25,9 @@ import (
 	"github.com/dbabi/agent-gateway/internal/session"
 )
 
-// denyBurst bounds the deny records of one session's two sockets: that many at once, then one a second. Their
-// wrong_session alerts get a bucket of the same size, apart, so the refusals can't use up a key replay's (#97).
+// denyBurst bounds the deny records of one session's two sockets: that many at once, then one a second. Their alerts,
+// the wrong_session alerts and the records of canary refusals, get a bucket of the same size, apart, so the other
+// refusals can't use up a key replay's or an exfiltration attempt's (#97).
 const denyBurst = 10
 
 // sockets are the session sockets: two for each live session the admin socket added.
@@ -108,7 +109,7 @@ func (s *sockets) ensure(ss *session.Session) error {
 		return err
 	}
 	deny := audit.NewQuota(denyBurst, 1, func(n int) { s.suppressed(ss.Name, "", n) })
-	alerts := audit.NewQuota(denyBurst, 1, func(n int) { s.suppressed(ss.Name, "wrong_session", n) })
+	alerts := audit.NewQuota(denyBurst, 1, func(n int) { s.suppressed(ss.Name, "alerts", n) })
 	srv := httpServer(s.gw.SessionHandler(ss, deny, alerts), s.c)
 	// one request per connection, as agentbox's brokers serve: each request costs the relay a new connection, so its
 	// rate of them bounds the gateway's requests and refusals too
@@ -137,14 +138,14 @@ func (s *sockets) listen(path string) (*peered, error) {
 		all: s.all, done: make(chan struct{}), conns: map[*peeredConn]bool{}}, nil
 }
 
-// suppressed writes how many records of session name's sockets their quota kept out: refusals, or wrong_session
-// alerts (reason), one record and one log line a second while it lasts.
-func (s *sockets) suppressed(name, reason string, n int) {
+// suppressed writes how many records of session name's sockets their quota kept out: refusals, or, of "alerts",
+// wrong_session alerts and canary refusals; one record and one log line a second while it lasts.
+func (s *sockets) suppressed(name, of string, n int) {
 	rec := map[string]any{"type": "suppressed", "socket": name, "n": n}
 	what := "DENY suppressed=%d refusals on session %s's sockets, past %d at once and then 1 a second"
-	if reason != "" {
-		rec["reason"] = reason
-		what = "ALERT suppressed=%d wrong_session alerts on session %s's sockets, past %d at once and then 1 a second"
+	if of != "" {
+		rec["of"] = of
+		what = "ALERT suppressed=%d alerts on session %s's sockets, past %d at once and then 1 a second"
 	}
 	if err := s.al.Write(rec); err != nil {
 		log.Printf("audit: %v", err)
