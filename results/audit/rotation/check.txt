@@ -1,0 +1,57 @@
+# bash results/audit/rotation/check.sh BINARY   (BINARY from go build ./cmd/agent-gateway)
+# agent-gateway check on a config with each audit rotation setting, the first one warmpool's.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 48.26 56.76 70.50
+
+## before the fix: cmd/agent-gateway built at 6e5aaa8 (main)
+$ agent-gateway check -config gw.json   # "audit_max_bytes":67108864,"audit_keep":8
+agent-gateway: config: json: unknown field "audit_max_bytes"
+exit 1
+$ agent-gateway check -config gw.json   # "audit_max_bytes":1048576,"audit_keep":1
+agent-gateway: config: json: unknown field "audit_max_bytes"
+exit 1
+$ agent-gateway check -config gw.json   # "audit_max_bytes":100,"audit_keep":8
+agent-gateway: config: json: unknown field "audit_max_bytes"
+exit 1
+$ agent-gateway check -config gw.json   # "audit_max_bytes":1073741825,"audit_keep":8
+agent-gateway: config: json: unknown field "audit_max_bytes"
+exit 1
+$ agent-gateway check -config gw.json   # "audit_max_bytes":67108864
+agent-gateway: config: json: unknown field "audit_max_bytes"
+exit 1
+$ agent-gateway check -config gw.json   # "audit_keep":8
+agent-gateway: config: json: unknown field "audit_keep"
+exit 1
+$ agent-gateway check -config gw.json   # "audit_max_bytes":67108864,"audit_keep":1001
+agent-gateway: config: json: unknown field "audit_max_bytes"
+exit 1
+$ agent-gateway check -config gw.json   # "audit_max_bytes":1e30,"audit_keep":8
+agent-gateway: config: json: unknown field "audit_max_bytes"
+exit 1
+
+## after the fix (#85): this branch
+$ agent-gateway check -config gw.json   # "audit_max_bytes":67108864,"audit_keep":8
+WARNING upstreams.anthropic: no key set; its requests are refused
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway check -config gw.json   # "audit_max_bytes":1048576,"audit_keep":1
+WARNING upstreams.anthropic: no key set; its requests are refused
+config ok: 1 listeners, 0 proxy listeners, 0 proxy entries
+exit 0
+$ agent-gateway check -config gw.json   # "audit_max_bytes":100,"audit_keep":8
+agent-gateway: config: audit_max_bytes: 100: want 0 (no rotation) or 1048576 to 1073741824
+exit 1
+$ agent-gateway check -config gw.json   # "audit_max_bytes":1073741825,"audit_keep":8
+agent-gateway: config: audit_max_bytes: 1073741825: want 0 (no rotation) or 1048576 to 1073741824
+exit 1
+$ agent-gateway check -config gw.json   # "audit_max_bytes":67108864
+agent-gateway: config: audit_keep: 0: want 1 to 1000 with audit_max_bytes, and 0 without
+exit 1
+$ agent-gateway check -config gw.json   # "audit_keep":8
+agent-gateway: config: audit_keep: 8: want 1 to 1000 with audit_max_bytes, and 0 without
+exit 1
+$ agent-gateway check -config gw.json   # "audit_max_bytes":67108864,"audit_keep":1001
+agent-gateway: config: audit_keep: 1001: want 1 to 1000 with audit_max_bytes, and 0 without
+exit 1
+$ agent-gateway check -config gw.json   # "audit_max_bytes":1e30,"audit_keep":8
+agent-gateway: config: json: cannot unmarshal number 1e30 into Go struct field File.audit_max_bytes of type int64
+exit 1

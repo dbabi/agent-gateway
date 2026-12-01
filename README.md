@@ -19,16 +19,16 @@ gateway over a Unix socket or loopback. The gateway:
   by bytes outside `A-Za-z0-9_-`, split across lines numbered as `cat -n` numbers them, in the text column of an `xxd`
   or `hexdump -C` dump, in base64 or hex, or behind JSON escapes. A reply that carries one is refused or cut.
 - **runs a CONNECT proxy for package registries.** It has a host:port allowlist and resolves DNS in-process. Every
-  answer must be a public address, or the whole name is refused. It dials only the checked addresses (no rebinding),
-  never forwards to LLM vendors, and never terminates TLS. A tunnel must open with a TLS ClientHello whose server
-  name (SNI) is the CONNECT host, and so must the second one a server may ask for, so a CDN that routes by SNI serves
-  that host only.
+  answer must be a public address, and none may be the box's own, in one of its networks or in `deny_prefixes`, or
+  the whole name is refused. It dials only the checked addresses (no rebinding), never forwards to LLM vendors, and
+  never terminates TLS. A tunnel must open with a TLS ClientHello whose server name (SNI) is the CONNECT host, and so
+  must the second one a server may ask for, so a CDN that routes by SNI serves that host only.
 - **adds and revokes sessions at run time** over an admin Unix socket (Linux), for callers whose uid it lists. A
   revoked key, or one past its TTL, is refused at once.
 
-It ships as one static binary with one JSON config file and one JSON-lines audit log. The binary is 6.8 MB on disk
-for linux/arm64 ([results/docker/image-contents/](results/docker/image-contents/)). A record never holds a secret:
-the log refuses to write any line that holds a configured or added key or canary.
+It ships as one static binary with one JSON config file and one JSON-lines audit log, which rotates at a size you
+set. The binary is 6.8 MB on disk for linux/arm64 ([results/docker/image-contents/](results/docker/image-contents/)).
+A record never holds a secret: the log refuses to write any line that holds a configured or added key or canary.
 
 Status: v0. All of the above is tested and measured on loopback with fake keys and stand-in upstreams. It has not
 been run against the real vendors. See [STATUS.md](STATUS.md) and [DECISIONS.md](DECISIONS.md).
@@ -100,6 +100,7 @@ One JSON file. Unknown fields are refused, and real keys never go in it: each up
   "proxy_listen": ["unix:/run/agent-gateway/proxy.sock"],
   "socket_mode": "0660",
   "audit_log": "/var/lib/agent-gateway/audit.jsonl",
+  "audit_max_bytes": 67108864, "audit_keep": 8,
   "upstreams": {
     "anthropic": {"key_env": "ANTHROPIC_API_KEY"},
     "openai": {"key_file": "/run/secrets/openai"}

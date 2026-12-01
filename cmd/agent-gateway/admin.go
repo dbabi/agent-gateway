@@ -29,8 +29,11 @@ const (
 	maxTTL  = 2592000  // ttl_s's most, 30 days, checked before it becomes a time.Duration
 )
 
-// features are what hello offers: a caller adds no session to a gateway that lacks one it needs.
-var features = []string{"admin"}
+// features are what hello offers: a caller adds no session to a gateway that lacks one it needs. Each names a change
+// that warmpool's egress design requires (its docs/design/egress.md, 4.6): this admin socket (#15), a body share per
+// session (#29) and the box's own addresses refused (#83). session_sockets (#82) and deny_bounds (#97) are not here
+// yet.
+var features = []string{"admin", "body_shares", "own_addrs"}
 
 // admin serves the admin socket.
 type admin struct {
