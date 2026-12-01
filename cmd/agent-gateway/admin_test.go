@@ -437,7 +437,8 @@ func TestAdminPolicy(t *testing.T) {
 
 // A peer whose uid is not in admin_uids, or whose uid can't be read, gets no reply: its connection closes with no
 // byte back, and the next allowed peer is served. The fake decides by an atomic count of its calls, so it is set once,
-// before serve, and no connection's goroutine races a swap.
+// before serve, and no connection's goroutine races a swap. The peer error comes with a uid in admin_uids, so only the
+// error refuses it: off Linux, peerUID fails with uid 0 for every peer, and admin_uids [0] must serve none of them.
 func TestAdminPeer(t *testing.T) {
 	e := newAdminEnv(t)
 	var n atomic.Int32
@@ -446,7 +447,7 @@ func TestAdminPeer(t *testing.T) {
 		case 1:
 			return uint32(os.Getuid()) + 1, nil
 		case 2:
-			return 0, errors.New("no SO_PEERCRED")
+			return uint32(os.Getuid()), errors.New("no SO_PEERCRED")
 		}
 		return uint32(os.Getuid()), nil
 	})

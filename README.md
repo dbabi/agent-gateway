@@ -39,7 +39,9 @@ A record never holds a secret: the log refuses to write any line that holds a co
 Each record holds the hash of the one before it, and `agent-gateway audit verify` reports the first break.
 
 Status: v0. All of the above is tested and measured on loopback with fake keys and stand-in upstreams. It has not
-been run against the real vendors. See [STATUS.md](STATUS.md) and [DECISIONS.md](DECISIONS.md).
+been run against the real vendors. See [STATUS.md](STATUS.md) and [DECISIONS.md](DECISIONS.md). The
+[threat model](docs/THREAT-MODEL.md) says what the gateway protects, from whom, the test that proves each check, and
+what it does not stop.
 
 ## Quickstart (next to Docker)
 

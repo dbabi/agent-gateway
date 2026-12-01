@@ -959,3 +959,30 @@ Each decision, and why. Newest last.
     last byte, which for a stream the agent's request decides. A session's increments since the last scrape end with it,
     and every count starts at 0 at each start, and a reload keeps it. Claude Code's `HEAD` probe is answered before any
     count.
+
+## 2026-12-01: the threat model
+
+72. **The threat model names the tests behind each check, and a test holds it to the code** (#23). README.md said
+    what the gateway does, but not what it protects, from whom, or what it does not stop, and the wiki's Security Model,
+    the long form, names no test. `docs/THREAT-MODEL.md`, in the shape of agentbox's, lists the assets, the attackers
+    and their goals (G1 to G9), the trust boundaries, each check with the tests that prove it, the checks no test proves
+    yet, the known limits with their open issues, and what the tests can't show, each claim checked against the code at
+    66ba12b. `TestThreatModel`, in a `docs` package that holds only that test, fails if the page names a test that no
+    package declares, one that two packages declare, which would stand in for either, or one that the wiki's Testing
+    page does not name; if it links a file that is not there; or if it loses its link from SECURITY.md, README.md or
+    the Security Model. It reads each `_test.go` file as Go, so a test in a comment counts for nothing, and only a file
+    that this platform or Linux builds counts. So a test renamed, removed or commented out fails `go test` until the
+    page names the one that proves that check now (`results/docs/threat-model/`). It reads names, not cases: a case
+    dropped from a table test still passes it, and the claims themselves are checked by reading the code at each
+    merge. The review of this change found rows whose tests passed with their check removed: each now names a test
+    that fails then, one that gained the case it lacked, or it moved to the checks no test proves (`review.txt`, each
+    mutant caught). Those are listed there, not tested in this change: the reply's hop-by-hop headers, the vendor
+    transport's proxy settings and TLS (no test or run has spoken TLS to an upstream), the forwarded header values
+    dropped, another method on a route, `conversation` and `prompt` by name, `checkDir`, the umask a socket is made
+    under, and the caps on request headers and admin lines. Limits: a request and its reply are scanned for their own
+    session's key and decoys only, so a guest that holds another session's values sends them to the vendor with no
+    refusal and no alert (the page lists it, with the probe in `review.txt`). The gateway creates its audit log 0600,
+    and a log already there keeps its mode. The merge with main at e14cccd brought the fixes of #10 to #14 and #16 to
+    #20, which closed every open issue the page listed but #21 and #22: each row those fixes changed was checked against
+    the code again and names their tests, and what each fix leaves, such as the metrics' lack of authentication and the
+    hash chain's lack of a key, is under By design (`results/docs/threat-model/merge-105/`).

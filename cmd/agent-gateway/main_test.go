@@ -174,7 +174,8 @@ func TestServe(t *testing.T) {
 }
 
 // A client that sends its headers and holds back the body never pins a connection slot (#37): a refusal before the
-// body is read closes the connection at once. A long stream still outlives the server's ReadTimeout.
+// body is read closes the connection at once. A long stream still outlives the server's ReadTimeout. The slots are
+// serve's: while two idle connections hold max_conns 2, a third is not served until one of them closes.
 func TestWithheldBodyFreesSlot(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "agent-gateway-test-")
 	if err != nil {
@@ -204,6 +205,30 @@ func TestWithheldBodyFreesSlot(t *testing.T) {
 	go func() { done <- serve(ctx, c, func(_ string, ln net.Listener) { addr <- ln.Addr().String() }) }()
 	gw := <-addr
 	defer func() { cancel(); <-done }()
+	var held []net.Conn // two idle connections, which take both slots in the order they come, then a probe
+	for range 3 {
+		conn, err := net.Dial("tcp", gw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		held = append(held, conn)
+	}
+	probe := bufio.NewReader(held[2])
+	io.WriteString(held[2], "HEAD /anthropic/api/hello HTTP/1.1\r\nHost: gw\r\n\r\n")
+	held[2].SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	if _, err := probe.Peek(1); err == nil {
+		t.Fatal("a third connection was served while two held max_conns 2")
+	}
+	held[0].Close()
+	held[2].SetReadDeadline(time.Now().Add(5 * time.Second))
+	if resp, err := http.ReadResponse(probe, &http.Request{Method: "HEAD"}); err != nil {
+		t.Fatalf("the probe, once an idle connection closed: %v", err)
+	} else if resp.StatusCode != 200 {
+		t.Fatalf("the probe, once an idle connection closed: %d", resp.StatusCode)
+	}
+	held[1].Close()
+	held[2].Close()
 	for range 2 { // every slot: a keyless POST with a Content-Length, and no body
 		conn, err := net.Dial("tcp", gw)
 		if err != nil {

@@ -1,0 +1,52 @@
+# The merge of origin/main e14cccd (#104, #105, #106, #108, #109 and #110) into issue-23-threat-model 69218e8,
+# before its commit. go1.26.11 darwin/arm64, load averages 81.31 47.39 30.85 at the start.
+
+# scripts/check.sh > out 2>&1; echo $?   (exit 0; no pipe, so the exit status is the script's)
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	21.363s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	2.451s
+ok  	github.com/dbabi/agent-gateway/docs	4.537s
+ok  	github.com/dbabi/agent-gateway/internal/audit	9.681s
+ok  	github.com/dbabi/agent-gateway/internal/canary	9.294s
+ok  	github.com/dbabi/agent-gateway/internal/config	3.696s
+ok  	github.com/dbabi/agent-gateway/internal/egress	17.493s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	54.093s
+ok  	github.com/dbabi/agent-gateway/internal/metrics	3.923s
+ok  	github.com/dbabi/agent-gateway/internal/schema	14.285s
+ok  	github.com/dbabi/agent-gateway/internal/session	4.331s
+shellcheck: ok
+
+# GOPROXY=file://$(go env GOMODCACHE)/cache/download go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+# exit 0, no output
+# GOOS=linux staticcheck ./...   (the same v0.8.2, go installed from the module cache into a temp GOBIN; staticcheck 2026.2.2 (0.8.2))
+# exit 0, no output
+# GOOS=linux go vet ./...
+# exit 0, no output
+
+# go test -race -count=1 -run '^TestThreatModel$' -v ./docs/
+=== RUN   TestThreatModel
+--- PASS: TestThreatModel (0.17s)
+PASS
+ok  	github.com/dbabi/agent-gateway/docs	1.447s
+
+# go test -list . ./...   (darwin)
+# 151 top-level tests, 10 fuzz tests and 9 benchmarks, in 11 packages; TestPeerUID (peer_linux_test.go) makes 152 on
+# Linux. That is main's 150 (151 on Linux) and the branch's TestThreatModel. No test name is declared in two packages.
+
+# The code merged with no conflict: the branch changes only tests (admin_test.go, main_test.go, sockets_test.go,
+# gateway_test.go), and TestReplyChecks has main's 26 cases and the branch's gzip stream case, 27.
+# Five docs had conflicts, each resolved as the union of both sides:
+#   DECISIONS.md: main's 60 to 71 first, then the threat model as 72.
+#   STATUS.md: main's lines for #12, #16, #17, #19, #20 and #18, then the branch's for #23.
+#   docs/wiki/FAQ.md: main's policies and reload line; the metrics line from main and the threat model line from the
+#     branch, as one.
+#   docs/wiki/Security-Model.md: main's upstream row (no #12) and metrics boundary; the branch's guest row and its
+#     audit log mode; main's audit log row with the branch's "created with mode 0600 if it is missing".
+#   docs/wiki/Testing.md: every row of both, word by word where both changed one (cmd/agent-gateway, internal/audit,
+#     the gateway's requests and replies rows), with the counts above.
+# docs/THREAT-MODEL.md had no conflict, but main's merges closed every open issue it listed but #21 and #22. Each row
+# they changed was checked against the code at e14cccd and rewritten: the boundaries (a reload, the metrics), G1 (an
+# escape split across two deltas, #12), G3 (a policy per session, #16), G6 (a reopen on SIGHUP, #19), G8 (a reload
+# that drops a key, #17), G9 (no metric label holds a secret, #18), and By design (a named policy is whole, what a
+# reload leaves running, the chain's lack of a key, #20, and the metrics' lack of authentication).

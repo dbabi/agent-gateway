@@ -169,7 +169,7 @@ Status: planned. [Milestone 6 on GitHub](https://github.com/dbabi/agent-gateway/
 |---|---|
 | [#21](https://github.com/dbabi/agent-gateway/issues/21) | The repo owner's run of both CLIs with real Anthropic and OpenAI keys. Only the owner can do it (see below). |
 | [#22](https://github.com/dbabi/agent-gateway/issues/22) | Release binaries for Linux and macOS on arm64 and amd64, a `SHA256SUMS` file signed with minisign, and a container image on ghcr.io. Today there is no release: you build from source. |
-| [#23](https://github.com/dbabi/agent-gateway/issues/23) | A threat model in `docs/THREAT-MODEL.md`: assets, trust boundaries, attacker goals, the checks against them, and known limits. SECURITY.md will link it. |
+| [#23](https://github.com/dbabi/agent-gateway/issues/23) | **Fixed.** A [threat model](../THREAT-MODEL.md): the assets, the attackers and their goals, the trust boundaries, each check with the test that proves it, the checks no test proves yet, and the known limits, with their open issues. SECURITY.md, README.md and the [Security Model](Security-Model.md) link it. `TestThreatModel` fails if it names a test that does not exist or links a file that is not there ([results/docs/threat-model/](../../results/docs/threat-model/)). |
 | [#24](https://github.com/dbabi/agent-gateway/issues/24) | This wiki: the pages in `docs/wiki`, and a workflow that copies them to the GitHub wiki. |
 | [#26](https://github.com/dbabi/agent-gateway/issues/26) | The repo's social preview image. Only the owner can do it (see below). |
 | [#27](https://github.com/dbabi/agent-gateway/issues/27) | Keep the name agent-gateway, or rename it before the first release. Only the owner can decide (see below). |

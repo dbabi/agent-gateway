@@ -1,0 +1,367 @@
+# bash results/docs/threat-model/review.sh <base> <branch> <scratch>
+# <base>: this branch at 730acf0 (git archive). <branch>: the same with this change's files. The -v logs of a test that
+# fails are left in, and the lines the gateway logs are left out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 22.17 21.67 31.09 (before the run)
+## 1. Before: each check removed from <base>, then the tests its row names. Each passes: they did not prove it.
+# sed -i '' 's/len(enc) > 1 || len(enc) == 1 && !strings.EqualFold(enc\[0\], "identity")/len(enc) > 1/' internal/gateway/gateway.go
+# -	if enc := resp.Header.Values("Content-Encoding"); len(enc) > 1 || len(enc) == 1 && !strings.EqualFold(enc[0], "identity") {
+# +	if enc := resp.Header.Values("Content-Encoding"); len(enc) > 1 {
+# go test -count=1 -run '^TestReplyChecks$' ./internal/gateway/
+ok  	github.com/dbabi/agent-gateway/internal/gateway	1.579s
+
+# sed -i '' 's|if err != nil { // uid means nothing then|if false { // uid means nothing then|' cmd/agent-gateway/admin.go
+# -	if err != nil { // uid means nothing then: log the error alone
+# +	if false { // uid means nothing then: log the error alone
+# go test -count=1 -run '^(TestAdmin|TestAdminPeer|TestParseAdmin|TestParseRefuses)$' ./cmd/agent-gateway/ ./internal/config/
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.661s
+ok  	github.com/dbabi/agent-gateway/internal/config	0.899s
+
+# sed -i '' 's|case err != nil: // uid means nothing then: log the error alone|case false:|' cmd/agent-gateway/sockets.go
+# -		case err != nil: // uid means nothing then: log the error alone
+# +		case false:
+# go test -count=1 -run '^(TestSessionSockets|TestParseSessionDir)$' ./cmd/agent-gateway/ ./internal/config/
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	2.641s
+ok  	github.com/dbabi/agent-gateway/internal/config	0.838s
+
+# sed -i '' 's/srv.Serve(limit(ln, c.MaxConns))/srv.Serve(ln)/' cmd/agent-gateway/main.go
+# -		go func() { errs <- srv.Serve(limit(ln, c.MaxConns)) }()
+# +		go func() { errs <- srv.Serve(ln) }()
+# go test -count=1 -run '^(TestLimit|TestWithheldBodyFreesSlot)$' ./cmd/agent-gateway/
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	2.519s
+
+# sed -i '' 's/Transport: d.Transport()/Transport: http.DefaultTransport/' cmd/agent-gateway/main.go
+# -	gw := &gateway.Server{Policy: c.Policy, Sessions: c.Sessions, Upstreams: c.Upstreams, Transport: d.Transport(), Audit: al, Caps: c.Caps}
+# +	gw := &gateway.Server{Policy: c.Policy, Sessions: c.Sessions, Upstreams: c.Upstreams, Transport: http.DefaultTransport, Audit: al, Caps: c.Caps}
+# go test -count=1 -run '^(TestDial|TestCheckRejectsUnservable)$' ./internal/egress/ ./internal/config/
+ok  	github.com/dbabi/agent-gateway/internal/egress	0.896s
+ok  	github.com/dbabi/agent-gateway/internal/config	1.065s
+
+# sed -i '' 's/resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden/resp.StatusCode == http.StatusUnauthorized/' internal/gateway/gateway.go
+# -	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+# +	if resp.StatusCode == http.StatusUnauthorized {
+# go test -count=1 -run '^TestUpstreamAuth$' ./internal/gateway/
+ok  	github.com/dbabi/agent-gateway/internal/gateway	0.632s
+
+# sed -i '' 's/if !q.read {/if false {/' internal/gateway/gateway.go
+# -	if !q.read {
+# +	if false {
+# go test -count=1 -run '^(TestLimit|TestWithheldBodyFreesSlot)$' ./cmd/agent-gateway/
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	4.497s
+
+# sed -i '' 's/syscall.Umask(0o177)/syscall.Umask(0o022)/' cmd/agent-gateway/main.go
+# -	old := syscall.Umask(0o177) // the socket is never open to others, even before the chmod
+# +	old := syscall.Umask(0o022) // the socket is never open to others, even before the chmod
+# go test -count=1 -run '^(TestServe|TestBind|TestParseRefuses|TestCheckRejectsUnservable|TestDuplicateListeners)$' ./cmd/agent-gateway/ ./internal/config/
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.886s
+ok  	github.com/dbabi/agent-gateway/internal/config	0.576s
+
+## 2. After: the same checks removed from <branch>, then the test its row names now. Each fails. The umask has no
+## test: the page lists it with the checks no test proves.
+# sed -i '' 's/len(enc) > 1 || len(enc) == 1 && !strings.EqualFold(enc\[0\], "identity")/len(enc) > 1/' internal/gateway/gateway.go
+# -	if enc := resp.Header.Values("Content-Encoding"); len(enc) > 1 || len(enc) == 1 && !strings.EqualFold(enc[0], "identity") {
+# +	if enc := resp.Header.Values("Content-Encoding"); len(enc) > 1 {
+# go test -count=1 -run '^TestReplyChecks$' ./internal/gateway/
+--- FAIL: TestReplyChecks (0.92s)
+    gateway_test.go:1653: the OpenAI key in a buffered body: 502 upstream, cut false, outcome reflect
+    gateway_test.go:1653: the OpenAI key in a reply header: 502 upstream, cut false, outcome reflect
+    gateway_test.go:1653: a canary in a reply header: 502 canary_reply, cut false, outcome canary_reply
+    gateway_test.go:1653: a canary in a stream's reply header: 502 canary_reply, cut false, outcome canary_reply
+    gateway_test.go:1653: the OpenAI key in hex in a reply header's name: 502 upstream, cut false, outcome reflect
+    gateway_test.go:1653: a canary in hex in a reply header's name: 502 canary_reply, cut false, outcome canary_reply
+    gateway_test.go:1653: the OpenAI key split across two reply headers: 502 upstream, cut false, outcome reflect
+    gateway_test.go:1653: the OpenAI key in hex split between a reply header's name and its value: 502 upstream, cut false, outcome reflect
+    gateway_test.go:1653: a canary in hex split between a reply header's name and its value: 502 canary_reply, cut false, outcome canary_reply
+    gateway_test.go:1653: two Content-Encoding values, identity then a gzipped body with the OpenAI key: 502 upstream, cut false, outcome encoding
+    gateway_test.go:1651: a Responses stream under one Content-Encoding, gzip, with the OpenAI key: 200, cut false, outcome ok, and 61 bytes of the secret in a row reached the agent; want 502 upstream, cut false, outcome encoding, and fewer than 8
+    gateway_test.go:1653: a UTF-16LE buffered body with the OpenAI key behind a \u escape: 502 upstream, cut false, outcome charset
+    gateway_test.go:1653: a UTF-16LE buffered body with a canary behind a \u escape: 502 upstream, cut false, outcome charset
+    gateway_test.go:1653: a buffered body that is not UTF-8: 502 upstream, cut false, outcome charset
+    gateway_test.go:1653: a type with charset utf-7, and the OpenAI key in UTF-7: 502 upstream, cut false, outcome charset
+    gateway_test.go:1653: a buffered reply whose read breaks: 502 upstream, cut false, outcome upstream_read
+    gateway_test.go:1653: a clean buffered Chat reply: 200, cut false, outcome ok
+    gateway_test.go:1653: a Responses stream that splits the OpenAI key across two deltas: 200, cut true, outcome reflect
+    gateway_test.go:1653: a Chat stream that splits the OpenAI key across two deltas: 200, cut true, outcome reflect
+    gateway_test.go:1653: a Responses stream whose read ends just after the closing quote of the key's first half: 200, cut true, outcome reflect
+    gateway_test.go:1653: a Chat stream whose read ends just after the closing quote of the key's first half: 200, cut true, outcome reflect
+    gateway_test.go:1653: a Responses stream that breaks after its first event: 200, cut true, outcome upstream_cut
+    gateway_test.go:1653: a Chat stream that breaks mid-event: 200, cut true, outcome upstream_cut
+    gateway_test.go:1653: a clean Responses stream: 200, cut false, outcome ok
+    gateway_test.go:1763: a stream that splits the key across two events: at each of 456 read boundaries, cut with no part of the key passed
+    gateway_test.go:1763: a stream with no newline at its end that splits the key across two events: at each of 454 read boundaries, cut with no part of the key passed
+    gateway_test.go:1808: a stream request's reply labelled application/json, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: lines that end in a bare CR, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: each event's data on two data lines, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: the last delta on a line past maxLine, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: the last delta with a sibling choices that is a number, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: the last text delta with a thinking that is a number, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: the last delta with a Delta after it, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: a stream request's reply labelled application/json, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: lines that end in a bare CR, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: each event's data on two data lines, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: the last delta on a line past maxLine, a canary split across two events: cut, its first half passed true, its second false
+    gateway_test.go:1808: the last delta with a sibling choices that is a number, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: the last text delta with a thinking that is a number, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: the last delta with a Delta after it, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1840: a delta line inside a document with no delta, the real key on either side: cut, its first half passed false, its second false
+    gateway_test.go:1840: a delta split over two data lines, between the halves, the real key on either side: cut, its first half passed false, its second false
+    gateway_test.go:1840: a delta line inside a document with no delta, a canary on either side: cut, its first half passed false, its second false
+    gateway_test.go:1840: a delta split over two data lines, between the halves, a canary on either side: cut, its first half passed false, its second false
+    gateway_test.go:1887: the real key split between content_block_start's text and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: a canary split between content_block_start's text and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: the real key split between content_block_start's thinking and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: a canary split between content_block_start's thinking and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: the real key split between message_start's content and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: a canary split between message_start's content and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: the real key split between response.created's output and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: a canary split between response.created's output and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: the real key split between output_item.added's arguments and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: a canary split between output_item.added's arguments and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: the real key split between output_item.added's content and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: a canary split between output_item.added's content and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: the real key split between content_part.added's text and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: a canary split between content_part.added's text and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1928: a decoy that starts with n, split across two text deltas after a backslash: cut
+    gateway_test.go:1928: a decoy that starts with n, split across two thinking deltas after a backslash: cut
+    gateway_test.go:1958: the real key \u-escaped in the error event: cut, with no part of it passed
+    gateway_test.go:1958: the real key \u-escaped in the message_start event: cut, with no part of it passed
+    gateway_test.go:1958: a canary \u-escaped in the error event: cut, with no part of it passed
+    gateway_test.go:1958: a canary \u-escaped in the message_start event: cut, with no part of it passed
+    gateway_test.go:1980: the real key as base64 wrapped at 64 columns: buffered 502 upstream; stream cut, with no half of it passed
+    gateway_test.go:1980: the real key as base64 with a space in it: buffered 502 upstream; stream cut, with no half of it passed
+    gateway_test.go:1980: the real key as hex in mixed case: buffered 502 upstream; stream cut, with no half of it passed
+    gateway_test.go:1980: the real key as hex with a space between bytes: buffered 502 upstream; stream cut, with no half of it passed
+    gateway_test.go:1980: the real key as percent-encoding in mixed case: buffered 502 upstream; stream cut, with no half of it passed
+    gateway_test.go:1980: the real key as the raw key split by a line break: buffered 502 upstream; stream cut, with no half of it passed
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	1.477s
+FAIL
+
+# sed -i '' 's|if err != nil { // uid means nothing then|if false { // uid means nothing then|' cmd/agent-gateway/admin.go
+# -	if err != nil { // uid means nothing then: log the error alone
+# +	if false { // uid means nothing then: log the error alone
+# go test -count=1 -run '^TestAdminPeer$' ./cmd/agent-gateway/
+--- FAIL: TestAdminPeer (5.01s)
+    admin_test.go:398: a peer error: 100 reply bytes, read unix ->/tmp/agent-gateway-test-2468937170/admin.sock: i/o timeout; want the connection closed with none
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	5.498s
+FAIL
+
+# sed -i '' 's|case err != nil: // uid means nothing then: log the error alone|case false:|' cmd/agent-gateway/sockets.go
+# -		case err != nil: // uid means nothing then: log the error alone
+# +		case false:
+# go test -count=1 -run '^TestSessionSockets$' ./cmd/agent-gateway/
+--- FAIL: TestSessionSockets (2.02s)
+    sockets_test.go:222: a peer whose uid can't be read on gw.sock: 194 bytes back, <nil>; want the connection closed with none
+    sockets_test.go:222: a peer whose uid can't be read on proxy.sock: 321 bytes back, <nil>; want the connection closed with none
+    sockets_test.go:249: the revoke's ack, with a tunnel and a request open on wp-alpha's sockets, after 471µs
+    sockets_test.go:277: wp-ttl's sockets and dir gone 1.901s after its add with ttl_s 1
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	2.597s
+FAIL
+
+# sed -i '' 's/srv.Serve(limit(ln, c.MaxConns))/srv.Serve(ln)/' cmd/agent-gateway/main.go
+# -		go func() { errs <- srv.Serve(limit(ln, c.MaxConns)) }()
+# +		go func() { errs <- srv.Serve(ln) }()
+# go test -count=1 -run '^TestWithheldBodyFreesSlot$' ./cmd/agent-gateway/
+--- FAIL: TestWithheldBodyFreesSlot (0.00s)
+    main_test.go:221: a third connection was served while two held max_conns 2
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.529s
+FAIL
+
+# sed -i '' 's/Transport: d.Transport()/Transport: http.DefaultTransport/' cmd/agent-gateway/main.go
+# -	gw := &gateway.Server{Policy: c.Policy, Sessions: c.Sessions, Upstreams: c.Upstreams, Transport: d.Transport(), Audit: al, Caps: c.Caps}
+# +	gw := &gateway.Server{Policy: c.Policy, Sessions: c.Sessions, Upstreams: c.Upstreams, Transport: http.DefaultTransport, Audit: al, Caps: c.Caps}
+# go test -count=1 -run '^TestServe$' ./cmd/agent-gateway/
+--- FAIL: TestServe (0.03s)
+    main_test.go:92: over the socket: 502, upstream key ok: false
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.564s
+FAIL
+
+# sed -i '' 's/resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden/resp.StatusCode == http.StatusUnauthorized/' internal/gateway/gateway.go
+# -	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+# +	if resp.StatusCode == http.StatusUnauthorized {
+# go test -count=1 -run '^TestReplyChecks$' ./internal/gateway/
+--- FAIL: TestReplyChecks (0.93s)
+    gateway_test.go:1653: the OpenAI key in a buffered body: 502 upstream, cut false, outcome reflect
+    gateway_test.go:1653: the OpenAI key in a reply header: 502 upstream, cut false, outcome reflect
+    gateway_test.go:1653: a canary in a reply header: 502 canary_reply, cut false, outcome canary_reply
+    gateway_test.go:1653: a canary in a stream's reply header: 502 canary_reply, cut false, outcome canary_reply
+    gateway_test.go:1653: the OpenAI key in hex in a reply header's name: 502 upstream, cut false, outcome reflect
+    gateway_test.go:1653: a canary in hex in a reply header's name: 502 canary_reply, cut false, outcome canary_reply
+    gateway_test.go:1653: the OpenAI key split across two reply headers: 502 upstream, cut false, outcome reflect
+    gateway_test.go:1653: the OpenAI key in hex split between a reply header's name and its value: 502 upstream, cut false, outcome reflect
+    gateway_test.go:1653: a canary in hex split between a reply header's name and its value: 502 canary_reply, cut false, outcome canary_reply
+    gateway_test.go:1653: two Content-Encoding values, identity then a gzipped body with the OpenAI key: 502 upstream, cut false, outcome encoding
+    gateway_test.go:1653: a Responses stream under one Content-Encoding, gzip, with the OpenAI key: 502 upstream, cut false, outcome encoding
+    gateway_test.go:1653: a UTF-16LE buffered body with the OpenAI key behind a \u escape: 502 upstream, cut false, outcome charset
+    gateway_test.go:1653: a UTF-16LE buffered body with a canary behind a \u escape: 502 upstream, cut false, outcome charset
+    gateway_test.go:1653: a buffered body that is not UTF-8: 502 upstream, cut false, outcome charset
+    gateway_test.go:1653: a type with charset utf-7, and the OpenAI key in UTF-7: 502 upstream, cut false, outcome charset
+    gateway_test.go:1653: a buffered reply whose read breaks: 502 upstream, cut false, outcome upstream_read
+    gateway_test.go:1653: a clean buffered Chat reply: 200, cut false, outcome ok
+    gateway_test.go:1653: a Responses stream that splits the OpenAI key across two deltas: 200, cut true, outcome reflect
+    gateway_test.go:1653: a Chat stream that splits the OpenAI key across two deltas: 200, cut true, outcome reflect
+    gateway_test.go:1653: a Responses stream whose read ends just after the closing quote of the key's first half: 200, cut true, outcome reflect
+    gateway_test.go:1653: a Chat stream whose read ends just after the closing quote of the key's first half: 200, cut true, outcome reflect
+    gateway_test.go:1653: a Responses stream that breaks after its first event: 200, cut true, outcome upstream_cut
+    gateway_test.go:1653: a Chat stream that breaks mid-event: 200, cut true, outcome upstream_cut
+    gateway_test.go:1653: a clean Responses stream: 200, cut false, outcome ok
+    gateway_test.go:1665: denial header "", body what ""
+    gateway_test.go:1667: status-403: 403 , want 502 upstream
+    gateway_test.go:1763: a stream that splits the key across two events: at each of 456 read boundaries, cut with no part of the key passed
+    gateway_test.go:1763: a stream with no newline at its end that splits the key across two events: at each of 454 read boundaries, cut with no part of the key passed
+    gateway_test.go:1808: a stream request's reply labelled application/json, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: lines that end in a bare CR, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: each event's data on two data lines, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: the last delta on a line past maxLine, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: the last delta with a sibling choices that is a number, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: the last text delta with a thinking that is a number, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: the last delta with a Delta after it, the real key split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: a stream request's reply labelled application/json, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: lines that end in a bare CR, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: each event's data on two data lines, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: the last delta on a line past maxLine, a canary split across two events: cut, its first half passed true, its second false
+    gateway_test.go:1808: the last delta with a sibling choices that is a number, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: the last text delta with a thinking that is a number, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1808: the last delta with a Delta after it, a canary split across two events: cut, its first half passed false, its second false
+    gateway_test.go:1840: a delta line inside a document with no delta, the real key on either side: cut, its first half passed false, its second false
+    gateway_test.go:1840: a delta split over two data lines, between the halves, the real key on either side: cut, its first half passed false, its second false
+    gateway_test.go:1840: a delta line inside a document with no delta, a canary on either side: cut, its first half passed false, its second false
+    gateway_test.go:1840: a delta split over two data lines, between the halves, a canary on either side: cut, its first half passed false, its second false
+    gateway_test.go:1887: the real key split between content_block_start's text and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: a canary split between content_block_start's text and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: the real key split between content_block_start's thinking and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: a canary split between content_block_start's thinking and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: the real key split between message_start's content and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: a canary split between message_start's content and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: the real key split between response.created's output and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: a canary split between response.created's output and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: the real key split between output_item.added's arguments and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: a canary split between output_item.added's arguments and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: the real key split between output_item.added's content and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: a canary split between output_item.added's content and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: the real key split between content_part.added's text and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1887: a canary split between content_part.added's text and the first delta: cut, its first half passed false, its second false
+    gateway_test.go:1928: a decoy that starts with n, split across two text deltas after a backslash: cut
+    gateway_test.go:1928: a decoy that starts with n, split across two thinking deltas after a backslash: cut
+    gateway_test.go:1958: the real key \u-escaped in the error event: cut, with no part of it passed
+    gateway_test.go:1958: the real key \u-escaped in the message_start event: cut, with no part of it passed
+    gateway_test.go:1958: a canary \u-escaped in the error event: cut, with no part of it passed
+    gateway_test.go:1958: a canary \u-escaped in the message_start event: cut, with no part of it passed
+    gateway_test.go:1980: the real key as base64 wrapped at 64 columns: buffered 502 upstream; stream cut, with no half of it passed
+    gateway_test.go:1980: the real key as base64 with a space in it: buffered 502 upstream; stream cut, with no half of it passed
+    gateway_test.go:1980: the real key as hex in mixed case: buffered 502 upstream; stream cut, with no half of it passed
+    gateway_test.go:1980: the real key as hex with a space between bytes: buffered 502 upstream; stream cut, with no half of it passed
+    gateway_test.go:1980: the real key as percent-encoding in mixed case: buffered 502 upstream; stream cut, with no half of it passed
+    gateway_test.go:1980: the real key as the raw key split by a line break: buffered 502 upstream; stream cut, with no half of it passed
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	1.451s
+FAIL
+
+# sed -i '' 's/if !q.read {/if false {/' internal/gateway/gateway.go
+# -	if !q.read {
+# +	if false {
+# go test -count=1 -run '^TestDenyFloodBounded$' ./internal/gateway/
+--- FAIL: TestDenyFloodBounded (5.05s)
+    gateway_test.go:2334: GET /x HTTP/1.1: 404 without Connection: close
+    gateway_test.go:2334: POST /anthropic/v1/messages HTTP/1.1: 401 without Connection: close
+    gateway_test.go:2332: POST /anthropic/v1/messages HTTP/1.1: no reply: read tcp 127.0.0.1:51377->127.0.0.1:51373: i/o timeout
+    gateway_test.go:2332: HEAD /anthropic/api/hello HTTP/1.1: no reply: read tcp 127.0.0.1:51683->127.0.0.1:51373: i/o timeout
+    gateway_test.go:2370: 1 s of pipelined GET /x: 52101 refusals read on 1 connections; 3362 audit bytes, 1723 stderr bytes
+    gateway_test.go:2391: the audit log counts 23 refusals before a session, want 4 or 5
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	5.575s
+FAIL
+
+## 3. TestThreatModel. <branch>'s, on <base>'s pages, fails. On <branch> it fails at each change, and passes unchanged.
+# <base>, with <branch>'s docs/threatmodel_test.go
+# no change
+# go test -count=1 -run '^TestThreatModel$' ./docs/
+--- FAIL: TestThreatModel (0.02s)
+    threatmodel_test.go:54: THREAT-MODEL.md names TestBodySlotReleasedOnPanic, which wiki/Testing.md does not
+    threatmodel_test.go:54: THREAT-MODEL.md names TestBodyTimeoutFromArrival, which wiki/Testing.md does not
+    threatmodel_test.go:54: THREAT-MODEL.md names TestCrossSessionBodySlots, which wiki/Testing.md does not
+    threatmodel_test.go:54: THREAT-MODEL.md names TestDenyFloodBounded, which wiki/Testing.md does not
+    threatmodel_test.go:54: THREAT-MODEL.md names TestPtrNoCanaryLeak, which wiki/Testing.md does not
+    threatmodel_test.go:54: THREAT-MODEL.md names TestSessionDenyNotSuppressed, which wiki/Testing.md does not
+    threatmodel_test.go:51: THREAT-MODEL.md names TestSplitSecretNotLogged, which internal/audit and internal/gateway each declare: give each its own name
+    threatmodel_test.go:54: THREAT-MODEL.md names TestSplitSecretNotLogged, which wiki/Testing.md does not
+    threatmodel_test.go:54: THREAT-MODEL.md names TestWithheldBodyFreesSlot, which wiki/Testing.md does not
+FAIL
+FAIL	github.com/dbabi/agent-gateway/docs	0.480s
+FAIL
+
+# perl -0pi -e 's{^(func TestUpstreamAuth\(.*?^\}\n)}{/*\n$1*/\n}ms' internal/gateway/gateway_test.go
+# +/*
+# +*/
+# go test -count=1 -run '^TestThreatModel$' ./docs/
+--- FAIL: TestThreatModel (0.03s)
+    threatmodel_test.go:49: THREAT-MODEL.md names TestUpstreamAuth, which no _test.go file declares
+FAIL
+FAIL	github.com/dbabi/agent-gateway/docs	0.479s
+FAIL
+
+# printf '\nfunc TestOwner(*testing.T) {}\n' >> internal/audit/audit_test.go
+# +func TestOwner(*testing.T) {}
+# go test -count=1 -run '^TestThreatModel$' ./docs/
+--- FAIL: TestThreatModel (0.02s)
+    threatmodel_test.go:51: THREAT-MODEL.md names TestOwner, which internal/audit and internal/session each declare: give each its own name
+FAIL
+FAIL	github.com/dbabi/agent-gateway/docs	0.452s
+FAIL
+
+# perl -0pi -e 's{^package session}{//go:build ignore\n\npackage session}m' internal/session/session_test.go
+# +//go:build ignore
+# go test -count=1 -run '^TestThreatModel$' ./docs/
+--- FAIL: TestThreatModel (0.04s)
+    threatmodel_test.go:49: THREAT-MODEL.md names TestOwner, which no _test.go file declares
+    threatmodel_test.go:49: THREAT-MODEL.md names TestStoreAdd, which no _test.go file declares
+    threatmodel_test.go:49: THREAT-MODEL.md names TestStoreRefuses, which no _test.go file declares
+    threatmodel_test.go:49: THREAT-MODEL.md names TestStoreRevoke, which no _test.go file declares
+    threatmodel_test.go:49: THREAT-MODEL.md names TestStoreTTL, which no _test.go file declares
+FAIL
+FAIL	github.com/dbabi/agent-gateway/docs	0.507s
+FAIL
+
+# sed -i '' 's/, `TestQuota` |/ |/' docs/wiki/Testing.md
+# -| `internal/audit` | `TestWrite`, `TestForbid`, `TestSplitSecretNotLogged`, `TestUnforbid`, `TestOpen`, `TestRotate`, `TestRotateFailClosed`, `TestQuota` | A
+# +| `internal/audit` | `TestWrite`, `TestForbid`, `TestSplitSecretNotLogged`, `TestUnforbid`, `TestOpen`, `TestRotate`, `TestRotateFailClosed` | A `Quota` allo
+# go test -count=1 -run '^TestThreatModel$' ./docs/
+--- FAIL: TestThreatModel (0.02s)
+    threatmodel_test.go:54: THREAT-MODEL.md names TestQuota, which wiki/Testing.md does not
+FAIL
+FAIL	github.com/dbabi/agent-gateway/docs	0.457s
+FAIL
+
+# no change
+# go test -count=1 -run '^TestThreatModel$' ./docs/
+ok  	github.com/dbabi/agent-gateway/docs	0.447s
+
+## 4. Probes of the two limits the page now states, each a throwaway test written into a copy of <branch>.
+# crossProbe > internal/gateway/zz_probe_test.go
+# go test -count=1 -run '^TestZZProbeCrossSession$' -v ./internal/gateway/
+=== RUN   TestZZProbeCrossSession
+    zz_probe_test.go:53: wp-alpha's gw.sock, wp-bravo's key in the body: 200 ""; the vendor got the value: true; the agent got it in the reply: false
+    zz_probe_test.go:53: wp-alpha's gw.sock, wp-bravo's decoy in the body: 200 ""; the vendor got the value: true; the agent got it in the reply: false
+    zz_probe_test.go:53: wp-alpha's gw.sock, the config session s1's key in the body: 200 ""; the vendor got the value: true; the agent got it in the reply: false
+    zz_probe_test.go:53: wp-alpha's gw.sock, wp-bravo's key as the User-Agent: 200 ""; the vendor got the value: true; the agent got it in the reply: false
+    zz_probe_test.go:53: the shared listener, s1's request, wp-bravo's key in the body: 200 ""; the vendor got the value: true; the agent got it in the reply: false
+    zz_probe_test.go:53: wp-alpha's gw.sock, a reply that holds s1's key: 200 ""; the vendor got the value: false; the agent got it in the reply: true
+    zz_probe_test.go:53: wp-alpha's gw.sock, its own key in the body: 403 "what=canary id=gw_4c8eb45c1026a5bf"; the vendor got the value: false; the agent got it in the reply: false
+    zz_probe_test.go:56: alert records: 0
+--- PASS: TestZZProbeCrossSession (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	0.491s
+
+# modeProbe > internal/audit/zz_probe_test.go
+# go test -count=1 -run '^TestZZProbeMode$' -v ./internal/audit/
+=== RUN   TestZZProbeMode
+    zz_probe_test.go:32: a log there before Open with mode 0644: false. After a write: -rw-------. After a rotation: the log -rw-------, its old file -rw-------
+    zz_probe_test.go:32: a log there before Open with mode 0644: true. After a write: -rw-r--r--. After a rotation: the log -rw-------, its old file -rw-r--r--
+--- PASS: TestZZProbeMode (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/audit	0.447s
+
+# load averages 22.84 22.21 30.07 (after the run)

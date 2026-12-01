@@ -1,0 +1,66 @@
+# scripts/check.sh
+# branch issue-23-threat-model on main at 66ba12b, with this change's files.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 22.76 32.37 27.68 (after the run)
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	17.879s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.567s
+ok  	github.com/dbabi/agent-gateway/docs	2.345s
+ok  	github.com/dbabi/agent-gateway/internal/audit	3.417s
+ok  	github.com/dbabi/agent-gateway/internal/canary	5.663s
+ok  	github.com/dbabi/agent-gateway/internal/config	2.676s
+ok  	github.com/dbabi/agent-gateway/internal/egress	14.078s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	29.622s
+ok  	github.com/dbabi/agent-gateway/internal/schema	8.328s
+ok  	github.com/dbabi/agent-gateway/internal/session	3.251s
+shellcheck: ok
+
+# staticcheck, by hand, as CI's lint job runs it: the v0.8.2 binary in $HOME/go/bin, and again from the module cache
+# with GOPROXY=file://$HOME/go/pkg/mod/cache/download go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+# staticcheck ./...   (staticcheck 2026.2.2 (0.8.2))
+# exit 0, no output
+# GOOS=linux staticcheck ./...   (the same binary, run for the Linux files)
+# exit 0, no output
+# go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...   (from the module cache)
+# exit 0, no output
+
+# scripts/check.sh, again after the review's fixes: this branch at 730acf0, with that change's files (review.txt).
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 30.08 24.37 30.37 (after the run)
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	18.255s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.653s
+ok  	github.com/dbabi/agent-gateway/docs	1.947s
+ok  	github.com/dbabi/agent-gateway/internal/audit	4.426s
+ok  	github.com/dbabi/agent-gateway/internal/canary	8.072s
+ok  	github.com/dbabi/agent-gateway/internal/config	2.212s
+ok  	github.com/dbabi/agent-gateway/internal/egress	15.535s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	29.585s
+ok  	github.com/dbabi/agent-gateway/internal/schema	10.176s
+ok  	github.com/dbabi/agent-gateway/internal/session	3.263s
+shellcheck: ok
+
+# staticcheck, the same three ways as above: staticcheck ./..., GOOS=linux staticcheck ./..., and
+# GOPROXY=file://$HOME/go/pkg/mod/cache/download go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+# exit 0, no output, each
+
+# scripts/check.sh, once more before the push: this branch at 718414d, with before.txt, after.txt and mutants.txt run
+# again against the test as it is now (only results/ changed).
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 39.41 36.77 33.10 (after the run)
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	18.405s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	3.192s
+ok  	github.com/dbabi/agent-gateway/docs	1.916s
+ok  	github.com/dbabi/agent-gateway/internal/audit	2.566s
+ok  	github.com/dbabi/agent-gateway/internal/canary	10.690s
+ok  	github.com/dbabi/agent-gateway/internal/config	3.159s
+ok  	github.com/dbabi/agent-gateway/internal/egress	17.000s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	33.600s
+ok  	github.com/dbabi/agent-gateway/internal/schema	12.501s
+ok  	github.com/dbabi/agent-gateway/internal/session	1.830s
+shellcheck: ok
+
+# staticcheck, the same three ways as above: staticcheck ./..., GOOS=linux staticcheck ./..., and
+# GOPROXY=file://$HOME/go/pkg/mod/cache/download go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+# exit 0, no output, each
