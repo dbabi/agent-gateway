@@ -447,6 +447,8 @@ Where each check runs:
 The SSE-joined text is checked as the client reads it, which suits text and thinking deltas.
 It is checked decoded once more too, as a tool reads `partial_json` and tool-call arguments, which are JSON.
 That second decode alone would turn a backslash in plain text and the letter after it into one character, so a decoy that starts with `n`, `t`, `r`, `b` or `f` right after a backslash would be missed.
+A tool decodes `partial_json` and arguments once it has joined the deltas, so the second decode reads them joined too: an escape split across two deltas, such as `\u00` at the end of one and `2d` at the start of the next, waits for the next read's text (`unescaper`), and the stream's events wait with it.
+A surrogate pair split so decodes as two U+FFFD, not as its one rune: neither can be part of a key or a canary, which are ASCII.
 
 The events of a stream go out whole, and each is checked, just before it goes out, with its JSON escapes decoded once and twice, as a buffered reply is.
 That covers the events that carry no delta, such as `message_start`, `error` and `response.completed`, which the client's JSON parser decodes too.
@@ -459,7 +461,7 @@ In a stream, bytes wait in the gateway in three cases:
 - The raw matcher holds back a tail that could start the real key.
 - Only whole events go out. The SSE-joined view reads an event only when the empty line that ends it arrives, so the rest of an event waits for it.
   A read that ends inside an event passes none of that event. A client acts on an event only at its end too.
-- While the SSE-joined text, in either of its two forms, ends in what could start the real key, nothing more goes out.
+- While the SSE-joined text, in either of its two forms, ends in what could start the real key, or in an escape still open, nothing more goes out.
   If the next event completes the key, the stream is cut, and the held bytes never reach the agent.
   If it does not, the held bytes go out.
 
@@ -511,7 +513,6 @@ When the vendor has answered, or the agent has gone away before it did, the requ
 
 | Known limit | Issue |
 |---|---|
-| A JSON escape split across two `partial_json` deltas is not decoded. | [#12](https://github.com/dbabi/agent-gateway/issues/12) |
 | The SSE-joined view joins every delta in the order it comes, as one text. An SDK keeps each content block's, choice's and field's text apart, reads only the events it knows, and of a delta only the field its type names. So a key split across two deltas of one block is whole for the SDK and not for the view when text the SDK keeps apart comes between them: a delta of another block, a `refusal` between `content` deltas, a `thinking` inside a text delta, or an unknown event. Vendors send one block at a time. | none yet |
 
 ## The CONNECT proxy
@@ -735,7 +736,7 @@ A line about an upstream error leaves the error's text out if it holds a secret:
 | [internal/schema/json.go](../../internal/schema/json.go) | The JSON depth and value caps | `decodeLimited`, `walkJSON`, `MaxDepth`, `MaxValues` |
 | [internal/gateway/gateway.go](../../internal/gateway/gateway.go) | The request path and the reply relay | `Server.Handler`, `Server.SessionHandler`, `Server.serve`, `readBody`, `requestCanary`, `deny`, `send`, `relay`, `alert`, `wrongSession`, `DefaultCaps` |
 | [internal/gateway/reflect.go](../../internal/gateway/reflect.go) | The reflect matcher for the real key | `newMatcher`, `feed`, `rest`, `contains` |
-| [internal/gateway/views.go](../../internal/gateway/views.go) | The JSON-unescaped and SSE-joined views | `unescapeJSON`, `unescapedViews`, `sseText.feed`, `deltaText` |
+| [internal/gateway/views.go](../../internal/gateway/views.go) | The JSON-unescaped and SSE-joined views | `unescapeJSON`, `unescapedViews`, `unescaper.feed`, `sseText.feed`, `deltaText` |
 | [internal/canary/canary.go](../../internal/canary/canary.go) | Minting canaries, and scanning for them | `Mint`, `Valid`, `New`, `NewSet`, `Set.Hit` |
 | [internal/egress/check.go](../../internal/egress/check.go) | Address checks, the check of the box itself, and allowlist entries | `CheckAddr`, `Private4`, `Private6`, `hostCheck`, `ownAddrs`, `ParseDeny`, `ParseEntry` |
 | [internal/egress/dial.go](../../internal/egress/dial.go) | DNS in the process, and pinned dialing | `Dialer.Addrs`, `Dialer.Dial`, `Dialer.Transport` |

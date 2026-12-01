@@ -99,6 +99,48 @@ func hex4(b []byte) (rune, int) {
 	return r, 4
 }
 
+// unescaper decodes text that comes in pieces as unescapeJSON decodes the whole, as a tool decodes the partial_json or
+// arguments deltas it joins (#12): an escape split between two pieces, such as a "\u00" at the end of one and "2d" at
+// the start of the next, waits in open for the next piece. A surrogate pair split between two decodes as two U+FFFD,
+// not as its one rune: neither can be part of a key or a canary, which are ASCII.
+type unescaper struct{ open []byte }
+
+// feed is b, after the open escape, decoded but for an escape at its end that more bytes could still complete, which
+// it keeps in open. With last, no more bytes come, and an escape left open is decoded as it stands.
+func (u *unescaper) feed(b []byte, last bool) []byte {
+	if len(u.open) > 0 {
+		b = append(u.open, b...)
+	}
+	i := len(b)
+	if !last {
+		i = openEscape(b)
+	}
+	u.open = bytes.Clone(b[i:])
+	return unescapeJSON(b[:i])
+}
+
+// openEscape is where b ends in an escape that more bytes could still complete: a "\" that starts one, or a "\u" with
+// fewer than four hex digits. It is len(b) if b ends in none.
+func openEscape(b []byte) int {
+	from := max(0, len(b)-5) // the longest: "\u" and three hex digits
+	i := bytes.LastIndexByte(b[from:], '\\')
+	if i < 0 {
+		return len(b)
+	}
+	i += from
+	if r := b[i+1:]; len(r) > 0 && (r[0] != 'u' || len(bytes.Trim(r[1:], "0123456789abcdefABCDEF")) > 0) {
+		return len(b) // a whole escape, such as \n, or a \u that a byte other than a hex digit ends
+	}
+	j := i
+	for j > 0 && b[j-1] == '\\' {
+		j--
+	}
+	if (i-j)%2 == 1 { // b[i] is the second byte of a \\
+		return len(b)
+	}
+	return i
+}
+
 // maxLine bounds what sseText holds while it waits for an event's end: the line it reads and the event's data so
 // far. Past it, feed fails (event_bytes), and the stream is cut: the view could not read the event.
 const maxLine = 4 << 20

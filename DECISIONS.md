@@ -26,8 +26,8 @@ Each decision, and why. Newest last.
    client joins them). Now the request body and buffered replies are also scanned with JSON escapes decoded. Streams
    are also scanned as the joined delta text (Anthropic `text`, `partial_json` and `thinking`; OpenAI Responses
    `delta`; Chat `choices[].delta`). While the joined text ends in what could start the real key, events are held
-   back, so the event that would complete it is cut and the earlier ones never reach the agent. Limit: an escape split
-   across two delta events in `partial_json` is not decoded.
+   back, so the event that would complete it is cut and the earlier ones never reach the agent. An escape split across
+   two delta events in `partial_json` was not decoded, until the view kept it open for the next one (60).
 7. **The model API has no TLS on the agent side.** The agent talks plain HTTP over a Unix socket or loopback, and the
    gateway does TLS to the vendor. There is no MITM CA to install or trust, and no TLS termination of anything.
 8. **The proxy is CONNECT only and authenticates with the session key** in `Proxy-Authorization` (Basic password or
@@ -604,3 +604,22 @@ Each decision, and why. Newest last.
     caught by a named test) and the e2e runs `results/e2e-cli/20261201T053236Z/`, and `20261201T053924Z/` after the
     merge with #97's branch and main's #94. Limits: one quota covers all the shared proxy listeners, so a flood of 407s
     hides the records of other 407s, though not their count. Like the model API's, it has no config field.
+
+## 2026-12-01: fast checks, continued
+
+60. **The joined text is decoded again as the tool decodes it, across deltas** (#12). A tool joins its `partial_json`
+    or arguments deltas and then decodes the JSON, so one escape may span two deltas: `\u00` at the end of one and `2d`
+    at the start of the next is a `-`. The view decoded the joined text of each read alone, so an escape split between
+    two reads stayed as it was. The real key with `\u002d` for its first `-`, `\u0073` for its first byte or `\n` in its
+    middle, and a canary the same way, reached the agent whole when the two deltas came in two reads, on origin/main
+    a263dd2 (`results/gateway/split-escape/before.txt`). Now the view keeps an escape still open at the end of a read's
+    text, a `\` that starts one or a `\u` short of its four hex digits, and decodes it with the next read's text, or as
+    it stands at the stream's end. While one is open, events are held back, as while the text ends in a start of the
+    key: it may stand for the key's first byte. `TestSSEText` cuts a text with escapes of each kind between two deltas
+    after each of its bytes, in reads of 1, 3, 17 and all of the stream, and gets what decoding it whole gets. In
+    `TestReplyChecks`, each of the three escapes inside the real key and a canary, cut after each of its bytes, cuts
+    the stream with nothing passed. Five mutants, each caught: no carry, no hold, no check that a backslash starts an
+    escape, a search one byte short, and an escape still open at the end left out
+    (`results/gateway/split-escape/mutants.txt`). Limit: a surrogate pair split between two reads decodes as two
+    U+FFFD, not as its one rune. Neither can be part of a key or a canary, which are ASCII; only a hex dump's text
+    column, of which the canary scan reads at most 258 bytes, counts the two bytes more.

@@ -144,6 +144,12 @@ func textEvent(s string) string {
 	return "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":" + string(b) + "}}\n\n"
 }
 
+// partialEvent is an Anthropic stream event that carries s as a tool input's partial_json delta.
+func partialEvent(s string) string {
+	b, _ := json.Marshal(s)
+	return "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":" + string(b) + "}}\n\n"
+}
+
 // responsesEvent is an OpenAI Responses stream event that carries s as an output text delta.
 func responsesEvent(s string) string {
 	b, _ := json.Marshal(s)
@@ -1949,6 +1955,37 @@ func TestReplyChecks(t *testing.T) {
 				t.Errorf("%s \\u-escaped in the %s event: cut %v, and %d of its bytes in a row reached the agent, JSON-decoded", kind, name, err != nil, n)
 			} else {
 				t.Logf("%s \\u-escaped in the %s event: cut, with no part of it passed", kind, name)
+			}
+		}
+	}
+	// A JSON escape split across two partial_json deltas is decoded as the tool decodes the text it joins them into
+	// (#12): the joined view keeps the open escape for the delta that completes it, and holds the events meanwhile, as
+	// it holds a start of the key. Each delta comes in a read of its own. The escape is \u002d for the secret's
+	// first '-', \n in its middle, or \u0073 for its first byte, cut after each of its bytes but the last.
+	for _, secret := range []string{realAnthropic, g.key} {
+		kind := "the real key"
+		if secret != realAnthropic {
+			kind = "a canary"
+		}
+		half := len(secret) / 2
+		for _, c := range []struct{ name, before, esc, after string }{
+			{"\\u002d for its first '-'", secret[:2], fmt.Sprintf(`\u%04x`, '-'), secret[3:]},
+			{`\n in its middle`, secret[:half], `\n`, secret[half:]},
+			{"\\u0073 for its first byte", "", fmt.Sprintf(`\u%04x`, secret[0]), secret[1:]},
+		} {
+			for at := 1; at < len(c.esc); at++ {
+				first, second := partialEvent(`{"command":"echo `+c.before+c.esc[:at]), partialEvent(c.esc[at:]+c.after+`"}`)
+				framed <- &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}},
+					Body: io.NopCloser(io.MultiReader(strings.NewReader(first), strings.NewReader(second)))}
+				resp := g.post(t, "/anthropic/v1/messages", stream(msg("hi")), nil)
+				b, err := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if err == nil || len(b) > 0 {
+					t.Errorf("%s with %s, cut after the escape's byte %d between two partial_json deltas: cut %v, %d bytes reached the agent, %d of the secret's in a row",
+						kind, c.name, at, err != nil, len(b), keyRun(b, secret))
+				} else {
+					t.Logf("%s with %s, cut after the escape's byte %d between two partial_json deltas: cut, with nothing passed", kind, c.name, at)
+				}
 			}
 		}
 	}
