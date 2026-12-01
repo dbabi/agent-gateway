@@ -604,3 +604,19 @@ Each decision, and why. Newest last.
     caught by a named test) and the e2e runs `results/e2e-cli/20261201T053236Z/`, and `20261201T053924Z/` after the
     merge with #97's branch and main's #94. Limits: one quota covers all the shared proxy listeners, so a flood of 407s
     hides the records of other 407s, though not their count. Like the model API's, it has no config field.
+
+## 2026-12-01: the threat model
+
+60. **The threat model names the tests behind each check, and a test holds it to the code** (#23). README.md said
+    what the gateway does, but not what it protects, from whom, or what it does not stop, and the wiki's Security Model,
+    the long form, names no test. `docs/THREAT-MODEL.md`, in the shape of agentbox's, lists the assets, the attackers
+    and their goals (G1 to G9), the trust boundaries, each check with the tests that prove it, the checks no test proves
+    yet, the known limits with their open issues, and what the tests can't show, each claim checked against the code at
+    66ba12b. `TestThreatModel`, in a `docs` package that holds only that test, fails if the page names a test function
+    that no `_test.go` file defines, links a file that is not there, or loses its link from SECURITY.md, README.md or
+    the Security Model, so a test renamed or removed fails `go test` until the page names the one that proves that
+    check now (`results/docs/threat-model/`). It reads names, not cases: a case dropped from a table test still passes
+    it, and the claims themselves are checked by reading the code at each merge. The checks no test proves are listed
+    there, not tested in this change: the reply's hop-by-hop headers, the vendor transport's proxy settings and TLS (no
+    test or run has spoken TLS to an upstream), the forwarded header values dropped, another method on a route,
+    `conversation` and `prompt` by name, `checkDir`, and the caps on request headers and admin lines.

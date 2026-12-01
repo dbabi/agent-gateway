@@ -29,6 +29,9 @@ on Linux, an admin socket adds, revokes and lists sessions while the gateway run
 take only its key (`results/session/session-sockets/`); and those sockets bound the records their refusals and alerts
 write (`results/session/deny-bounds/`). Its `hello` lists `admin`, `body_shares` and `own_addrs`, then `session_sockets`
 with `session_dir`, and `deny_bounds` with `audit_max_bytes` too: every feature warmpool's egress design asks of it.
+Of milestone 6, #23 is done: [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) names the assets, the attackers and their
+goals, the trust boundaries, the tests that prove each check, the checks no test proves yet, and the known limits, and
+`TestThreatModel` fails if it names a test that does not exist (`results/docs/threat-model/`).
 Work is tracked in issues and on the project board; the wiki is synced from `docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)

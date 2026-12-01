@@ -7,7 +7,7 @@
 This page says what agent-gateway protects, who it defends against, where its trust boundaries are, what each check stops, and what it does not stop yet.
 It describes the `main` branch on 2026-11-29, and the fixes made since then: [Open problems](#open-problems-from-the-first-code-audit) names each fix.
 [How It Works](How-It-Works.md) walks through the same checks step by step. [Configuration](Configuration.md) has every field and its default.
-A threat model in `docs/THREAT-MODEL.md` is planned ([#23]).
+The [threat model](../THREAT-MODEL.md) is the short form: the assets, the attackers and their goals, the trust boundaries, the test that proves each check, and the known limits.
 
 To report a vulnerability, go to [Reporting a vulnerability](#reporting-a-vulnerability).
 
@@ -374,7 +374,6 @@ The problems listed on this page are already known.
 [#20]: https://github.com/dbabi/agent-gateway/issues/20
 [#21]: https://github.com/dbabi/agent-gateway/issues/21
 [#22]: https://github.com/dbabi/agent-gateway/issues/22
-[#23]: https://github.com/dbabi/agent-gateway/issues/23
 [#28]: https://github.com/dbabi/agent-gateway/issues/28
 [#29]: https://github.com/dbabi/agent-gateway/issues/29
 [#30]: https://github.com/dbabi/agent-gateway/issues/30

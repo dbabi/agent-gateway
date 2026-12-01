@@ -1,0 +1,23 @@
+# go test -race -count=1 -run '^TestThreatModel$' -v ./docs/
+# before: main at 66ba12b (git archive into a scratch dir), with only this branch's docs/threatmodel_test.go added.
+# There is no docs/THREAT-MODEL.md, so the test fails at its first read. It failed the same way on 751eca8, the main
+# this branch was first made from.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 43.12 39.30 28.93
+=== RUN   TestThreatModel
+    threatmodel_test.go:25: open THREAT-MODEL.md: no such file or directory
+--- FAIL: TestThreatModel (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/docs	0.571s
+FAIL
+
+# then the same tree with this branch's docs/THREAT-MODEL.md added too, and no other page changed: every test the page
+# names is a test, and every file it links is there, but SECURITY.md, README.md and the wiki's Security Model each have
+# no link to it.
+=== RUN   TestThreatModel
+    threatmodel_test.go:72: ../SECURITY.md has no link to docs/THREAT-MODEL.md
+    threatmodel_test.go:72: ../README.md has no link to docs/THREAT-MODEL.md
+    threatmodel_test.go:72: wiki/Security-Model.md has no link to docs/THREAT-MODEL.md
+--- FAIL: TestThreatModel (0.14s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/docs	0.505s
+FAIL

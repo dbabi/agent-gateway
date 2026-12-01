@@ -37,7 +37,9 @@ set. The binary is 6.8 MB on disk for linux/arm64 ([results/docker/image-content
 A record never holds a secret: the log refuses to write any line that holds a configured or added key or canary.
 
 Status: v0. All of the above is tested and measured on loopback with fake keys and stand-in upstreams. It has not
-been run against the real vendors. See [STATUS.md](STATUS.md) and [DECISIONS.md](DECISIONS.md).
+been run against the real vendors. See [STATUS.md](STATUS.md) and [DECISIONS.md](DECISIONS.md). The
+[threat model](docs/THREAT-MODEL.md) says what the gateway protects, from whom, the test that proves each check, and
+what it does not stop.
 
 ## Quickstart (next to Docker)
 
