@@ -584,7 +584,7 @@ Each decision, and why. Newest last.
     sockets and the log are both bounded: with `session_dir` and `audit_max_bytes`. A refusal on proxy.sock names the
     socket now, as gw.sock's do. Evidence: `results/session/deny-bounds/` (before and after, and 12 mutants, each caught
     by a named test) and the e2e runs `results/e2e-cli/20261201T052210Z/`, and `20261201T053639Z/` after the merge with
-    #94, which cover the shared listeners only. Limits: a session's alerts share one bucket, so a flood of its key
+    #94, and `20261201T060108Z/` after the merge with #99, which cover the shared listeners only. Limits: a session's alerts share one bucket, so a flood of its key
     replays or canary refusals hides the records past it, though not the refusals, which still go out, nor their count,
     and each of those is an attempt already. The buckets' size is fixed, with no config field. The shared listeners keep
     their quota on refusals before a session, and the shared proxy's 407s have none until #98.
