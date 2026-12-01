@@ -7,8 +7,8 @@
 // string) is missed, and so is a value split by letters or digits that no view drops (see rawView).
 //
 // Adapted from agentbox internal/canary (github.com/dbabi/agentbox, Apache-2.0, same owner): the views are the same,
-// plus the numbered and hex dump views, and one pass now reads every view for every canary at once (#10); Valid
-// accepts any long value in the URL-safe alphabet instead of agentbox's one minted shape.
+// plus the numbered and hex dump views, and every canary now shares each view, which reads each write once for all of
+// them (#10); Valid accepts any long value in the URL-safe alphabet instead of agentbox's one minted shape.
 package canary
 
 import (
@@ -69,8 +69,8 @@ func isB64(b byte) bool { return inAlphabet(b) || b == '+' || b == '/' }
 
 func isHex(b byte) bool { return b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F' }
 
-// The views Scan covers, the ways of reading the data that a Set reads in one pass. Each keeps some of the bytes, and
-// looks for each canary's forms in what it kept.
+// The views Scan covers, the ways of reading the data that a Set reads for all its canaries at once. Each keeps some of
+// the bytes, and looks for each canary's forms in what it kept.
 //   - The raw value, with every byte outside its alphabet dropped: it is found split across lines, cut into quoted
 //     pieces joined with +, or split by any other bytes outside the alphabet, such as spaces and punctuation.
 //   - The raw value split across lines that start with a line number, as cat -n, nl, grep -n on one file (with the
@@ -123,35 +123,58 @@ func forms(c string) [nForms][][]byte {
 	return [nForms][][]byte{{raw}, b64, {[]byte(hex.EncodeToString(raw))}}
 }
 
-// What each byte is to the views, by bit. kAlpha must be bit 0, kB64 bit 1 and kHex bit 2: the pass adds them as
-// counts.
+// What each byte is to the views, by bit: each is the bit's place, so a pass adds class[b]>>k&1 to a view's length.
 const (
-	kAlpha = 1 << iota // the raw and numbered views keep it, and so does the dump view in a text column
-	kB64               // the base64 view keeps it
-	kHex               // the hex view keeps it
-	kMark              // '\n', ':', '|', 'x' or 'X': it may move a line view's place, or end a 0x prefix
-	kAny               // every byte has it: a line view reads every byte while it is at a line's start or in a dump
+	kAlpha = iota // the raw and numbered views keep it, and so does the dump view in a text column
+	kB64          // the base64 view keeps it
+	kHex          // the hex view keeps it
 )
 
 var class = func() (t [256]byte) {
 	for i := range t {
 		b := byte(i)
-		t[i] = kAny
-		if inAlphabet(b) {
-			t[i] |= kAlpha
-		}
-		if isB64(b) {
-			t[i] |= kB64
-		}
-		if isHex(b) {
-			t[i] |= kHex
-		}
-		if b == '\n' || b == ':' || b == '|' || b|0x20 == 'x' {
-			t[i] |= kMark
+		for k, in := range [...]bool{kAlpha: inAlphabet(b), kB64: isB64(b), kHex: isHex(b)} {
+			if in {
+				t[i] |= 1 << k
+			}
 		}
 	}
 	return t
 }()
+
+// filter appends to h the bytes of p whose class has bit k, each ORed with or: the raw view's (kAlpha, 0), the base64
+// view's (kB64, 0) or the hex view's in lower case (kHex, 0x20). h has room for p. Each byte is stored whether it is
+// kept or not, so the loop has no branch.
+func filter(h, p []byte, k uint, or byte) []byte {
+	n := len(h)
+	h = h[:n+len(p)]
+	for _, b := range p {
+		h[n] = b | or
+		n += int(class[b] >> k & 1)
+	}
+	return h[:n]
+}
+
+// hexes appends p's hex digits to h in lower case, less the 0 of a 0x prefix: prev is the byte before p, and r what the
+// raw view kept of p, which holds every hex digit of p and is shorter. h has room for p. With no 0x prefix in p, it
+// reads r in a loop with no branch; else it reads p, a byte at a time. It returns h and the least length h had.
+func hexes(h, p, r []byte, prev byte) ([]byte, int) {
+	n, from := len(h), len(h)
+	if !(prev == '0' && len(p) > 0 && p[0]|0x20 == 'x' || bytes.Contains(p, []byte("0x")) || bytes.Contains(p, []byte("0X"))) {
+		return filter(h, r, kHex, 0x20), from
+	}
+	h = h[:n+len(p)]
+	for _, b := range p {
+		h[n] = b | 0x20
+		n += int(class[b] >> kHex & 1)
+		if b|0x20 == 'x' && prev == '0' && n > 0 && h[n-1] == '0' {
+			n-- // a 0x prefix: its 0 is no digit of the value
+			from = min(from, n)
+		}
+		prev = b
+	}
+	return h[:n], from
+}
 
 // line is a line view's place in the current line, from one byte to the next. The numbered view uses only st.
 type line struct {
@@ -201,6 +224,77 @@ func atStart(b byte, st int) (int, bool) {
 		return 0, false
 	}
 	return -1, false
+}
+
+// unnumbered reports whether the numbered view drops no line number in p from the place st, so keeps just what the raw
+// view keeps, and returns its place after p. It reads only the starts of lines.
+func unnumbered(p []byte, st int) (int, bool) {
+	for len(p) > 0 {
+		if st < 0 {
+			i := bytes.IndexByte(p, '\n')
+			if i < 0 {
+				return st, true
+			}
+			p, st = p[i+1:], 0
+			continue
+		}
+		b := p[0]
+		p = p[1:]
+		if b == '\n' {
+			st = 0
+			continue
+		}
+		var drop bool
+		if st, drop = atStart(b, st); drop {
+			return 0, false
+		}
+	}
+	return st, true
+}
+
+// numbers appends what the raw view keeps of p to raw, and what the numbered view keeps to h, from the place l: each
+// has room for p. The numbered view keeps the raw view's bytes less each line's number, so past a line's start it
+// copies what the raw view kept up to the line's end. It returns raw, h and the least length h had.
+func (l *line) numbers(raw, h, p []byte) ([]byte, []byte, int) {
+	from := len(h)
+	for len(p) > 0 {
+		if l.st < 0 {
+			i := bytes.IndexByte(p, '\n')
+			if i < 0 {
+				i = len(p)
+			}
+			r := len(raw)
+			raw = filter(raw, p[:i], kAlpha, 0)
+			h = append(h, raw[r:]...)
+			if i == len(p) {
+				break
+			}
+			p, l.st = p[i+1:], 0
+			continue
+		}
+		// at a line's start: spaces and tabs, then digits, then the byte that tells whether the digits are a number
+		for l.st == 0 && len(p) > 0 && (p[0] == ' ' || p[0] == '\t') {
+			p = p[1:]
+		}
+		j := 0
+		for j < len(p) && l.st+j < maxNumber && p[j] >= '0' && p[j] <= '9' {
+			j++
+		}
+		raw, h, l.st, p = append(raw, p[:j]...), append(h, p[:j]...), l.st+j, p[j:]
+		if len(p) == 0 {
+			break
+		}
+		b := p[0]
+		p = p[1:]
+		if inAlphabet(b) {
+			raw, h = append(raw, b), append(h, b)
+		}
+		if d := l.number(b); d > 0 {
+			h = h[:len(h)-d] // a line number
+			from = min(from, len(h))
+		}
+	}
+	return raw, h, from
 }
 
 // dump's states within a line, in the order an xxd line passes them.
@@ -304,6 +398,50 @@ func (l *line) dump(h []byte, b byte) []byte {
 	return h
 }
 
+// dumps appends what the dump view keeps of p to h, from the place l: h has room for p. Outside a dump line and a text
+// column only a ':' or a '|' can start one, so it skips to the next; in a column with no xxd hex begun, only a ':', a
+// '|' or the line's end changes anything before the column's cap. It returns h and the least length h had.
+func (l *line) dumps(h, p []byte) ([]byte, int) {
+	from := len(h)
+	colon, pipe := -1, -1 // the first ':' and '|' at or after i, once looked up
+	for i := 0; i < len(p); i++ {
+		switch {
+		case l.st == dumpScan && l.text == 0:
+			if colon < i {
+				colon = next(p, i, ':')
+			}
+			if pipe < i {
+				pipe = next(p, i, '|')
+			}
+			if i = min(colon, pipe); i == len(p) {
+				return h, from
+			}
+		case l.st == dumpScan:
+			n := l.text
+			for ; i < len(p) && n > 0 && p[i] != ':' && p[i] != '|' && p[i] != '\n'; i++ {
+				n--
+				if inAlphabet(p[i]) {
+					h = append(h, p[i])
+				}
+			}
+			if l.text = n; i == len(p) {
+				return h, from
+			}
+		}
+		h = l.dump(h, p[i])
+		from = min(from, len(h))
+	}
+	return h, from
+}
+
+// next is the index of the first c in p at or after i, or len(p).
+func next(p []byte, i int, c byte) int {
+	if j := bytes.IndexByte(p[i:], c); j >= 0 {
+		return i + j
+	}
+	return len(p)
+}
+
 // gramLen is the length of the grams a finder reads: one 8-byte load.
 const gramLen = 8
 
@@ -397,23 +535,27 @@ func (f *finder) find(h []byte, from int, s *Set) {
 	}
 }
 
-// Set looks for several canaries in a stream of writes, with bounded memory. One pass over each write feeds every
-// view, and each view's bytes are searched once for every canary's forms. Each view keeps a tail of what it kept, one
-// byte short of the longest needle (the hex of the longest canary), so a match across writes is found. The dump view
-// also keeps the digits it may still drop (dumpPart), and the hex view a byte more for the 0 that a 0x prefix drops
-// when a write, or a 64 KiB piece of one, ends between the 0 and the x. So no drop cuts into what a needle needs, and
-// a shorter canary is found exactly where a scanner of its own finds it. Hit names the slot of the first canary found,
-// never its value.
+// Set looks for several canaries in a stream of writes, with bounded memory. Each view reads each write once, in a
+// loop of its own, for every canary at once, and its bytes are searched once for every canary's forms. Each view keeps
+// a tail of what it kept, one byte short of the longest needle (the hex of the longest canary), so a match across
+// writes is found. The dump view also keeps the digits it may still drop (dumpPart), and the hex view a byte more for
+// the 0 that a 0x prefix drops when a write, or a 64 KiB piece of one, ends between the 0 and the x. So no drop cuts
+// into what a needle needs, and a shorter canary is found exactly where a scanner of its own finds it. Hit names the
+// slot of the first canary found, never its value.
 type Set struct {
 	names []string
 	hits  []bool          // one for each valid canary, in names' order
 	finds [nForms]*finder // every canary's forms
 	views [nViews][]byte  // what each view kept: the last write's tail, then the current write's
-	num   line            // the numbered view's place in the current line
-	dump  line            // the dump view's
-	prev  byte            // the last byte written, for a 0x prefix that spans writes
-	keep  int             // a tail's length
-	left  int             // the canaries not found yet
+	// split is whether the numbered or the base64 view holds bytes of its own. While it does not, it keeps just what
+	// the raw view keeps, so it is the raw view: it reads no byte, and only the raw view is searched for the raw value.
+	split   [nViews]bool
+	sameHex bool // the hex view reads nothing: see ResetHex
+	num     line // the numbered view's place in the current line
+	dump    line // the dump view's
+	prev    byte // the last byte written, for a 0x prefix that spans writes
+	keep    int  // a tail's length
+	left    int  // the canaries not found yet
 }
 
 // NewSet returns a Set over the valid values; names[i] is the slot name of values[i] that Hit reports.
@@ -471,75 +613,57 @@ func (s *Set) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// mask is the class bits of the bytes the line views and the 0x rule read: every byte while a line view is at a line's
-// start or in a dump, else only the bytes that can move one or end a 0x prefix.
-func (s *Set) mask() byte {
-	if s.num.st >= 0 || s.dump.st != dumpScan || s.dump.text != 0 {
-		return kAny
-	}
-	return kMark
+// splitOff gives view i the raw view's tail as bytes of its own, before the raw view reads the current write.
+func (s *Set) splitOff(i int) {
+	s.split[i], s.views[i] = true, append(s.views[i][:0], s.views[rawView]...)
 }
 
 func (s *Set) write(p []byte) {
+	// the numbered view keeps what the raw view keeps while their tails are the same and p holds no line number, and
+	// the base64 view while p holds no '+' or '/'
+	if !s.split[numberedView] {
+		if st, ok := unnumbered(p, s.num.st); ok {
+			s.num.st = st
+		} else {
+			s.splitOff(numberedView)
+		}
+	}
+	if !s.split[b64View] && (bytes.IndexByte(p, '+') >= 0 || bytes.IndexByte(p, '/') >= 0) {
+		s.splitOff(b64View)
+	}
 	// from is where each view's bytes start to differ from the ones it held at its last search
 	var from [nViews]int
-	for i, v := range s.views {
-		if cap(v)-len(v) < len(p) {
+	v := &s.views
+	for i := range v {
+		if cap(v[i])-len(v[i]) < len(p) {
 			// room for a tail as well, up to the longest, so the next piece fits too
-			s.views[i] = slices.Grow(v, len(p)+min(len(p), s.keep+maxGroup+1))
+			v[i] = slices.Grow(v[i], len(p)+min(len(p), s.keep+maxGroup+1))
 		}
-		from[i] = len(v)
+		from[i] = len(v[i])
 	}
-	// while the numbered view's tail is the raw view's and p holds no line number, the numbered view keeps just what
-	// the raw view keeps, so only the raw view is searched
-	same := bytes.Equal(s.views[rawView], s.views[numberedView])
-	raw, num, dump, b64, hx := s.views[rawView], s.views[numberedView], s.views[dumpedView], s.views[b64View], s.views[hexView]
-	nr, nn, n6, nh := len(raw), len(num), len(b64), len(hx)
-	raw, num, b64, hx = raw[:nr+len(p)], num[:nn+len(p)], b64[:n6+len(p)], hx[:nh+len(p)]
-	mask := s.mask()
-	for i := 0; i < len(p); i++ {
-		b := p[i]
-		c := class[b]
-		// every view that keeps b keeps it: each count moves on only if its view keeps b
-		a := int(c & kAlpha)
-		raw[nr], num[nn], b64[n6], hx[nh] = b, b, b, b|0x20 // hex in lower case
-		nr, nn, n6, nh = nr+a, nn+a, n6+int(c>>1&1), nh+int(c>>2&1)
-		if c&mask == 0 {
-			continue
-		}
-		if b|0x20 == 'x' {
-			prev := s.prev
-			if i > 0 {
-				prev = p[i-1]
-			}
-			if prev == '0' && nh > 0 && hx[nh-1] == '0' {
-				nh-- // a 0x prefix: its 0 is no digit of the value
-				from[hexView] = min(from[hexView], nh)
-			}
-		}
-		if s.num.st >= 0 || b == '\n' {
-			if d := s.num.number(b); d > 0 {
-				nn -= d // a line number
-				from[numberedView], same = min(from[numberedView], nn), false
-			}
-		}
-		if l := &s.dump; l.st == dumpScan && l.text > 0 && c&kMark == 0 {
-			// text in a column, with no xxd hex begun: what dump does with it, done here
-			l.text--
-			if a != 0 {
-				dump = append(dump, b)
-			}
-		} else if l.reads(b) {
-			dump = l.dump(dump, b)
-			from[dumpedView] = min(from[dumpedView], len(dump))
-		}
-		mask = s.mask()
+	if s.split[numberedView] {
+		v[rawView], v[numberedView], from[numberedView] = s.num.numbers(v[rawView], v[numberedView], p)
+	} else {
+		v[rawView] = filter(v[rawView], p, kAlpha, 0)
 	}
-	s.views = [nViews][]byte{raw[:nr], num[:nn], dump, b64[:n6], hx[:nh]}
-	for i, v := range s.views {
-		if i != numberedView || !same {
-			s.finds[formOf[i]].find(v, from[i], s)
+	if s.split[b64View] {
+		v[b64View] = filter(v[b64View], p, kB64, 0)
+	}
+	if !s.sameHex {
+		v[hexView], from[hexView] = hexes(v[hexView], p, v[rawView][from[rawView]:], s.prev)
+	}
+	v[dumpedView], from[dumpedView] = s.dump.dumps(v[dumpedView], p)
+	for i, h := range v {
+		f := from[i]
+		switch {
+		case i == numberedView && !s.split[i], i == hexView && s.sameHex:
+			continue // the raw view's search covers it, or the last data's did
+		case i == b64View && !s.split[i]:
+			h, f = v[rawView], from[rawView]
 		}
+		s.finds[formOf[i]].find(h, f, s)
+	}
+	for i, h := range v {
 		keep := s.keep
 		switch i {
 		case dumpedView:
@@ -547,8 +671,13 @@ func (s *Set) write(p []byte) {
 		case hexView:
 			keep++ // a 0 at the end, which an x next drops as a 0x prefix, still leaves a needle less one byte
 		}
-		if len(v) > keep {
-			s.views[i] = v[:copy(v, v[len(v)-keep:])]
+		if len(h) > keep {
+			v[i] = h[:copy(h, h[len(h)-keep:])]
+		}
+	}
+	for _, i := range [...]int{numberedView, b64View} {
+		if s.split[i] && bytes.Equal(v[i], v[rawView]) {
+			s.split[i], v[i] = false, v[i][:0] // the raw view's bytes again
 		}
 	}
 	s.prev = p[len(p)-1]
@@ -569,9 +698,19 @@ func (s *Set) Reset() {
 	for i := range s.views {
 		s.views[i] = s.views[i][:0]
 	}
+	s.split, s.sameHex = [nViews]bool{}, false
 	s.num, s.dump, s.prev = line{}, line{}, 0 // the line views' places: digits held back are no longer in the tails
 	clear(s.hits)
 	s.left = len(s.hits)
+}
+
+// ResetHex is Reset, for data whose hex digits, 0x prefixes and all, are in the hex view of the data written since the
+// last Reset (or, if that was a ResetHex too, of the data before it), which found no canary. Until the next Reset the
+// hex view reads nothing, since it could find only what it found there. The gateway calls it for a body's next
+// JSON-unescaped form, when no escape it decoded holds a hex digit or stands for one or for an x.
+func (s *Set) ResetHex() {
+	s.Reset()
+	s.sameHex = true
 }
 
 // Scanner looks for one canary: a Set of one, whose Hit is whether it was found.

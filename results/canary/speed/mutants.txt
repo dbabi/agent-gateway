@@ -1,0 +1,59 @@
+# Issue #10, second pass: each mutant of the rule that skips the hex view for a body's next JSON-unescaped form, and of
+# the one-pass JSON decoder's count in an array, fails the test that pins it, and the tree as it is passes. Fake keys
+# only (canary.Mint); the test names each case by its escapes, never by a value.
+#
+#   results/canary/speed/mutants.sh
+#
+# go1.26.11 darwin/arm64, Apple M5 Pro, on a263dd2 with this change, at 2026-12-01T07:31:00Z.
+# TestRequestCanaryHexEscapes hides the session key's hex in a body as sent behind \b, \f, \u, \x or \X, also on the
+# second decode, after a first with only \\ (and a \n): each mutant lets such a body reach the vendor (200), or, for \x,
+# gives a body that is not JSON the schema's 400 where the canary's 403 is due. FuzzDecodeOracle's two seeds with a '}'
+# where an array's next element would start fail when the decoder counts an element there, which its first fuzz run
+# found: the token walk's More is false at a '}', so the walk counted none.
+
+## mutant: \u left neutral
+#  internal/gateway/views.go: sed 's/c == 'b' || c == 'f' || c == 'u' || c|0x20 == 'x'/c == 'b' || c == 'f' || c|0x20 == 'x'/'
+    gateway_test.go:1321: \\ \u: 200 , upstream reached: true
+    gateway_test.go:1321: \u: 200 , upstream reached: true
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.523s
+FAIL
+## mutant: \b left neutral
+#  internal/gateway/views.go: sed 's/c == 'b' || c == 'f' || c == 'u' || c|0x20 == 'x'/c == 'f' || c == 'u' || c|0x20 == 'x'/'
+    gateway_test.go:1321: \b: 200 , upstream reached: true
+    gateway_test.go:1321: \n \\ \b: 200 , upstream reached: true
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.579s
+FAIL
+## mutant: \f left neutral
+#  internal/gateway/views.go: sed 's/c == 'b' || c == 'f' || c == 'u' || c|0x20 == 'x'/c == 'b' || c == 'u' || c|0x20 == 'x'/'
+    gateway_test.go:1321: \f: 200 , upstream reached: true
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.510s
+FAIL
+## mutant: \x and \X left neutral
+#  internal/gateway/views.go: sed 's/c == 'b' || c == 'f' || c == 'u' || c|0x20 == 'x'/c == 'b' || c == 'f' || c == 'u'/'
+    gateway_test.go:1321: \x: 400 field, upstream reached: false
+    gateway_test.go:1321: \X: 400 field, upstream reached: false
+    gateway_test.go:1321: \\ \x: 200 , upstream reached: true
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.610s
+FAIL
+## mutant: Reset keeps a ResetHex skip
+#  internal/canary/canary.go: sed 's/	s.split, s.sameHex = \[nViews\]bool{}, false/	s.split = [nViews]bool{}/'
+    gateway_test.go:1321: \\ \x: 200 , upstream reached: true
+    gateway_test.go:1321: \n \\ \b: 200 , upstream reached: true
+    gateway_test.go:1321: \\ \u: 200 , upstream reached: true
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.612s
+FAIL
+## mutant: an array counts an element at a '}'
+#  internal/schema/json.go: sed 's/		if d.space() == len(d.b) || d.b\[d.i\] == '}' {/		if d.space() == len(d.b) {/'
+        json_oracle_test.go:53: caps 14, 3: refused for too many values, the oracle for invalid character '}' looking for beginning of value
+        json_oracle_test.go:53: caps 0, 2: refused for too many values, the oracle for invalid character '}' after array element
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.457s
+FAIL
+## no mutant
+ok  	github.com/dbabi/agent-gateway/internal/gateway	0.269s
+ok  	github.com/dbabi/agent-gateway/internal/schema	0.492s

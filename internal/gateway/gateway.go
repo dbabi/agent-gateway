@@ -318,10 +318,19 @@ func (s *Server) requestCanary(r *http.Request, ss *session.Session, vendor stri
 		return h
 	}
 	// the body as the vendor's JSON parser reads it (escapes such as \n decoded), and as a tool reads the tool-call
-	// arguments in it (decoded again)
-	for _, v := range unescapedViews(body) {
-		sc.Reset()
-		sc.Write(v)
+	// arguments in it (decoded again), as unescapedViews has them. A form decoded with escapes that leave the hex digits
+	// as they were has the hex view of the form before, which was read already.
+	for range 2 {
+		if bytes.IndexByte(body, '\\') < 0 {
+			break
+		}
+		var sameHex bool
+		if body, sameHex = unescape(body); sameHex {
+			sc.ResetHex()
+		} else {
+			sc.Reset()
+		}
+		sc.Write(body)
 		if h := sc.Hit(); h != "" {
 			return h
 		}

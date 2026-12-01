@@ -604,3 +604,45 @@ Each decision, and why. Newest last.
     caught by a named test) and the e2e runs `results/e2e-cli/20261201T053236Z/`, and `20261201T053924Z/` after the
     merge with #97's branch and main's #94. Limits: one quota covers all the shared proxy listeners, so a flood of 407s
     hides the records of other 407s, though not their count. Like the model API's, it has no config field.
+
+## 2026-12-01: fast checks, continued
+
+60. **The JSON is decoded in one pass, each view reads a piece in a loop of its own, and a form that would give the hex
+    view the same digits skips it** (#10). After 57, `scripts/bench.sh` ran the request checks of the 16 MiB body at
+    62.5 to 74.9 MB/s at load average 10 to 19 (`results/bench/gateway-20261201T060339Z.txt`). A CPU profile put half
+    of their time in `schema.Validate`, whose token walk and decode each read every byte through encoding/json's
+    scanner and unquoted the 16 MiB string, a third in `Set.write`, whose one loop stored each byte into 4 views, and
+    the rest in `unescapeJSON` and the two forms it allocates (`results/canary/speed/profile.txt`).
+    `decodeLimited` now reads the body once: it counts the values and levels as it builds the tree, so no tree grows past
+    the caps, refuses a repeated key, keeps a number's text, and unquotes strings as encoding/json does (a control byte
+    or an escape JSON lacks is refused, and a lone `\u` surrogate becomes U+FFFD). A number that a float64 cannot hold is
+    still refused, as the walk's decode to a float64 refused it. A string's text up to each escape is copied whole: its
+    end is found with `bytes.IndexByte`, and its escapes 8 bytes at a time. The walk and decode it replaced are kept as an
+    oracle (`internal/schema/json_oracle_test.go`), and `FuzzDecodeOracle` checks that both give the same tree, refuse
+    the same bodies, and refuse the same ones for a cap, which needs a value counted wherever the walk counted one. Its
+    first run found one difference: the walk's `More` is false at a `}` where an array's next element would start, so
+    it counted no element there. Two seeds pin it, and then 38 million inputs in 3 minutes found none
+    (`results/schema/one-pass/fuzz.txt`).
+    A `canary.Set` now reads each 64 KiB piece with a loop for each view that needs one, while the piece is in the
+    cache, each with no branch, where 57's one loop stored each byte into 4 views and tested it for the line views and
+    the `0x` rule. The raw view reads the piece, and the hex view reads what the raw view kept, which holds every hex
+    digit, unless the piece may hold a `0x`. The numbered view keeps the raw view's bytes while their tails are the same
+    and no line in the piece starts with a number, which the starts of its lines alone tell, and the base64 view while
+    the piece holds no `+` or `/`. Until then each is the raw view: it reads nothing and is searched with it. Once it
+    has bytes of its own, the numbered view copies the raw view's past each line's start. The dump view reads only from
+    each `:` or `|` on. The views, tails and search points are 57's, so `FuzzOracle` still finds each canary exactly
+    where the scanner before 57 did: 2.4 million inputs in 3 minutes (`results/canary/speed/fuzz.txt`).
+    `unescapeJSON` copies the bytes between escapes whole. A form decoded with no `\b`, `\f`, `\u`, `\x` or `\X` has
+    the hex digits of the form before it, `0x` prefixes and all: no other escape holds a hex digit or stands for one,
+    or for an `x` after a `0`. So `requestCanary` calls the new `Set.ResetHex` for it, and the hex view reads nothing.
+    `TestRequestCanaryHexEscapes` hides the session key's hex behind each of those escapes, on the first decode and on
+    the second after one with only `\\`, and each of 5 mutants of the rule fails it
+    (`results/canary/speed/mutants.txt`).
+    After, `scripts/bench.sh` ran the request checks of the 16 MiB body at 330.0 to 366.1 MB/s, 47.5 to 52.7 ms, at
+    load average 14 to 21 (`results/bench/gateway-20261201T071858Z.txt`), and at 137.4 to 311.3 MB/s while the load fell
+    from 54 to 20 (`results/bench/gateway-20261201T071555Z.txt`). In turns with a263dd2, at load 14 to 33, they ran 3.2
+    to 6.1 times as fast (263.0 to 348.4 MB/s), the schema check 19 to 28 times and the canary scans 1.9 to 2.5 times
+    (`results/canary/speed/bench.txt`). Text made to cost the views the most, 4 MiB of `x`, `0x`, newlines, `:`, `|`,
+    `+` or `12` and a newline, scanned 0.93 to 6.1 times as fast in turns, the one below 1 within the noise
+    (`results/canary/speed/worst.txt`). Limits: the JSON-unescaped forms are still built whole, up to two copies of a
+    body, and a buffered reply's forms are scanned in every view, with no `ResetHex`.

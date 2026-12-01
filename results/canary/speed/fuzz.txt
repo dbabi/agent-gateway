@@ -1,0 +1,78 @@
+# Issue #10, second pass: FuzzOracle, the canary.Set with a loop per view against the scanner before #10
+# (internal/canary/oracle_test.go), for 3 minutes on every core. Each input is written in one write, in two at the
+# fuzzer's cut, and in writes of 1 to 7 bytes; each canary must be found exactly when the oracle finds it, alone and in
+# a Set from each canary in turn. Fake canaries only: the fixed ones in onepass_test.go and the fuzzer's own, and the
+# test names a canary by its place, never by value.
+#
+#   go test -run '^$' -fuzz '^FuzzOracle$' -fuzztime 3m ./internal/canary/
+#
+# go version go1.26.11 darwin/arm64, Apple M5 Pro, on a263dd2 with this change, at 2026-12-01T07:09:30Z. The host ran
+# other agents' builds and VMs, so the rate of inputs moved with its load.
+# load before:  0:09  up 2 days, 12:30, 2 users, load averages: 17.71 40.07 60.10
+fuzz: elapsed: 0s, gathering baseline coverage: 0/524 completed
+fuzz: elapsed: 0s, gathering baseline coverage: 524/524 completed, now fuzzing with 18 workers
+fuzz: elapsed: 3s, execs: 34593 (11529/sec), new interesting: 11 (total: 535)
+fuzz: elapsed: 6s, execs: 62635 (9348/sec), new interesting: 18 (total: 542)
+fuzz: elapsed: 9s, execs: 99648 (12337/sec), new interesting: 20 (total: 544)
+fuzz: elapsed: 12s, execs: 146249 (15535/sec), new interesting: 25 (total: 549)
+fuzz: elapsed: 15s, execs: 185198 (12982/sec), new interesting: 29 (total: 553)
+fuzz: elapsed: 18s, execs: 204142 (6315/sec), new interesting: 29 (total: 553)
+fuzz: elapsed: 21s, execs: 222634 (6164/sec), new interesting: 30 (total: 554)
+fuzz: elapsed: 24s, execs: 246473 (7945/sec), new interesting: 31 (total: 555)
+fuzz: elapsed: 27s, execs: 266297 (6607/sec), new interesting: 33 (total: 557)
+fuzz: elapsed: 30s, execs: 286972 (6894/sec), new interesting: 33 (total: 557)
+fuzz: elapsed: 33s, execs: 321632 (11552/sec), new interesting: 34 (total: 558)
+fuzz: elapsed: 36s, execs: 336323 (4898/sec), new interesting: 36 (total: 560)
+fuzz: elapsed: 39s, execs: 372137 (11937/sec), new interesting: 38 (total: 562)
+fuzz: elapsed: 42s, execs: 392367 (6743/sec), new interesting: 41 (total: 565)
+fuzz: elapsed: 45s, execs: 474564 (27401/sec), new interesting: 42 (total: 566)
+fuzz: elapsed: 48s, execs: 507536 (10991/sec), new interesting: 43 (total: 567)
+fuzz: elapsed: 51s, execs: 552197 (14888/sec), new interesting: 45 (total: 569)
+fuzz: elapsed: 54s, execs: 598770 (15524/sec), new interesting: 47 (total: 571)
+fuzz: elapsed: 57s, execs: 650221 (17149/sec), new interesting: 49 (total: 573)
+fuzz: elapsed: 1m0s, execs: 687057 (12280/sec), new interesting: 49 (total: 573)
+fuzz: elapsed: 1m3s, execs: 752820 (21921/sec), new interesting: 49 (total: 573)
+fuzz: elapsed: 1m6s, execs: 797038 (14737/sec), new interesting: 50 (total: 574)
+fuzz: elapsed: 1m9s, execs: 832837 (11930/sec), new interesting: 51 (total: 575)
+fuzz: elapsed: 1m12s, execs: 872120 (13099/sec), new interesting: 51 (total: 575)
+fuzz: elapsed: 1m15s, execs: 910740 (12873/sec), new interesting: 52 (total: 576)
+fuzz: elapsed: 1m18s, execs: 928517 (5926/sec), new interesting: 52 (total: 576)
+fuzz: elapsed: 1m21s, execs: 962862 (11445/sec), new interesting: 52 (total: 576)
+fuzz: elapsed: 1m24s, execs: 996917 (11354/sec), new interesting: 53 (total: 577)
+fuzz: elapsed: 1m27s, execs: 1042888 (15323/sec), new interesting: 54 (total: 578)
+fuzz: elapsed: 1m30s, execs: 1070325 (9145/sec), new interesting: 54 (total: 578)
+fuzz: elapsed: 1m33s, execs: 1109681 (13118/sec), new interesting: 55 (total: 579)
+fuzz: elapsed: 1m36s, execs: 1141256 (10525/sec), new interesting: 55 (total: 579)
+fuzz: elapsed: 1m39s, execs: 1166594 (8446/sec), new interesting: 55 (total: 579)
+fuzz: elapsed: 1m42s, execs: 1188977 (7462/sec), new interesting: 55 (total: 579)
+fuzz: elapsed: 1m45s, execs: 1251719 (20913/sec), new interesting: 57 (total: 581)
+fuzz: elapsed: 1m48s, execs: 1274459 (7579/sec), new interesting: 57 (total: 581)
+fuzz: elapsed: 1m51s, execs: 1295661 (7069/sec), new interesting: 57 (total: 581)
+fuzz: elapsed: 1m54s, execs: 1311482 (5274/sec), new interesting: 58 (total: 582)
+fuzz: elapsed: 1m57s, execs: 1355334 (14619/sec), new interesting: 60 (total: 584)
+fuzz: elapsed: 2m0s, execs: 1386660 (10442/sec), new interesting: 60 (total: 584)
+fuzz: elapsed: 2m3s, execs: 1425932 (13090/sec), new interesting: 60 (total: 584)
+fuzz: elapsed: 2m6s, execs: 1471169 (15076/sec), new interesting: 60 (total: 584)
+fuzz: elapsed: 2m9s, execs: 1512603 (13815/sec), new interesting: 60 (total: 584)
+fuzz: elapsed: 2m12s, execs: 1590102 (25833/sec), new interesting: 60 (total: 584)
+fuzz: elapsed: 2m15s, execs: 1625734 (11877/sec), new interesting: 60 (total: 584)
+fuzz: elapsed: 2m18s, execs: 1662287 (12184/sec), new interesting: 62 (total: 586)
+fuzz: elapsed: 2m21s, execs: 1714905 (17541/sec), new interesting: 63 (total: 587)
+fuzz: elapsed: 2m24s, execs: 1779014 (21371/sec), new interesting: 64 (total: 588)
+fuzz: elapsed: 2m27s, execs: 1832652 (17879/sec), new interesting: 65 (total: 589)
+fuzz: elapsed: 2m30s, execs: 1887495 (18280/sec), new interesting: 65 (total: 589)
+fuzz: elapsed: 2m33s, execs: 1949689 (20729/sec), new interesting: 66 (total: 590)
+fuzz: elapsed: 2m36s, execs: 2005060 (18459/sec), new interesting: 66 (total: 590)
+fuzz: elapsed: 2m39s, execs: 2043721 (12888/sec), new interesting: 66 (total: 590)
+fuzz: elapsed: 2m42s, execs: 2089299 (15192/sec), new interesting: 66 (total: 590)
+fuzz: elapsed: 2m45s, execs: 2167543 (26076/sec), new interesting: 68 (total: 592)
+fuzz: elapsed: 2m48s, execs: 2225090 (19186/sec), new interesting: 69 (total: 593)
+fuzz: elapsed: 2m51s, execs: 2268788 (14566/sec), new interesting: 69 (total: 593)
+fuzz: elapsed: 2m54s, execs: 2338767 (23323/sec), new interesting: 69 (total: 593)
+fuzz: elapsed: 2m57s, execs: 2391977 (17738/sec), new interesting: 70 (total: 594)
+fuzz: elapsed: 3m0s, execs: 2435970 (14664/sec), new interesting: 70 (total: 594)
+fuzz: elapsed: 3m1s, execs: 2435970 (0/sec), new interesting: 70 (total: 594)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/canary	181.657s
+# exit 0
+# load after:  0:12  up 2 days, 12:33, 2 users, load averages: 93.61 65.51 66.93

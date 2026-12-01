@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-11-30. v0 is done and public at https://github.com/dbabi/agent-gateway. CI (unit on amd64 and arm64, lint,
+Updated 2026-12-01. v0 is done and public at https://github.com/dbabi/agent-gateway. CI (unit on amd64 and arm64, lint,
 docker build) runs on every push, and the `main` ruleset requires `test` and `lint`. The 12 high-priority findings of
 the first audit (#28 to #39) are fixed (PRs #74 to #78), and so are the medium-priority #41 to #50, #51 (caps past
 their most are refused), #52 (a second `serve` no longer takes a running gateway's socket), #53 (shutdown keeps its
@@ -49,13 +49,14 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   and tunnel caps, bodies checked at once (a second body waits for the slot), the box-wide connection cap, and listener
   limits. Canaries are tested raw, split, split across numbered lines (`cat -n`, `nl`, `grep -n` with context lines), in
   `xxd` (`-e` too) and `hexdump -C` dumps (also after a piped command), base64, hex, JSON-escaped, in a forwarded
-  header, in a tool input, in a reply body, and in a stream, and the one-pass scanner is fuzzed against the one it
-  replaced (`results/canary/one-pass/`). The real key is tested reflected in a body, base64, hex, the other forms the
-  canary scan reads, a header (its name too, and split across two), and split across SSE events. A buffered reply that
-  is not UTF-8, which an SDK could read as UTF-16, is refused, and so is a type with another charset. The audit log is
-  checked for secret values, and an audit failure fails closed, in the gateway and in the proxy. The log rotates at its
-  size cap, and a rotation that fails fails closed too (`results/audit/rotation/`). Run `scripts/check.sh`
-  (`results/check-20261130.txt`).
+  header, in a tool input, in a reply body, and in a stream, and behind each JSON escape that can change its hex. The
+  one-pass scanner is fuzzed against the one it replaced (`results/canary/one-pass/`, `results/canary/speed/`), and so
+  is the one-pass JSON decode (`results/schema/one-pass/`). The real key is tested reflected in a body, base64, hex,
+  the other forms the canary scan reads, a header (its name too, and split across two), and split across SSE events. A
+  buffered reply that is not UTF-8, which an SDK could read as UTF-16, is refused, and so is a type with another
+  charset. The audit log is checked for secret values, and an audit failure fails closed, in the gateway and in the
+  proxy. The log rotates at its size cap, and a rotation that fails fails closed too (`results/audit/rotation/`). Run
+  `scripts/check.sh` (`results/check-20261130.txt`).
 - **The Docker quickstart from README.md, measured in a Lima VM**: Claude Code in a `--network none` container reached
   the stand-in only through the gateway's sockets, and the proxy and gateway probes all answered as expected. Re-run
   on main 99a4968 with the SNI check (#36): TLS that names the allowlisted host passes, plain HTTP in a tunnel is
@@ -83,23 +84,18 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   covers the shared listeners only.
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks of a
   16 MiB body that still holds an escape after one JSON decode, so gets a third scan
-  ([#32](https://github.com/dbabi/agent-gateway/issues/32)), run at 29 to 58 MB/s on a host at load average 47 to 69,
-  3.7 to 4.4 times as fast as before one pass over the bytes for every canary and view
-  ([#10](https://github.com/dbabi/agent-gateway/issues/10), `results/canary/one-pass/bench.txt`).
+  ([#32](https://github.com/dbabi/agent-gateway/issues/32)), run at 330 to 366 MB/s on a host at load average 14 to
+  21, past the 200 MB/s that [#10](https://github.com/dbabi/agent-gateway/issues/10) asks for, and 4.4 to 5.9 times as
+  fast as before (62.5 to 74.9 MB/s at load 10 to 19): the JSON is decoded in one pass, and each canary view reads the
+  body in a loop of its own (DECISIONS 60, `results/bench/gateway-20261201T071858Z.txt`, `results/canary/speed/`).
 
 ## Next (in priority order)
 
-1. **Make the request checks reach 200 MB/s** ([#10](https://github.com/dbabi/agent-gateway/issues/10)). One pass over
-   the bytes for every canary and view is done (DECISIONS 57), but a 16 MiB body is checked at 49 to 58 MB/s on a host
-   at load average 47 to 69, 3.5 to 4 times short. 200 MB/s leaves 87 ms for that body, and each half takes more alone:
-   `schema.Validate` walks the JSON with encoding/json's tokens for its caps and then decodes it again (177 to 258 ms),
-   and the canary scans build each of the body's three forms whole and scan it on its own (141 to 226 ms). Next: one
-   pass for the caps and the decode, and the unescaped forms scanned as they are decoded. About a day.
-2. **A policy file per session**, instead of one global policy (brief: later).
-3. **Prometheus metrics**: requests, denials by `what`, upstream latency, open tunnels (brief: later).
-4. **Unescape across event boundaries**: a JSON escape split across two `partial_json` deltas is not decoded in the
+1. **A policy file per session**, instead of one global policy (brief: later).
+2. **Prometheus metrics**: requests, denials by `what`, upstream latency, open tunnels (brief: later).
+3. **Unescape across event boundaries**: a JSON escape split across two `partial_json` deltas is not decoded in the
    joined-stream view (DECISIONS 6).
-5. **Run against the real vendors**, once the owner provides keys. Everything so far used fake keys and stand-ins.
+4. **Run against the real vendors**, once the owner provides keys. Everything so far used fake keys and stand-ins.
 
 ## Blocked / for the owner
 
