@@ -674,8 +674,10 @@ var (
 		"reasoning": {"type": nil, "id": str, "summary": list(obj{"type": oneOf("summary_text"), "text": str}.spec()),
 			"content": list(obj{"type": oneOf("reasoning_text"), "text": str}.spec()), "encrypted_content": str, "status": str},
 	}
-	openaiTool = obj{"type": nil, "name": str, "description": str, "parameters": nil, "strict": boolean}
-	customTool = obj{"type": nil, "name": str, "description": str, "format": nil}
+	// defer_loading: Codex 0.172 sends it on each tool a client search found (#63); the vendor loads such a tool only
+	// when a search finds it
+	openaiTool = obj{"type": nil, "name": str, "description": str, "parameters": nil, "strict": boolean, "defer_loading": boolean}
+	customTool = obj{"type": nil, "name": str, "description": str, "format": nil, "defer_loading": boolean}
 	textConfig = obj{"format": obj{"type": oneOf("text", "json_schema", "json_object"), "name": str, "schema": nil, "strict": boolean,
 		"description": str}.spec(), "verbosity": oneOf("low", "medium", "high")}.spec()
 	// OpenAI's tool_choice: allowed_tools names its tools as a tools list does (#45), so a server tool there is the

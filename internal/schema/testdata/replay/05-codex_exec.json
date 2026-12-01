@@ -1,0 +1,460 @@
+{
+ "cli": "codex_exec 0.172.0",
+ "path": "/v1/responses",
+ "query": "",
+ "beta": null,
+ "body": {
+  "client_metadata": {
+   "root_turn_id": "x",
+   "session_id": "x",
+   "thread_id": "x",
+   "turn_id": "x",
+   "x-codex-installation-id": "x",
+   "x-codex-turn-metadata": "x",
+   "x-codex-window-id": "x"
+  },
+  "include": [
+   "reasoning.encrypted_content"
+  ],
+  "input": [
+   {
+    "content": [
+     {
+      "text": "x",
+      "type": "input_text"
+     }
+    ],
+    "id": "x",
+    "role": "developer",
+    "type": "message"
+   },
+   {
+    "content": [
+     {
+      "text": "x",
+      "type": "input_text"
+     },
+     {
+      "text": "x",
+      "type": "input_text"
+     },
+     {
+      "text": "x",
+      "type": "input_text"
+     }
+    ],
+    "id": "x",
+    "role": "developer",
+    "type": "message"
+   },
+   {
+    "content": [
+     {
+      "text": "x",
+      "type": "input_text"
+     }
+    ],
+    "id": "x",
+    "role": "user",
+    "type": "message"
+   },
+   {
+    "content": [
+     {
+      "text": "x",
+      "type": "input_text"
+     }
+    ],
+    "id": "x",
+    "role": "user",
+    "type": "message"
+   },
+   {
+    "arguments": {
+     "limit": 1,
+     "query": "x"
+    },
+    "call_id": "x",
+    "execution": "client",
+    "id": "x",
+    "status": "completed",
+    "type": "tool_search_call"
+   },
+   {
+    "call_id": "x",
+    "execution": "client",
+    "id": "x",
+    "status": "completed",
+    "tools": [
+     {
+      "description": "x",
+      "name": "x",
+      "tools": [
+       {
+        "defer_loading": true,
+        "description": "x",
+        "name": "x",
+        "parameters": {
+         "additionalProperties": false,
+         "properties": {
+          "fork_context": {
+           "description": "x",
+           "type": "boolean"
+          },
+          "items": {
+           "description": "x",
+           "items": {
+            "additionalProperties": false,
+            "properties": {
+             "audio_url": {
+              "description": "x",
+              "type": "string"
+             },
+             "image_url": {
+              "description": "x",
+              "type": "string"
+             },
+             "name": {
+              "description": "x",
+              "type": "string"
+             },
+             "path": {
+              "description": "x",
+              "type": "string"
+             },
+             "text": {
+              "description": "x",
+              "type": "string"
+             },
+             "type": {
+              "description": "x",
+              "type": "string"
+             }
+            },
+            "type": "object"
+           },
+           "type": "array"
+          },
+          "message": {
+           "description": "x",
+           "type": "string"
+          },
+          "model": {
+           "description": "x",
+           "type": "string"
+          },
+          "reasoning_effort": {
+           "description": "x",
+           "type": "string"
+          }
+         },
+         "type": "object"
+        },
+        "strict": false,
+        "type": "function"
+       }
+      ],
+      "type": "namespace"
+     }
+    ],
+    "type": "tool_search_output"
+   },
+   {
+    "arguments": "x",
+    "call_id": "x",
+    "id": "x",
+    "name": "x",
+    "status": "completed",
+    "type": "function_call"
+   },
+   {
+    "call_id": "x",
+    "id": "x",
+    "output": "x",
+    "type": "function_call_output"
+   }
+  ],
+  "model": "gpt-5.5",
+  "parallel_tool_calls": true,
+  "prompt_cache_key": "x",
+  "reasoning": {
+   "effort": "medium"
+  },
+  "store": false,
+  "stream": true,
+  "text": {
+   "verbosity": "low"
+  },
+  "tool_choice": "auto",
+  "tools": [
+   {
+    "description": "x",
+    "name": "x",
+    "parameters": {
+     "additionalProperties": false,
+     "properties": {
+      "cmd": {
+       "description": "x",
+       "type": "string"
+      },
+      "justification": {
+       "description": "x",
+       "type": "string"
+      },
+      "login": {
+       "description": "x",
+       "type": "boolean"
+      },
+      "max_output_tokens": {
+       "description": "x",
+       "type": "number"
+      },
+      "prefix_rule": {
+       "description": "x",
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "sandbox_permissions": {
+       "description": "x",
+       "enum": [
+        "x",
+        "x"
+       ],
+       "type": "string"
+      },
+      "shell": {
+       "description": "x",
+       "type": "string"
+      },
+      "tty": {
+       "description": "x",
+       "type": "boolean"
+      },
+      "workdir": {
+       "description": "x",
+       "type": "string"
+      },
+      "yield_time_ms": {
+       "description": "x",
+       "type": "number"
+      }
+     },
+     "required": [
+      "x"
+     ],
+     "type": "object"
+    },
+    "strict": false,
+    "type": "function"
+   },
+   {
+    "description": "x",
+    "name": "x",
+    "parameters": {
+     "additionalProperties": false,
+     "properties": {
+      "chars": {
+       "description": "x",
+       "type": "string"
+      },
+      "max_output_tokens": {
+       "description": "x",
+       "type": "number"
+      },
+      "session_id": {
+       "description": "x",
+       "type": "number"
+      },
+      "yield_time_ms": {
+       "description": "x",
+       "type": "number"
+      }
+     },
+     "required": [
+      "x"
+     ],
+     "type": "object"
+    },
+    "strict": false,
+    "type": "function"
+   },
+   {
+    "description": "x",
+    "name": "x",
+    "parameters": {
+     "additionalProperties": false,
+     "properties": {
+      "questions": {
+       "description": "x",
+       "items": {
+        "additionalProperties": false,
+        "properties": {
+         "header": {
+          "description": "x",
+          "type": "string"
+         },
+         "id": {
+          "description": "x",
+          "type": "string"
+         },
+         "options": {
+          "description": "x",
+          "items": {
+           "additionalProperties": false,
+           "properties": {
+            "description": {
+             "description": "x",
+             "type": "string"
+            },
+            "label": {
+             "description": "x",
+             "type": "string"
+            }
+           },
+           "required": [
+            "x",
+            "x"
+           ],
+           "type": "object"
+          },
+          "type": "array"
+         },
+         "question": {
+          "description": "x",
+          "type": "string"
+         }
+        },
+        "required": [
+         "x",
+         "x",
+         "x",
+         "x"
+        ],
+        "type": "object"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "x"
+     ],
+     "type": "object"
+    },
+    "strict": false,
+    "type": "function"
+   },
+   {
+    "description": "x",
+    "format": {
+     "definition": "x",
+     "syntax": "x",
+     "type": "grammar"
+    },
+    "name": "x",
+    "type": "custom"
+   },
+   {
+    "description": "x",
+    "name": "x",
+    "parameters": {
+     "additionalProperties": false,
+     "properties": {
+      "path": {
+       "description": "x",
+       "type": "string"
+      }
+     },
+     "required": [
+      "x"
+     ],
+     "type": "object"
+    },
+    "strict": false,
+    "type": "function"
+   },
+   {
+    "description": "x",
+    "name": "x",
+    "parameters": {
+     "additionalProperties": false,
+     "properties": {},
+     "required": [],
+     "type": "object"
+    },
+    "strict": false,
+    "type": "function"
+   },
+   {
+    "description": "x",
+    "name": "x",
+    "parameters": {
+     "additionalProperties": false,
+     "properties": {
+      "objective": {
+       "description": "x",
+       "type": "string"
+      },
+      "token_budget": {
+       "description": "x",
+       "type": "integer"
+      }
+     },
+     "required": [
+      "x"
+     ],
+     "type": "object"
+    },
+    "strict": false,
+    "type": "function"
+   },
+   {
+    "description": "x",
+    "name": "x",
+    "parameters": {
+     "additionalProperties": false,
+     "properties": {
+      "status": {
+       "description": "x",
+       "enum": [
+        "x",
+        "x",
+        "x"
+       ],
+       "type": "string"
+      }
+     },
+     "required": [
+      "x"
+     ],
+     "type": "object"
+    },
+    "strict": false,
+    "type": "function"
+   },
+   {
+    "description": "x",
+    "execution": "client",
+    "parameters": {
+     "additionalProperties": false,
+     "properties": {
+      "limit": {
+       "description": "x",
+       "type": "number"
+      },
+      "query": {
+       "description": "x",
+       "type": "string"
+      }
+     },
+     "required": [
+      "x"
+     ],
+     "type": "object"
+    },
+    "type": "tool_search"
+   }
+  ]
+ }
+}

@@ -70,18 +70,94 @@
     "type": "message"
    },
    {
-    "arguments": "x",
+    "arguments": {
+     "limit": 1,
+     "query": "x"
+    },
     "call_id": "x",
+    "execution": "client",
     "id": "x",
-    "name": "x",
     "status": "completed",
-    "type": "function_call"
+    "type": "tool_search_call"
    },
    {
     "call_id": "x",
+    "execution": "client",
     "id": "x",
-    "output": "x",
-    "type": "function_call_output"
+    "status": "completed",
+    "tools": [
+     {
+      "description": "x",
+      "name": "x",
+      "tools": [
+       {
+        "defer_loading": true,
+        "description": "x",
+        "name": "x",
+        "parameters": {
+         "additionalProperties": false,
+         "properties": {
+          "fork_context": {
+           "description": "x",
+           "type": "boolean"
+          },
+          "items": {
+           "description": "x",
+           "items": {
+            "additionalProperties": false,
+            "properties": {
+             "audio_url": {
+              "description": "x",
+              "type": "string"
+             },
+             "image_url": {
+              "description": "x",
+              "type": "string"
+             },
+             "name": {
+              "description": "x",
+              "type": "string"
+             },
+             "path": {
+              "description": "x",
+              "type": "string"
+             },
+             "text": {
+              "description": "x",
+              "type": "string"
+             },
+             "type": {
+              "description": "x",
+              "type": "string"
+             }
+            },
+            "type": "object"
+           },
+           "type": "array"
+          },
+          "message": {
+           "description": "x",
+           "type": "string"
+          },
+          "model": {
+           "description": "x",
+           "type": "string"
+          },
+          "reasoning_effort": {
+           "description": "x",
+           "type": "string"
+          }
+         },
+         "type": "object"
+        },
+        "strict": false,
+        "type": "function"
+       }
+      ],
+      "type": "namespace"
+     }
+    ],
+    "type": "tool_search_output"
    }
   ],
   "model": "gpt-5.5",

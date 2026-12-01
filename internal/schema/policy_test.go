@@ -312,6 +312,12 @@ var (
 		{"server tool_search", `{"model":"gpt-5.5","input":"x","tools":[{"type":"tool_search"}]}`, false},
 		{"tool_search, execution server", `{"model":"gpt-5.5","input":"x","tools":[{"type":"tool_search","execution":"server"}]}`, false},
 		{"a client search turn replayed", searchTurn, true},
+		// #63: as Codex 0.172.0 sends a search result in scripts/e2e-cli.sh: a namespace of the deferred tools it found,
+		// each with defer_loading (a custom tool may be deferred too)
+		{"a search result of deferred tools", `{"model":"gpt-5.5","input":[{"type":"tool_search_output","id":"tso_1","call_id":"c",
+			"status":"completed","execution":"client","tools":[{"type":"namespace","name":"multi_agent_v1","description":"d","tools":[
+			{"type":"function","name":"spawn_agent","description":"d","strict":false,"defer_loading":true,"parameters":{"type":"object"}},
+			{"type":"custom","name":"c","description":"d","defer_loading":true,"format":{"type":"text"}}]}]}]}`, true},
 		{"a server tool in a search result", `{"model":"gpt-5.5","input":[{"type":"tool_search_output","call_id":"c","execution":"client","tools":[{"type":"web_search"}]}]}`, false},
 		{"a server search call replayed", `{"model":"gpt-5.5","input":[{"type":"tool_search_call","call_id":"c","execution":"server"}]}`, false},
 	}
