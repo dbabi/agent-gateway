@@ -19,17 +19,21 @@ session key: a placeholder that looks like an Anthropic API key and works only o
 gateway in plain HTTP, over a Unix socket or loopback. For each request, the gateway:
 
 - checks it against a closed schema. Fields that make the vendor fetch a URL, reach an MCP server or run its own
-  tools are refused unless your policy opens them, and fields that keep state at the vendor are always refused
-  ([tests](results/schema/)). Each session may name a policy of its own, so one agent can search the web while
-  another cannot ([tests](results/session/policy/)).
+  tools are refused unless your policy opens them ([tests](results/schema/)). Fields that keep state at the vendor
+  are always refused, and OpenAI's `store` is set to `false`. The saved runs show a server tool's container id
+  refused and `store` set to `false` ([tests](results/schema/server-tool-config/)). No saved run shows a top-level
+  one, such as `previous_response_id`, refused: unit tests cover three of the five ([Features](#built)). Each
+  session may name a policy of its own, so one agent can search the web while another cannot
+  ([tests](results/session/policy/)).
 - refuses it if it carries the session key or a decoy you planted, even split up, encoded or in a hex dump
   ([tests](results/canary/)).
 - adds the real key, and sends the request to the vendor over HTTPS.
 - checks the reply, and refuses or cuts one that carries a real key or a decoy
   ([tests](results/gateway/reflect-forms/)).
 
-A CONNECT proxy in the same process lets the agent's tools, such as npm and pip, reach the registries you list, and
-nothing else ([tests](results/egress/)). Each decision goes to a JSON-lines audit log, which refuses to write a secret
+A CONNECT proxy in the same process lets the agent's tools reach the hosts you list, such as package registries, and
+nothing else ([tests](results/egress/)). Its saved runs are curl probes, with a stand-in as the registry: npm, pip and
+go have not run through it yet ([#21]). Each decision goes to a JSON-lines audit log, which refuses to write a secret
 ([tests](results/audit/)).
 
 It is for people who run coding agents in containers, VMs or CI jobs, and for platforms that start one sandbox per
@@ -43,9 +47,12 @@ changes, and [PLAN.md][plan] the state of each milestone's gate.
 
 **Works today**, built from source:
 
-- On macOS, Claude Code 2.1.333 and Codex 0.172.0, unmodified, each finish a turn with a tool call through the gateway.
+- On macOS, Claude Code 2.1.333 and Codex 0.172.0 each finish a turn with a tool call through the gateway.
   Every request reached the stand-in with the real key, and none with the session key
-  ([results/e2e-cli/20261201T060846Z/](results/e2e-cli/20261201T060846Z/)).
+  ([results/e2e-cli/20261201T060846Z/](results/e2e-cli/20261201T060846Z/)). The saved runs that name their Codex
+  binary used a 0.172.0.999 build that a tool manager installed, which reports codex-cli 0.172.0
+  ([run.txt](results/e2e-cli/20261201T084123Z/run.txt)). The pinned release runs only in CI's `e2e` job, whose
+  output is not under `results/` yet ([#111]).
 - The [Quickstart](#quickstart) below, on macOS in bash and zsh: from a fresh clone to a first reply through the gateway
   ([results/quickstart/20261201T111656Z/](results/quickstart/20261201T111656Z/)).
 - The proxy for package registries: its allowlist, its check of every DNS answer, and its check of the TLS server name
@@ -74,7 +81,7 @@ an Apple M5 Pro shared with other builds and VMs, so treat their times as upper 
 | What | Result | Evidence |
 |---|---|---|
 | The [Quickstart](#quickstart), from a fresh clone with an empty Go build cache, on an Apple M5 Pro | 4 runs on `e14cccd`, 3 in zsh and 1 in bash, at load 57 to 61. The first reply came 15.9 to 18.4 s after `git clone`, most of it for the clone and the build. 4 runs on `7be087d`, at load 13 to 23, took 8.7 to 13.9 s. Each run also got both refusals of step 6. | [results/quickstart/20261201T111656Z/](results/quickstart/20261201T111656Z/), [results/quickstart/20261201T092922Z/](results/quickstart/20261201T092922Z/) |
-| Claude Code 2.1.333 and Codex 0.172.0, unmodified, each run a turn with a tool call, against the stand-in | Both exit 0. All 5 upstream requests carried the real key, checked by fingerprint, and none the session key. Claude Code sent 4 betas the gateway does not know, got the vendor's 400 for each, and retried without them. | [results/e2e-cli/20261201T060846Z/](results/e2e-cli/20261201T060846Z/) |
+| Claude Code 2.1.333 and Codex 0.172.0 each run a turn with a tool call, against the stand-in | Both exit 0. All 5 upstream requests carried the real key, checked by fingerprint, and none the session key. Claude Code sent 4 betas the gateway does not know, got the vendor's 400 for each, and retried without them. The run records Codex's version, not its binary; the runs that name it used a 0.172.0.999 build that a tool manager installed, which reports codex-cli 0.172.0. | [results/e2e-cli/20261201T060846Z/](results/e2e-cli/20261201T060846Z/), [results/e2e-cli/20261201T084123Z/run.txt](results/e2e-cli/20261201T084123Z/run.txt) |
 | The same CLIs' request shapes, with their text scrubbed | A replay corpus of 5 requests, checked against the default policy on every `go test` | [internal/schema/testdata/replay/](internal/schema/testdata/replay/) |
 | The first Codex run | Codex 0.172 sent a `tool_search` tool with `"execution":"client"`, a `description` and `parameters`: a search it runs itself over its own tools. The gateway refused it with 403 `server_tool`. It now admits that tool with those four keys, and still refuses a `tool_search` that the vendor runs. | [the refused run](results/e2e-cli/20261130T014252Z-codex-tool_search-refused/), [the recorded request](internal/schema/testdata/replay/03-codex_exec.json) |
 | Docker quickstart in a Linux VM (Lima, Ubuntu 24.04, Docker 29.1.3): Claude Code 2.1.332 in a `--network none` container | Exit 0 after a tool turn, in 0.86 s. Proxy: TLS that names the allowlisted host passes, plain HTTP in a tunnel 403, an unlisted host 403, an LLM vendor 403, no session key 407. Direct egress fails (curl exit 6). A canary in a prompt and a URL image each get 403. This run predates the stand-in's own image (#69). | [results/docker-quickstart/20261130T194701Z/](results/docker-quickstart/20261130T194701Z/) |
@@ -92,10 +99,11 @@ an Apple M5 Pro shared with other builds and VMs, so treat their times as upper 
 - **Model APIs fetch for you.** A URL image, a URL PDF, an MCP server or a vendor's web fetch tool makes the vendor do
   the fetch, where no firewall on your side sees it. The closed schema refuses them by default
   ([tests](results/schema/)).
-- **Package installs still need the network.** The proxy lets npm and pip reach the registries you list. It does not
-  let them reach your LAN, the cloud metadata address or an LLM vendor ([tests](results/egress/non-public/),
+- **Package installs still need the network.** The proxy lets the agent's tools reach the registries you list. It
+  does not let them reach your LAN, the cloud metadata address or an LLM vendor ([tests](results/egress/non-public/),
   [the box's own addresses](results/egress/own-addrs/),
-  [the Docker probes](results/docker-quickstart/20261130T194701Z/probes.out)).
+  [the Docker probes](results/docker-quickstart/20261130T194701Z/probes.out)). The probes are curl's: npm, pip and go
+  have not run through the proxy yet ([#21]).
 - **It works with a sandbox, not instead of one.** It does no process sandboxing. Run the agent in a container or a
   VM with no network of its own, and make the gateway its only way out.
 
@@ -334,10 +342,11 @@ docker run --rm -it --network none --group-add 10001 \
 
 The agent's entrypoint ([examples/docker/agent-entry.sh](examples/docker/agent-entry.sh)) sets
 `ANTHROPIC_BASE_URL=http://127.0.0.1:18120/anthropic` and `HTTPS_PROXY` (with the session key as the proxy password),
-so `npm install` reaches only the allowlisted registries. The agent image holds Claude Code only. Codex has run
-through the gateway on the host, with a model provider whose `base_url` is `http://127.0.0.1:18120/openai/v1`
-([scripts/e2e-cli.sh](scripts/e2e-cli.sh), [results/e2e-cli/20261201T084123Z/](results/e2e-cli/20261201T084123Z/)),
-but not yet in a container.
+so a tool that reads `HTTPS_PROXY` reaches only the allowlisted hosts. The saved probes send curl through it
+([probes.out](results/docker-quickstart/20261130T194701Z/probes.out)); no `npm install` has run through the proxy yet
+([#21]). The agent image holds Claude Code only. Codex has run through the gateway on the host, with a model provider
+whose `base_url` is `http://127.0.0.1:18120/openai/v1` ([scripts/e2e-cli.sh](scripts/e2e-cli.sh),
+[results/e2e-cli/20261201T084123Z/](results/e2e-cli/20261201T084123Z/)), but not yet in a container.
 
 `-e` puts the real keys in the gateway container's settings, where `docker inspect` shows them to anyone who can run
 Docker. `key_file` reads a key from a file instead ([Configuration](docs/wiki/Configuration.md#the-real-key)).
@@ -405,7 +414,7 @@ a socket out of the agents' reach ([Configuration](docs/wiki/Configuration.md#me
 |---|---|---|
 | Key injection | Holds the real Anthropic and OpenAI keys, read from `key_env` or `key_file`, and adds the right one to each request it forwards. The agent's own auth headers never go upstream. | [results/e2e-cli/20261201T060846Z/](results/e2e-cli/20261201T060846Z/) |
 | Reply checks | A reply that holds a real key, raw, base64, percent-encoded, hex, JSON-escaped or split across SSE events, is refused with 502, or its stream is cut. A 401 or 403 from the vendor becomes the gateway's own 502, so no vendor text about the key reaches the agent. A reply must be uncompressed, with one content type. | [results/gateway/reflect-forms/](results/gateway/reflect-forms/), [results/gateway/hex-reflect/](results/gateway/hex-reflect/), [results/gateway/sse-framings/](results/gateway/sse-framings/), [results/gateway/upstream-auth/](results/gateway/upstream-auth/), [results/gateway/two-content-encoding/](results/gateway/two-content-encoding/) |
-| Closed request schemas | Every object in a Messages, count_tokens, Responses or Chat Completions request has a fixed set of keys. URL images, URL PDFs, `mcp_servers` and server tools (web search, web fetch, code execution and the rest) are refused unless the policy opens them, on later turns too. A file id is refused whatever the policy, except in the replayed output of a server tool that the policy opens. `container`, `previous_response_id`, `conversation`, `background` and `prompt` are refused whatever the policy, and OpenAI's `store` is always set to `false`. Unknown fields and betas get the vendor's own 400 wording, so Claude Code retries without them. | [results/schema/turn2-replay/](results/schema/turn2-replay/), [results/schema/server-tool-config/](results/schema/server-tool-config/), [results/schema/fuzz-validate/](results/schema/fuzz-validate/) |
+| Closed request schemas | Every object in a Messages, count_tokens, Responses or Chat Completions request has a fixed set of keys. URL images, URL PDFs, `mcp_servers` and server tools (web search, web fetch, code execution and the rest) are refused unless the policy opens them, on later turns too. A file id is refused whatever the policy, except in the replayed output of a server tool that the policy opens. `container`, `previous_response_id`, `conversation`, `background` and `prompt` are refused whatever the policy, and OpenAI's `store` is always set to `false`. No saved run shows those five refused: `TestValidate` covers `container`, `previous_response_id` and `background`, and no test yet `conversation` or `prompt`. The saved runs show container ids in a server tool's config refused and `store` set to `false`. Unknown fields and betas get the vendor's own 400 wording. Claude Code retried without each of the 4 betas it was refused. No saved run shows it retry without an unknown field: the one field refusal on record, Codex 0.172.0's `defer_loading`, ended in exit 1. | [results/schema/turn2-replay/](results/schema/turn2-replay/), [results/schema/server-tool-config/](results/schema/server-tool-config/), [results/schema/fuzz-validate/](results/schema/fuzz-validate/), [results/e2e-cli/20261201T060846Z/](results/e2e-cli/20261201T060846Z/), [results/e2e-cli/20261201T002529Z-codex-defer_loading-refused/](results/e2e-cli/20261201T002529Z-codex-defer_loading-refused/) |
 | A policy per session | `policy` is the default. `policies` names more, and a session in the config file, or one added over the admin socket, may name one of them, so one session may use `web_search` while another gets 403 `server_tool`. A policy covers the model API only: the proxy's allowlist and the caps are the same for every session. | [results/session/policy/](results/session/policy/) |
 | Canaries in both directions | The session key is its own first canary, and you can add decoys, such as a fake `GITHUB_TOKEN` or a `.netrc` password. A request that carries one gets 403 and never reaches the vendor: raw, split by bytes outside `A-Za-z0-9_-`, split across lines numbered as `cat -n` numbers them, in the text column of an `xxd` or `hexdump -C` dump, in base64 or hex, or behind JSON escapes. A reply that carries one is refused or cut. | [results/canary/separators/](results/canary/separators/), [results/canary/one-pass/](results/canary/one-pass/), [results/gateway/double-escape/](results/gateway/double-escape/) |
 | Caps | Body bytes, as sent and gunzipped; JSON depth and value count; reply bytes; body read time; bodies checked at once; connections per listener and across all session sockets; requests and tunnels per session. | [results/gateway/cap-coverage/](results/gateway/cap-coverage/), [results/gateway/body-slots/](results/gateway/body-slots/) |
@@ -597,3 +606,4 @@ broker, the proxy, pinned dialing and the canary scanner. Each adapted file name
 [#10]: https://github.com/dbabi/agent-gateway/issues/10
 [#21]: https://github.com/dbabi/agent-gateway/issues/21
 [#22]: https://github.com/dbabi/agent-gateway/issues/22
+[#111]: https://github.com/dbabi/agent-gateway/issues/111

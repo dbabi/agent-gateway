@@ -91,7 +91,9 @@ Run `check` on the new file first: a reload that fails is refused.
 
 A reload is all or nothing.
 A file that fails a check, that changes a field only a restart applies, or whose sessions use a name the admin socket added, or a value of an added session or a tomb, is refused whole, and the config before it stays.
-stderr gets `reload refused, and the config before it stays:` and the reason, such as `config: MaxConns: a reload can't change it; restart instead`, which names the field and never its value.
+stderr gets `reload refused, and the config before it stays:` and the reason.
+A change to a field only a restart applies names the field and never its value, as in `config: MaxConns: a reload can't change it; restart instead`.
+A file that fails a check gets the error `check` would print, which may quote the value it refuses, as in `config: listen: "0.0.0.0:1": want unix:/path or a loopback address:port such as 127.0.0.1:18120`.
 Each reload writes a `reload` audit record, with `outcome` `applied` and the counts of the file's `sessions` and `proxy_entries`, or with `outcome` `refused`.
 
 Limits:
