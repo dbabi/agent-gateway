@@ -16,7 +16,7 @@ At the time of writing (2026-11-30):
 - Every bug from the first code audit is fixed ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)).
 - There is no release. You build it from source. Signed binaries and a container image are planned ([#22](https://github.com/dbabi/agent-gateway/issues/22)).
 - The policy lives in the config file, and one policy covers every session. Any change needs a restart, which cuts live streams and tunnels. On Linux, the [admin socket](Configuration.md#the-admin-socket) adds and revokes sessions while the gateway runs, each with an optional TTL ([#15](https://github.com/dbabi/agent-gateway/issues/15)). Sessions in the config file still need a restart. A policy per session ([#16](https://github.com/dbabi/agent-gateway/issues/16)) and reload on SIGHUP ([#17](https://github.com/dbabi/agent-gateway/issues/17)) are planned.
-- There are no metrics ([#18](https://github.com/dbabi/agent-gateway/issues/18)) and no threat model ([#23](https://github.com/dbabi/agent-gateway/issues/23)) yet.
+- There is no threat model yet ([#23](https://github.com/dbabi/agent-gateway/issues/23)). Prometheus metrics are built: [`metrics_listen`](Configuration.md#metrics-metrics_listen) serves them on a Unix socket or a loopback port ([#18](https://github.com/dbabi/agent-gateway/issues/18)).
 
 It has run on macOS with both CLIs on loopback, in an Ubuntu 24.04 VM with Docker, and in CI's unit tests on Linux amd64 and arm64. [Testing](Testing.md) has each run. [Roadmap](Roadmap.md) has what comes next.
 

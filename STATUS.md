@@ -29,6 +29,8 @@ on Linux, an admin socket adds, revokes and lists sessions while the gateway run
 take only its key (`results/session/session-sockets/`); and those sockets bound the records their refusals and alerts
 write (`results/session/deny-bounds/`). Its `hello` lists `admin`, `body_shares` and `own_addrs`, then `session_sockets`
 with `session_dir`, and `deny_bounds` with `audit_max_bytes` too: every feature warmpool's egress design asks of it.
+Of milestone 5, #18 is done too: with `metrics_listen`, a Unix socket or loopback, the gateway serves Prometheus metrics,
+and no label holds a key, a canary or a request value (`results/metrics/`).
 Work is tracked in issues and on the project board; the wiki is synced from `docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)
@@ -81,6 +83,13 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   wrote 88,008 records and 103,634 alerts, and the session's own key was served within 43 ms throughout. Evidence:
   `results/session/deny-bounds/` (12 mutants each caught) and the e2e run `results/e2e-cli/20261201T053639Z/`, which
   covers the shared listeners only.
+- **Prometheus metrics** (#18): with `metrics_listen`, a Unix socket or loopback, `GET /metrics` gives Prometheus's
+  text format: requests, refusals by `what` (every one, also those a quota keeps out of the audit log), upstream answers
+  by status with a histogram of the time to their head, reply bytes, open tunnels, waits for a body slot, and each live
+  session's requests, refusals and tunnels by its name. A test puts the session key, a decoy and a marker in a request's
+  path, query, key, beta, model and body, and in a CONNECT's key, host and TLS server name, and no label may hold one
+  or leave its closed set. Evidence: `results/metrics/` (the tests on the base, where four packages don't build and the
+  binary refuses `metrics_listen`; after the fix; 13 mutants each caught). `scripts/e2e-cli.sh` did not run for it.
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks of a
   16 MiB body that still holds an escape after one JSON decode, so gets a third scan
   ([#32](https://github.com/dbabi/agent-gateway/issues/32)), run at 29 to 58 MB/s on a host at load average 47 to 69,
@@ -96,10 +105,9 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
    and the canary scans build each of the body's three forms whole and scan it on its own (141 to 226 ms). Next: one
    pass for the caps and the decode, and the unescaped forms scanned as they are decoded. About a day.
 2. **A policy file per session**, instead of one global policy (brief: later).
-3. **Prometheus metrics**: requests, denials by `what`, upstream latency, open tunnels (brief: later).
-4. **Unescape across event boundaries**: a JSON escape split across two `partial_json` deltas is not decoded in the
+3. **Unescape across event boundaries**: a JSON escape split across two `partial_json` deltas is not decoded in the
    joined-stream view (DECISIONS 6).
-5. **Run against the real vendors**, once the owner provides keys. Everything so far used fake keys and stand-ins.
+4. **Run against the real vendors**, once the owner provides keys. Everything so far used fake keys and stand-ins.
 
 ## Blocked / for the owner
 

@@ -51,6 +51,8 @@ type File struct {
 	// AuditMaxBytes caps one audit file, and AuditKeep counts the old files kept (#85). Both 0: no rotation.
 	AuditMaxBytes int64 `json:"audit_max_bytes"`
 	AuditKeep     int   `json:"audit_keep"`
+	// MetricsListen serves Prometheus's text format on GET /metrics (#18), in listen's forms; none: no metrics.
+	MetricsListen []string `json:"metrics_listen"`
 }
 
 // Upstream is one vendor.
@@ -109,6 +111,7 @@ type Listener struct {
 // Config is a checked File, with the keys loaded.
 type Config struct {
 	Listen, ProxyListen []Listener
+	MetricsListen       []Listener // none: no metrics
 	SocketMode          os.FileMode
 	AuditLog            string
 	AuditMaxBytes       int64 // 0: the log never rotates; hello lists deny_bounds only when it does, with session_dir
@@ -200,6 +203,9 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 		return nil, err
 	}
 	if c.ProxyListen, err = listeners("proxy_listen", f.ProxyListen, seen); err != nil {
+		return nil, err
+	}
+	if c.MetricsListen, err = listeners("metrics_listen", f.MetricsListen, seen); err != nil {
 		return nil, err
 	}
 	if c.SessionDir != "" && len(c.Listen)+len(c.ProxyListen) > 0 {

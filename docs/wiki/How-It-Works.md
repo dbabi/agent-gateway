@@ -743,6 +743,7 @@ A line about an upstream error leaves the error's text out if it holds a secret:
 | [internal/egress/hello.go](../../internal/egress/hello.go) | A tunnel's first record and its SNI, and whether the server asks for a retry. New code, not from agentbox. | `peekRecord`, `helloSNI`, `helloRetry`, `tlsReader` |
 | [internal/audit/audit.go](../../internal/audit/audit.go) | The audit log | `Open`, `Forbid`, `Unforbid`, `Write`, `ErrSecret` |
 | [internal/audit/quota.go](../../internal/audit/quota.go) | A token bucket on one source's records, which counts those past it ([#97](https://github.com/dbabi/agent-gateway/issues/97)) | `Quota`, `NewQuota`, `Quota.Allow`, `Quota.Flush` |
+| [internal/metrics/metrics.go](../../internal/metrics/metrics.go) | The Prometheus metrics ([#18](https://github.com/dbabi/agent-gateway/issues/18)), in the text format, written by hand. The gateway and the proxy count into one `Set`; each session's own counts sit in its `Session`. New code, not from agentbox. | `New`, `Set.Text`, `Set.ServeHTTP`, `Buckets` |
 | [scripts/](../../scripts/) | `check.sh`, `e2e-cli.sh`, `docker-quickstart.sh`, `bench.sh`, and the Lima VM config in `vm/` | |
 | [examples/docker/](../../examples/docker/) | The Docker quickstart's config, agent image and entrypoint | |
 

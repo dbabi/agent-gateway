@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/dbabi/agent-gateway/internal/audit"
+	"github.com/dbabi/agent-gateway/internal/metrics"
 	"github.com/dbabi/agent-gateway/internal/session"
 )
 
@@ -43,6 +44,7 @@ type Proxy struct {
 	Idle time.Duration
 	// Vendors are the LLM API hosts, refused here: their traffic goes through the gateway, which injects the key.
 	Vendors []string
+	Metrics *metrics.Set // nil: none
 
 	once    sync.Once
 	slots   chan struct{} // for the connections whose session key checked out
@@ -203,6 +205,11 @@ func (p *Proxy) serveConn(c net.Conn, o *own) {
 		p.refuse(c, s, o, e.String(), 503, "audit_unavailable", "")
 		return
 	}
+	p.Metrics.Tunnel(1) // before the 200, so a client that has it finds its tunnel counted
+	defer p.Metrics.Tunnel(-1)
+	if s != nil {
+		s.Counts().Tunnels.Add(1)
+	}
 	if _, err := io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
 		return
 	}
@@ -339,6 +346,7 @@ func proxyKey(h string) string {
 // is under its quota; on a shared listener, a refusal with no session is under p.pre, and one of a session is always
 // written. refuse reports whether the record was written.
 func (p *Proxy) refuse(c net.Conn, s *session.Session, o *own, entry string, status int, code, what string) bool {
+	p.Metrics.ProxyDenial(code) // every one, under a quota or not
 	rec := map[string]any{"type": "connect", "decision": "deny", "session": name(s), "code": code}
 	if entry != "" {
 		rec["entry"] = entry

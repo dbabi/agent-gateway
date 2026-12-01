@@ -1,0 +1,25 @@
+# #18: scripts/check.sh, then staticcheck by hand, as CI's lint job runs it
+# code: branch issue-18-metrics, the commit that adds this file
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 17.23 27.43 26.36 before and 53.11 35.41 29.31 after,
+# run 2026-12-01T06:35Z
+
+# bash scripts/check.sh > out 2>&1; echo $?   (exit 0)
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	17.624s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.399s
+ok  	github.com/dbabi/agent-gateway/internal/audit	2.570s
+ok  	github.com/dbabi/agent-gateway/internal/canary	5.365s
+ok  	github.com/dbabi/agent-gateway/internal/config	1.674s
+ok  	github.com/dbabi/agent-gateway/internal/egress	13.838s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	30.560s
+ok  	github.com/dbabi/agent-gateway/internal/metrics	2.454s
+ok  	github.com/dbabi/agent-gateway/internal/schema	7.478s
+ok  	github.com/dbabi/agent-gateway/internal/session	2.254s
+shellcheck: ok
+
+# staticcheck is the v0.8.2 binary in $HOME/go/bin
+# staticcheck ./...   (staticcheck 2026.2.2 (0.8.2))
+# exit 0
+# GOOS=linux staticcheck ./...   (the same binary, run for the Linux files)
+# exit 0

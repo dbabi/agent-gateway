@@ -34,6 +34,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dbabi/agent-gateway/internal/audit"
+	"github.com/dbabi/agent-gateway/internal/metrics"
 	"github.com/dbabi/agent-gateway/internal/schema"
 	"github.com/dbabi/agent-gateway/internal/session"
 )
@@ -67,6 +68,7 @@ type Server struct {
 	Transport http.RoundTripper   // pinned dialing (egress.Dialer.Transport); tests use their own
 	Audit     *audit.Log
 	Caps      Caps
+	Metrics   *metrics.Set // nil: none
 
 	once   sync.Once
 	bodies chan struct{} // the body slots; each session's share of them is its own (share)
@@ -166,6 +168,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, o *own) {
 		return
 	}
 	q.path = ep.Path
+	s.Metrics.Request(q.vendor, ep.Path)
 	k := clientKey(r.Header)
 	q.session = s.Sessions.Find(k)
 	if o != nil && q.session != o.ss {
@@ -180,6 +183,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, o *own) {
 		s.deny(w, q, http.StatusUnauthorized, "session", "", "", "")
 		return
 	}
+	q.session.Counts().Requests.Add(1)
 	release, ok := q.session.TryLLM()
 	if !ok {
 		s.deny(w, q, http.StatusTooManyRequests, "session_requests", "", "", "")
@@ -195,8 +199,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, o *own) {
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	share := s.share(q.session)
-	ok = take(r.Context(), share, timer.C)
-	if ok && !take(r.Context(), s.bodies, timer.C) {
+	ok = s.take(r.Context(), share, timer.C, "share")
+	if ok && !s.take(r.Context(), s.bodies, timer.C, "body") {
 		<-share
 		ok = false
 	}
@@ -258,6 +262,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, o *own) {
 		s.deny(w, q, http.StatusServiceUnavailable, "audit_unavailable", "", "", "")
 		return
 	}
+	sent := time.Now()
 	resp, err := s.send(r, ep, c, up)
 	if err != nil && r.Context().Err() != nil { // the agent's leaving canceled the upstream request
 		s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "outcome": "client_gone",
@@ -277,13 +282,22 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, o *own) {
 		return
 	}
 	defer resp.Body.Close()
+	s.Metrics.Upstream(ep.Vendor, resp.StatusCode, sent)
 	n, outcome := s.relay(r.Context(), w, q, c.Stream, up.Key, resp)
+	s.Metrics.ReplyBytes(ep.Vendor, n)
 	s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "status": resp.StatusCode,
 		"outcome": outcome, "bytes": n, "ms": time.Since(q.start).Milliseconds()})
 }
 
-// take takes a slot of sem, unless wait fires or ctx ends first.
-func take(ctx context.Context, sem chan struct{}, wait <-chan time.Time) bool {
+// take takes a slot of sem, unless wait fires or ctx ends first. A slot not free at once is a wait, which the metrics
+// count, as one for slot, as it ends.
+func (s *Server) take(ctx context.Context, sem chan struct{}, wait <-chan time.Time, slot string) bool {
+	select {
+	case sem <- struct{}{}:
+		return true
+	default:
+	}
+	defer s.Metrics.SlotWait(slot, time.Now())
 	select {
 	case sem <- struct{}{}:
 		return true
@@ -438,12 +452,14 @@ func (s *Server) deny(w http.ResponseWriter, q *req, status int, what, ptr, word
 			*p = ""
 		}
 	}
+	s.Metrics.Denial(q.vendor, what) // every one, under a quota or not
 	rec := map[string]any{"type": "llm", "id": q.id, "decision": "deny", "status": status, "what": what, "vendor": q.vendor}
 	if q.path != "" {
 		rec["endpoint"] = q.path
 	}
 	if q.session != nil {
 		rec["session"] = q.session.Name
+		q.session.Counts().Denials.Add(1)
 	}
 	if q.own != nil {
 		rec["socket"] = q.own.ss.Name
@@ -670,6 +686,7 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 	// abort ends the reply broken, as a break on the vendor's side would: the agent's read fails, so it can't take what
 	// it got for the whole reply. Before the head goes out, the agent gets no reply at all.
 	abort := func(outcome string) {
+		s.Metrics.ReplyBytes(q.vendor, n)
 		s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "status": resp.StatusCode,
 			"outcome": outcome, "bytes": n, "ms": time.Since(q.start).Milliseconds()})
 		panic(http.ErrAbortHandler)

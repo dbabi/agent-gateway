@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dbabi/agent-gateway/internal/canary"
@@ -33,7 +34,15 @@ type Session struct {
 	fixed    bool      // from the config file: never revoked, never expires
 	expires  time.Time // zero: no TTL
 	share    chan struct{}
+	counts   *Counts
 }
+
+// Counts are a session's own counts, for the metrics (#18): its model API requests, their refusals, and its proxy
+// tunnels. They live and end with the session, so the metrics list only live sessions.
+type Counts struct{ Requests, Denials, Tunnels atomic.Int64 }
+
+// Counts are s's counts, made when the Store took s.
+func (s *Session) Counts() *Counts { return s.counts }
 
 // Scanner is a fresh scanner for every canary of s: Hit names "key" or "canaries[i]", never a value.
 func (s *Session) Scanner() *canary.Set {
@@ -141,9 +150,9 @@ func (st *Store) check(s *Session) error {
 	return nil
 }
 
-// insert makes s's slots, sets its expiry (ttl 0: none) and makes it findable.
+// insert makes s's slots and counts, sets its expiry (ttl 0: none) and makes it findable.
 func (st *Store) insert(s *Session, ttl time.Duration) {
-	s.llm, s.conns = make(chan struct{}, st.llm), make(chan struct{}, st.conns)
+	s.llm, s.conns, s.counts = make(chan struct{}, st.llm), make(chan struct{}, st.conns), &Counts{}
 	if ttl > 0 {
 		s.expires = st.now().Add(ttl)
 	}
