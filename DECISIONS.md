@@ -428,3 +428,36 @@ Each decision, and why. Newest last.
     now refused, with its reason. `{}` is not read as the built-in list: a list that names nothing is more likely a
     mistake than a choice. A vendor may still be shut out with an empty list, while another names a model
     (`results/config/check-unservable/`).
+
+## 2026-12-01: what warmpool's egress needs, continued
+
+51. **Each session added over the admin socket has its own two sockets, and they take only its key** (#82). Any
+    session's key worked on any listener, so a key saved in a microVM template worked from every clone. Now, with
+    `session_dir` and `relay_uids`, `session.add` makes `<session_dir>/<name>/gw.sock` and `proxy.sock`, in a 0700 dir,
+    at mode 0600 under umask 0177, and acks only once both listen. A socket hands a connection on only if its
+    `SO_PEERCRED` uid is in `relay_uids`, which has no default; any other gets no byte back. Each serves one request per
+    connection, as agentbox's brokers do, so every request costs the relay a new connection, and its rate of them bounds
+    the requests and refusals too. A request there must carry that session's key, while it is live. A key or canary of
+    another session, live or in its tomb, a config session's too, gets 403 `wrong_session` and an `alert` record that
+    names both; the 403 names neither. `Store.Owner` finds that session in the index of live and tombstoned values #15
+    keeps. Any other key gets 401 `session` on `gw.sock`, and 407 `proxy_auth` on `proxy.sock` whatever
+    `require_session` says: a real key, an unknown one, the session's own decoy, its own key once ended. The refusal's
+    record has `socket` and no `session`, so it stays under the quota of 10 a second (21); the alert is never under it.
+    A revoke, and the sweep after a TTL, unlink both sockets, close every connection they took and remove the dir, all
+    before the ack (about 1 ms with a tunnel and a request open). Each socket has its own cap, `max_conns`, and
+    `caps.session_sockets_conns` (default 512, the relay's total) caps all of them together. A connection takes a slot
+    of that shared cap only once it has come and its peer passed. Taken before the accept, as `limit` takes a listener's
+    own, each idle socket would hold one, and from 512 sockets (256 sessions) on, a new session's socket could take no
+    connection at all. `TestLimitShared` catches that order. The session sockets' listener holds both caps itself, not
+    behind `limit`, so a tunnel's connection is still a `*net.UnixConn` and can pass an EOF on with `CloseWrite`. They
+    have a proxy of their own, so one session's tunnels never take the shared proxy's `max_conns` slots. `hello` lists
+    `session_sockets` when `session_dir` is set. A `session_dir` is clean, absolute and at most 43 bytes, so
+    `<session_dir>/<48-byte name>/proxy.sock` fits a socket path on macOS, 103 bytes. Evidence:
+    `results/session/session-sockets/` (the new tests on the base, where any live key worked on a session's listener,
+    and after; 12 mutants, each caught by a named test) and the e2e run `results/e2e-cli/20261201T044512Z/`, which
+    covers the shared listeners only. Limits: a session with sockets is still taken on the shared listeners by its key
+    alone; the config warns when both are set, and warmpool sets no shared one. The alert has no bound of its own beyond
+    one request per connection and the relay's rate, until a per-socket bucket (#97) comes. A crash leaves a session's
+    sockets and dir until that name is added again, and a clean stop leaves the empty dirs. `SO_PEERCRED` is Linux only,
+    so off Linux every peer is refused. A 0700 dir lets only root and the gateway's uid reach a socket, so `relay_uids`
+    can usefully name only those.
