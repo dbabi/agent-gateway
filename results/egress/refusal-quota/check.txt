@@ -1,0 +1,25 @@
+# scripts/check.sh > out 2>&1; echo $?   (exit 0; no pipe, so the exit status is the script's)
+# on this branch, Apple M5 Pro, go1.26.11 darwin/arm64, load averages 38.47 42.25 30.58 at the start
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	19.601s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	2.471s
+ok  	github.com/dbabi/agent-gateway/internal/audit	4.565s
+ok  	github.com/dbabi/agent-gateway/internal/canary	5.421s
+ok  	github.com/dbabi/agent-gateway/internal/config	3.262s
+ok  	github.com/dbabi/agent-gateway/internal/egress	14.662s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	27.053s
+ok  	github.com/dbabi/agent-gateway/internal/schema	9.211s
+ok  	github.com/dbabi/agent-gateway/internal/session	4.197s
+shellcheck: ok
+
+# staticcheck and govulncheck, by hand, as CI's lint job runs them: staticcheck is the v0.8.2 binary in $HOME/go/bin,
+# and govulncheck v1.10.0 came from the module cache: GOPROXY=file://$HOME/go/pkg/mod/cache/download GONOSUMDB=*
+# GOFLAGS=-mod=mod
+# staticcheck ./...   (staticcheck 2026.2.2 (0.8.2))
+# exit 0
+# GOOS=linux staticcheck ./...   (the same binary, run for the Linux files)
+# exit 0
+# go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+No vulnerabilities found.
+# exit 0

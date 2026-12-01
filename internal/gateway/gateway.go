@@ -67,21 +67,14 @@ type Server struct {
 
 	once   sync.Once
 	bodies chan struct{} // the body slots; each session's share of them is its own (share)
-	pre    preAuth
+	pre    *audit.Quota  // on the refusals made before a session is known, on a shared listener
 }
 
 // preAuthPerSec bounds the audit records and log lines of refusals made before a session is known (404 endpoint, 401
-// session) on a shared listener: any local process can make those as fast as it can connect. Past it, such a refusal
-// is only counted, and one record a second says how many there were. A session's own socket has quotas of its own.
-const preAuthPerSec = 10
-
-// preAuth counts the refusals made before a session is known, in the current second.
-type preAuth struct {
-	mu      sync.Mutex
-	since   time.Time // the start of the current second
-	n       int       // refusals given their own record in it
-	dropped int       // refusals given none, not yet in a suppressed record
-}
+// session) on a shared listener: any local process can make those as fast as it can connect. Past that many at once
+// and then that many a second, such a refusal is only counted, and one record a second says how many there were. The
+// proxy's refusals with no session have the same quota. A session's own socket has quotas of its own.
+const preAuthPerSec = audit.PreSessionPerSec
 
 // Handler serves every route on a shared listener, where the key of any live session is taken. Caps must not change
 // after it or SessionHandler is called; the sessions in Sessions may, since the Store is safe for concurrent use, and a
@@ -120,7 +113,10 @@ func (s *Server) setup() {
 			panic("gateway: upstream " + v + " has no Base")
 		}
 	}
-	s.once.Do(func() { s.bodies = make(chan struct{}, max(s.Caps.MaxBodies, 1)) })
+	s.once.Do(func() {
+		s.bodies = make(chan struct{}, max(s.Caps.MaxBodies, 1))
+		s.pre = audit.NewQuota(preAuthPerSec, preAuthPerSec, s.suppressed)
+	})
 }
 
 // share is ss's share of the body slots, half of them (at least 1), made at its first request.
@@ -422,7 +418,7 @@ var rePtr = regexp.MustCompile(`^(?:/(?:[A-Za-z_$][A-Za-z0-9_$.-]{0,63}|[0-9]{1,
 // ptr, wording and name come from closed vocabularies or grammar-checked request bytes: never a value. name is a
 // closed-vocabulary name (a model, a type, a beta) or a canary's slot. Request bytes that hold a key or a canary
 // (audit.Log.Holds) are dropped. A refusal made before the body is read whole closes the connection, and one made
-// before a session is known is only counted past preAuthPerSec a second (quota). On a session's own socket, every
+// before a session is known is only counted past preAuthPerSec a second (s.pre). On a session's own socket, every
 // refusal is only counted once that socket's quota is spent.
 func (s *Server) deny(w http.ResponseWriter, q *req, status int, what, ptr, wording, name string) {
 	if !rePtr.MatchString(ptr) {
@@ -456,7 +452,7 @@ func (s *Server) deny(w http.ResponseWriter, q *req, status int, what, ptr, word
 	case q.session != nil:
 		ok = true
 	default:
-		ok = s.quota()
+		ok = s.pre.Allow()
 	}
 	if ok {
 		if err := s.Audit.Write(rec); err != nil {
@@ -497,38 +493,9 @@ func (s *Server) deny(w http.ResponseWriter, q *req, status int, what, ptr, word
 	w.Write(body)
 }
 
-// quota reports whether a refusal made before a session is known may have its own record and log line. One that
-// may not is counted, and a timer writes the count once its second is up.
-func (s *Server) quota() bool {
-	p := &s.pre
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	now := time.Now()
-	if now.Sub(p.since) >= time.Second {
-		p.since, p.n = now, 0
-	}
-	if p.n < preAuthPerSec {
-		p.n++
-		return true
-	}
-	if p.dropped == 0 {
-		time.AfterFunc(time.Second-now.Sub(p.since), s.suppressed)
-	}
-	p.dropped++
-	return false
-}
-
-// suppressed writes how many refusals made before a session was known had no record of their own, unless Flush
-// already did.
-func (s *Server) suppressed() {
-	p := &s.pre
-	p.mu.Lock()
-	n := p.dropped
-	p.dropped = 0
-	p.mu.Unlock()
-	if n == 0 {
-		return
-	}
+// suppressed writes how many refusals made before a session was known had no record of their own: s.pre reports them
+// once a second while it drops any.
+func (s *Server) suppressed(n int) {
 	if err := s.Audit.Write(map[string]any{"type": "llm", "decision": "deny", "suppressed": n}); err != nil {
 		log.Printf("audit: %v", err)
 	}
@@ -537,7 +504,7 @@ func (s *Server) suppressed() {
 
 // Flush writes the count of suppressed refusals now, not when its second is up. Call it once no request is left and
 // before the audit log closes: the process may exit before the timer fires.
-func (s *Server) Flush() { s.suppressed() }
+func (s *Server) Flush() { s.pre.Flush() }
 
 func nilIfEmpty(s string) any {
 	if s == "" {

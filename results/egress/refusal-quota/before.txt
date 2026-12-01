@@ -1,0 +1,22 @@
+# go test -overlay $B/overlay.json -count=1 -run '^TestProxyRefusalQuota$' -v ./internal/egress/
+# before the fix: internal/egress/proxy.go as at bfb8ac7 (#97's tip, on main's e0b8adc), with this branch's tests and
+# the rest of its tree (audit adds only PreSessionPerSec, which the test reads). The base has no Proxy.Flush, so the
+# overlay appends a no-op one (below). Every refusal with no session gets a record: 10,000 CONNECTs with no key
+# write 10,000. Lines the proxy logs are left out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 108.53 50.76 31.28
+=== RUN   TestProxyRefusalQuota
+    egress_test.go:808: require_session true: 10000 refusals proxy_auth with no key in 1.655s, 0 other outcomes: 10000 records and 0 suppressed records that count 0 more; the session's CONNECT served in 14ms
+    egress_test.go:816: require_session true: 10000 records and 0 suppressed records in 1.654501334s; want at most 27 and 3
+    egress_test.go:808: require_session false: 2000 refusals plain_http with no key in 287ms, 0 other outcomes: 2000 records and 0 suppressed records that count 0 more; the session's CONNECT served in 0s
+    egress_test.go:816: require_session false: 2000 records and 0 suppressed records in 286.910833ms; want at most 13 and 2
+--- FAIL: TestProxyRefusalQuota (1.95s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	2.612s
+FAIL
+
+# $B/overlay.json maps $W/internal/egress/proxy.go, with $W this worktree, to $B/proxy.go: git show
+# bfb8ac7:internal/egress/proxy.go, with this appended:
+#   
+#   // Flush, for the before run only: this base has no quota on the proxy's refusals, so it has no count to write.
+#   func (p *Proxy) Flush() {}
+# load averages after: 108.53 50.76 31.28

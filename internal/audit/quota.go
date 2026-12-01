@@ -5,6 +5,11 @@ import (
 	"time"
 )
 
+// PreSessionPerSec bounds the records of refusals made before a session is known, on the shared listeners of the model
+// API (#28) and of the proxy (#98): any local process can make those as fast as it can connect. Each has a Quota of
+// that many at once, and that many a second after.
+const PreSessionPerSec = 10
+
 // Quota bounds one source of records, such as the refusals on one session's sockets (#97): burst of them at once, and
 // perSec more each second after that (a token bucket). A record past it is not written, only counted, and once a
 // second while that goes on, report gets the count, to write in one record of its own. It takes the shape of the

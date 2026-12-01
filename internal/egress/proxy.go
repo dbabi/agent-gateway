@@ -47,6 +47,7 @@ type Proxy struct {
 	once    sync.Once
 	slots   chan struct{} // for the connections whose session key checked out
 	keyless chan struct{} // for the ones with no key
+	pre     *audit.Quota  // on the records of refusals with no session, on a shared listener (#98)
 	mu      sync.Mutex
 	heads   list.List // the connections whose head has not come yet, oldest first
 }
@@ -106,10 +107,7 @@ func (p *Proxy) serve(ln net.Listener, o *own) error {
 // or nil.
 func (p *Proxy) serveConn(c net.Conn, o *own) {
 	defer c.Close()
-	p.once.Do(func() {
-		n := max(p.MaxConns, 1)
-		p.slots, p.keyless = make(chan struct{}, n), make(chan struct{}, n)
-	})
+	p.setup()
 	w := p.awaitHead(c)
 	lr := &io.LimitedReader{R: c, N: maxHead}
 	br := bufio.NewReaderSize(lr, maxRecord) // room to peek a tunnel's first record
@@ -261,6 +259,27 @@ func (p *Proxy) serveConn(c net.Conn, o *own) {
 		"down": got + tgot, "ms": time.Since(start).Milliseconds()})
 }
 
+// setup makes the slots and the quota, once.
+func (p *Proxy) setup() {
+	p.once.Do(func() {
+		n := max(p.MaxConns, 1)
+		p.slots, p.keyless = make(chan struct{}, n), make(chan struct{}, n)
+		// the model API's quota on refusals before a session is known (#28): any local process can make a 407 as fast as
+		// it can connect, and each wrote a record
+		p.pre = audit.NewQuota(audit.PreSessionPerSec, audit.PreSessionPerSec, func(n int) {
+			p.Audit.Write(map[string]any{"type": "connect", "decision": "deny", "suppressed": n})
+			log.Printf("proxy: DENY suppressed=%d refusals with no session, past %d a second", n, audit.PreSessionPerSec)
+		})
+	})
+}
+
+// Flush writes the count of refusals with no session that had no record of their own, now, not when its second is up.
+// Call it once no connection is left and before the audit log closes: the process may exit before the timer fires.
+func (p *Proxy) Flush() {
+	p.setup()
+	p.pre.Flush()
+}
+
 // awaitHead adds c to the connections whose head has not come yet. If MaxConns of them wait already, the one that has
 // waited longest is closed: a client sends its head at once, so that one is likely to send none.
 func (p *Proxy) awaitHead(c net.Conn) *list.Element {
@@ -317,7 +336,8 @@ func proxyKey(h string) string {
 
 // refuse writes the refusal and audits it. entry is the canonical host:port, or "" when the target did not parse: a
 // refusal never echoes text the grammar did not check. On a session's own socket (o), the record names the socket and
-// is under its quota. refuse reports whether the record was written.
+// is under its quota; on a shared listener, a refusal with no session is under p.pre, and one of a session is always
+// written. refuse reports whether the record was written.
 func (p *Proxy) refuse(c net.Conn, s *session.Session, o *own, entry string, status int, code, what string) bool {
 	rec := map[string]any{"type": "connect", "decision": "deny", "session": name(s), "code": code}
 	if entry != "" {
@@ -326,9 +346,12 @@ func (p *Proxy) refuse(c net.Conn, s *session.Session, o *own, entry string, sta
 	if what != "" {
 		rec["what"] = what
 	}
-	var quota *audit.Quota // none on a shared listener
-	if o != nil {
+	var quota *audit.Quota // nil: none
+	switch {
+	case o != nil:
 		rec["socket"], quota = o.ss.Name, o.deny
+	case s == nil:
+		quota = p.pre
 	}
 	ok := quota.Allow()
 	if ok {

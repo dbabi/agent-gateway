@@ -481,3 +481,19 @@ Each decision, and why. Newest last.
     of 401s can hide the record of its canary refusal, though not the refusal, which still goes out, nor its count. The
     buckets' size is fixed, with no config field. The shared listeners keep their quota on refusals before a session,
     and the shared proxy's 407s have none until #98.
+53. **The proxy's refusals with no session are under the model API's quota** (#98). `Proxy.refuse` wrote a record for
+    each refusal with no session, the 407 to a CONNECT with no key or a wrong one, and with `require_session` false the
+    503, 405 and 403 too, with no rate bound and no count: 10,000 CONNECTs with no key wrote 10,000 records in 1.7 s
+    (`before.txt`), and #85 measured such a flood turning a rotating log over in minutes (43). Now they are under the
+    same quota as the model API's refusals before a session is known (21): an `audit.Quota` of 10 at once and then 10 a
+    second. Past it a refusal is only counted, and one `{"decision":"deny","suppressed":n,"type":"connect"}` record a
+    second, with a `proxy: DENY suppressed=` line, holds the count. The dial-error log line of a refusal takes its
+    record's bound. The same flood now writes 25 records and 2 suppressed records that count the other 9,975, a CONNECT
+    with a session key during it gets its tunnel within 10 ms, and 20 refusals of that session keep their 20 records
+    (`after.txt`): a known session's refusals are never under the quota, on the proxy as on the model API. The model
+    API's quota is that token bucket now too, where it counted 10 records in each second: both come to 10 a second, and
+    the bucket can't let 20 through across a second's edge. `serve` writes the proxy's last count before the stop
+    record, as it does the model API's. Evidence: `results/egress/refusal-quota/` (before and after, and 7 mutants, each
+    caught by a named test) and the e2e run `results/e2e-cli/20261201T053236Z/`. Limits: one quota covers all the shared
+    proxy listeners, so a flood of 407s hides the records of other 407s, though not their count. Like the model API's,
+    it has no config field.

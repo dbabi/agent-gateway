@@ -192,8 +192,9 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 		go func() { errs <- srv.Serve(limit(ln, c.MaxConns)) }()
 		log.Printf("gateway on %s:%s", l.Network, ln.Addr())
 	}
+	var p *egress.Proxy // the shared listeners' proxy, if any
 	if len(c.ProxyListen) > 0 {
-		p := &egress.Proxy{Allow: c.ProxyAllow, Dialer: d, Sessions: c.Sessions, RequireSession: c.RequireSession, Audit: al,
+		p = &egress.Proxy{Allow: c.ProxyAllow, Dialer: d, Sessions: c.Sessions, RequireSession: c.RequireSession, Audit: al,
 			MaxConns: c.MaxConns, Idle: c.ProxyIdle, Vendors: config.VendorHosts}
 		for i, l := range c.ProxyListen {
 			ln := lns[len(c.Listen)+i]
@@ -260,6 +261,9 @@ wait:
 		socks.flush() // the session sockets' counts of suppressed records, as gw.Flush does for the shared listeners
 	}
 	gw.Flush() // the last second's count of suppressed refusals, before the stop record
+	if p != nil {
+		p.Flush() // and the proxy's
+	}
 	al.Write(map[string]any{"type": "stop"})
 	return failed
 }

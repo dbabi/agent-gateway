@@ -1,0 +1,99 @@
+# Mutants of the code #98's tests cover, each applied to a fresh copy of this branch's tree, then the test that
+# should catch it. Each diff is the branch's file (<) against the mutant (>). Lines the gateway logs are left out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 58.00 46.50 30.92
+
+## the proxy's refusals with no session not under the quota
+# internal/egress/proxy.go: 353,354d352
+# < 	case s == nil:
+# < 		quota = p.pre
+# go test -count=1 -run 'TestProxyRefusalQuota$' ./internal/egress/
+--- FAIL: TestProxyRefusalQuota (1.79s)
+    egress_test.go:818: require_session true: 10000 refusals proxy_auth with no key in 1.528s, 0 other outcomes: 10000 records and 0 suppressed records that count 0 more; the session's CONNECT served in 12ms
+    egress_test.go:829: require_session true: 10000 records and 0 suppressed records in 1.527860666s; want at most 26 and 3
+    egress_test.go:818: require_session false: 2000 refusals plain_http with no key in 251ms, 0 other outcomes: 2000 records and 0 suppressed records that count 0 more; the session's CONNECT served in 0s
+    egress_test.go:829: require_session false: 2000 records and 0 suppressed records in 251.408625ms; want at most 13 and 2
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	2.371s
+FAIL
+
+## the quota on every refusal of a shared listener, a session's too
+# internal/egress/proxy.go: 353c353
+# < 	case s == nil:
+# ---
+# > 	default:
+# go test -count=1 -run 'TestProxyRefusalQuota$' ./internal/egress/
+--- FAIL: TestProxyRefusalQuota (1.65s)
+    egress_test.go:818: require_session true: 10000 refusals proxy_auth with no key in 1.384s, 0 other outcomes: 23 records and 2 suppressed records that count 9997 more; the session's CONNECT served in 10ms
+    egress_test.go:822: require_session true: 10000 refusals, 0 other outcomes: 23 records plus 9997 counted; want 10000, none, and every refusal counted
+    egress_test.go:826: require_session true: 0 records of the session's refusals during the flood, want 20
+    egress_test.go:818: require_session false: 2000 refusals plain_http with no key in 265ms, 0 other outcomes: 12 records and 1 suppressed records that count 1988 more; the session's CONNECT served in 0s
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	2.231s
+FAIL
+
+## no suppressed record: the proxy's count is never written
+# internal/egress/proxy.go: 270d269
+# < 			p.Audit.Write(map[string]any{"type": "connect", "decision": "deny", "suppressed": n})
+# go test -count=1 -run 'TestProxyRefusalQuota$' ./internal/egress/
+--- FAIL: TestProxyRefusalQuota (1.44s)
+    egress_test.go:818: require_session true: 10000 refusals proxy_auth with no key in 1.16s, 0 other outcomes: 21 records and 0 suppressed records that count 0 more; the session's CONNECT served in 10ms
+    egress_test.go:822: require_session true: 10000 refusals, 0 other outcomes: 21 records plus 0 counted; want 10000, none, and every refusal counted
+    egress_test.go:818: require_session false: 2000 refusals plain_http with no key in 275ms, 0 other outcomes: 12 records and 0 suppressed records that count 0 more; the session's CONNECT served in 0s
+    egress_test.go:822: require_session false: 2000 refusals, 0 other outcomes: 12 records plus 0 counted; want 2000, none, and every refusal counted
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	1.955s
+FAIL
+
+## a quota ten times as large
+# internal/egress/proxy.go: 269c269
+# < 		p.pre = audit.NewQuota(audit.PreSessionPerSec, audit.PreSessionPerSec, func(n int) {
+# ---
+# > 		p.pre = audit.NewQuota(10*audit.PreSessionPerSec, 10*audit.PreSessionPerSec, func(n int) {
+# go test -count=1 -run 'TestProxyRefusalQuota$' ./internal/egress/
+--- FAIL: TestProxyRefusalQuota (1.52s)
+    egress_test.go:818: require_session true: 10000 refusals proxy_auth with no key in 1.268s, 0 other outcomes: 226 records and 2 suppressed records that count 9774 more; the session's CONNECT served in 10ms
+    egress_test.go:829: require_session true: 226 records and 2 suppressed records in 1.268237s; want at most 23 and 3
+    egress_test.go:818: require_session false: 2000 refusals plain_http with no key in 255ms, 0 other outcomes: 125 records and 1 suppressed records that count 1875 more; the session's CONNECT served in 0s
+    egress_test.go:829: require_session false: 125 records and 1 suppressed records in 255.078042ms; want at most 13 and 2
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	2.029s
+FAIL
+
+## no flush of the proxy's count at the stop: the last second's refusals are not counted before the stop record
+# cmd/agent-gateway/main.go: 265c265
+# < 		p.Flush() // and the proxy's
+# ---
+# > 		_ = p // and the proxy's
+# go test -count=1 -run 'TestServe$' ./cmd/agent-gateway/
+--- FAIL: TestServe (0.03s)
+    main_test.go:171: the audit log counts 30 refusals before a session and 10 proxy refusals with no session ahead of its stop record, want 30 each
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.745s
+FAIL
+
+## the model API's quota off, now that it is an audit.Quota
+# internal/gateway/gateway.go: 455c455
+# < 		ok = s.pre.Allow()
+# ---
+# > 		ok = true
+# go test -count=1 -run 'TestDenyFloodBounded$' ./internal/gateway/
+--- FAIL: TestDenyFloodBounded (1.00s)
+    gateway_test.go:1707: 1 s of pipelined GET /x: 3826 refusals read on 3827 connections; 551570 audit bytes, 287248 stderr bytes
+    gateway_test.go:1709: 551570 audit bytes and 287248 stderr bytes in 1 s
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	1.522s
+FAIL
+
+## the model API's Flush writes nothing
+# internal/gateway/gateway.go: 507c507
+# < func (s *Server) Flush() { s.pre.Flush() }
+# ---
+# > func (s *Server) Flush() {}
+# go test -count=1 -run 'TestServe$' ./cmd/agent-gateway/
+--- FAIL: TestServe (0.03s)
+    main_test.go:171: the audit log counts 10 refusals before a session and 30 proxy refusals with no session ahead of its stop record, want 30 each
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.592s
+FAIL
+
+# 7 of 7 mutants caught. Load averages after: 47.72 44.97 30.74

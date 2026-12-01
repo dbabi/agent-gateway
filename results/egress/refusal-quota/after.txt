@@ -1,0 +1,34 @@
+# go test -race -count=1 -v -run '^(TestProxyRefusalQuota|TestProxyRefusals|TestServe|TestDenyFloodBounded|TestSessionDenyNotSuppressed|TestQuota)$' ./internal/egress/ ./cmd/agent-gateway/ ./internal/gateway/ ./internal/audit/
+# after the fix (#98): TestProxyRefusalQuota, and the tests of what it changes: TestProxyRefusals (a session's
+# refusals keep their records), TestServe (the proxy's count before the stop record), and the model API's quota, now
+# an audit.Quota (TestDenyFloodBounded, TestSessionDenyNotSuppressed, TestQuota). Lines the gateway logs are left out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 36.26 42.53 30.20
+=== RUN   TestProxyRefusals
+--- PASS: TestProxyRefusals (0.01s)
+=== RUN   TestProxyRefusalQuota
+    egress_test.go:818: require_session true: 10000 refusals proxy_auth with no key in 1.51s, 0 other outcomes: 25 records and 2 suppressed records that count 9975 more; the session's CONNECT served in 10ms
+    egress_test.go:818: require_session false: 2000 refusals plain_http with no key in 279ms, 0 other outcomes: 12 records and 1 suppressed records that count 1988 more; the session's CONNECT served in 0s
+--- PASS: TestProxyRefusalQuota (1.79s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/egress	3.100s
+=== RUN   TestServe
+--- PASS: TestServe (0.29s)
+PASS
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	1.769s
+=== RUN   TestDenyFloodBounded
+    gateway_test.go:1707: 1 s of pipelined GET /x: 333 refusals read on 334 connections; 2930 audit bytes, 1498 stderr bytes
+--- PASS: TestDenyFloodBounded (1.11s)
+=== RUN   TestSessionDenyNotSuppressed
+    gateway_test.go:1746: 20 refusals with no session, then 3 canary refusals of s1: 3 records and 3 DENY lines of s1
+--- PASS: TestSessionDenyNotSuppressed (0.03s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	3.111s
+=== RUN   TestQuota
+--- PASS: TestQuota (1.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/audit	2.669s
+
+# the flood test 5 times more, with the race detector:
+# go test -race -count=5 -run '^TestProxyRefusalQuota$' ./internal/egress/
+ok  	github.com/dbabi/agent-gateway/internal/egress	9.097s
+# load averages after: 34.84 42.00 30.15
