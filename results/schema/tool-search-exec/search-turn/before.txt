@@ -1,0 +1,53 @@
+# go test -count=1 -run 'TestClientToolSearch|TestReplay' -v ./internal/schema/
+# go test -count=1 -run 'TestSearchTurn' -v ./cmd/fake-upstream/
+# before (#63): the code and the replay corpus as at 5f888d1 (this branch), with this change's three tests:
+# TestClientToolSearch's "a search result of deferred tools" (a namespace holding a function and a custom tool, each
+# with "defer_loading": true, as Codex 0.172.0 sends the tools its search found), TestReplay requiring a
+# tool_search_call and a tool_search_output item in the corpus, and fake-upstream's TestSearchTurn. Each fails: the
+# schema refuses defer_loading (400 field), the corpus holds no search item, and the stand-in answers a Codex that
+# offers a client tool_search with exec_command, never with a search, so no e2e run could record one. Fake ids only.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 33.14 31.32 43.76
+
+=== RUN   TestReplayTurn2
+--- PASS: TestReplayTurn2 (0.00s)
+=== RUN   TestClientToolSearch
+    policy_test.go:336: a search result of deferred tools: &{What:field Ptr:/input/0/tools/0/tools/0/defer_loading Name: Wording:input.0.tools.0.tools.0.defer_loading: Extra inputs are not permitted Limit:0}, want pass=true
+    policy_test.go:348: no execution at /input/0/execution, under []: refused, {What:field Ptr:/input/0/execution Name: Wording:input.0.execution: Field required Limit:0}
+    policy_test.go:348: no execution at /input/0/execution, under [tool_search]: refused, {What:field Ptr:/input/0/execution Name: Wording:input.0.execution: Field required Limit:0}
+    policy_test.go:348: no execution at /input/1/execution, under []: refused, {What:field Ptr:/input/1/execution Name: Wording:input.1.execution: Field required Limit:0}
+    policy_test.go:348: no execution at /input/1/execution, under [tool_search]: refused, {What:field Ptr:/input/1/execution Name: Wording:input.1.execution: Field required Limit:0}
+--- FAIL: TestClientToolSearch (0.00s)
+=== RUN   TestReplay
+    replay_test.go:123: the corpus has no request with a tool_search_call block or item: record it again from an e2e run whose CLIs took a tool turn
+    replay_test.go:123: the corpus has no request with a tool_search_output block or item: record it again from an e2e run whose CLIs took a tool turn
+--- FAIL: TestReplay (0.02s)
+=== RUN   TestReplayPins
+--- PASS: TestReplayPins (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.283s
+FAIL
+
+=== RUN   TestSearchTurn
+    main_test.go:67: first turn: want a client tool_search_call
+        event: response.created
+        data: {"response":{"created_at":1796092160,"id":"resp_gate","model":"gpt-5.5","object":"response","output":[],"status":"in_progress","usage":null},"sequence_number":0,"type":"response.created"}
+        
+        event: response.output_item.added
+        data: {"item":{"arguments":"","call_id":"call_gate_exec_command","id":"fc_gate_exec_command","name":"exec_command","status":"in_progress","type":"function_call"},"output_index":0,"sequence_number":1,"type":"response.output_item.added"}
+        
+        event: response.function_call_arguments.delta
+        data: {"delta":"{\"cmd\":\"echo hi\"}","item_id":"fc_gate_exec_command","output_index":0,"sequence_number":2,"type":"response.function_call_arguments.delta"}
+        
+        event: response.function_call_arguments.done
+        data: {"arguments":"{\"cmd\":\"echo hi\"}","item_id":"fc_gate_exec_command","output_index":0,"sequence_number":3,"type":"response.function_call_arguments.done"}
+        
+        event: response.output_item.done
+        data: {"item":{"arguments":"{\"cmd\":\"echo hi\"}","call_id":"call_gate_exec_command","id":"fc_gate_exec_command","name":"exec_command","status":"completed","type":"function_call"},"output_index":0,"sequence_number":4,"type":"response.output_item.done"}
+        
+        event: response.completed
+        data: {"response":{"created_at":1796092160,"id":"resp_gate","model":"gpt-5.5","object":"response","output":[{"arguments":"{\"cmd\":\"echo hi\"}","call_id":"call_gate_exec_command","id":"fc_gate_exec_command","name":"exec_command","status":"completed","type":"function_call"}],"status":"completed","usage":{"input_tokens":37,"input_tokens_details":{"cached_tokens":0},"output_tokens":9,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":46}},"sequence_number":5,"type":"response.completed"}
+        
+--- FAIL: TestSearchTurn (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/fake-upstream	0.257s
+FAIL

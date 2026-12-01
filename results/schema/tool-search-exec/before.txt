@@ -1,0 +1,23 @@
+# go test -count=1 -run 'TestClientToolSearch|TestReplay' -v ./internal/schema/
+# before (#63): internal/schema/schema.go as at d8214c4 (this branch, #62's fix; schema.go as on main c945bf7), with this
+# commit's TestClientToolSearch: Codex's client search turn (a tool_search_call and its tool_search_output) with
+# "execution":"client" taken out of one item, under the default policy and with tool_search allowed. Each of the 4
+# passes Validate (refusal <nil>), so a search item that does not say who ran it reaches the vendor, which may take it
+# for its own search. Fake ids only.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 46.66 34.16 25.68
+
+=== RUN   TestReplayTurn2
+--- PASS: TestReplayTurn2 (0.00s)
+=== RUN   TestClientToolSearch
+    policy_test.go:318: no execution at /input/0/execution, under []: refusal <nil>, want field at /input/0/execution
+    policy_test.go:318: no execution at /input/0/execution, under [tool_search]: refusal <nil>, want field at /input/0/execution
+    policy_test.go:318: no execution at /input/1/execution, under []: refusal <nil>, want field at /input/1/execution
+    policy_test.go:318: no execution at /input/1/execution, under [tool_search]: refusal <nil>, want field at /input/1/execution
+--- FAIL: TestClientToolSearch (0.00s)
+=== RUN   TestReplay
+--- PASS: TestReplay (0.00s)
+=== RUN   TestReplayPins
+--- PASS: TestReplayPins (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/schema	0.539s
+FAIL
