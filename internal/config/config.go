@@ -189,6 +189,11 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 		if _, err := netip.ParseAddr(bu.Hostname()); err == nil {
 			return nil, fmt.Errorf("config: upstreams.%s.base_url %q: the host is an IP address; the gateway dials only names, whose every answer it checks", v, base)
 		}
+		// proxy.allow's host rule, so the name dialed is the one checked: net/http maps a non-ASCII host to ASCII first,
+		// fullwidth digits to an IP literal, and "." asks DNS for the root. A final dot roots a name; the dialer keeps it.
+		if _, err := egress.ParseEntry(strings.TrimSuffix(bu.Hostname(), ".") + ":1"); err != nil {
+			return nil, fmt.Errorf("config: upstreams.%s.base_url %q: want a host name of two labels or more, in ASCII letters, digits and hyphens (an IDN in its xn-- form)", v, base)
+		}
 		_, test := c.TestHosts[bu.Hostname()]
 		if bu.Scheme != "https" && !(bu.Scheme == "http" && test) {
 			return nil, fmt.Errorf("config: upstreams.%s.base_url: https only (plain http only for an unsafe_test_hosts name)", v)
@@ -268,10 +273,12 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 				return nil, fmt.Errorf("config: policy.models.%s.%s: max output tokens must be at least 1", v, m)
 			}
 		}
-		named += len(ms)
+		if _, ok := c.Upstreams[v]; ok { // a vendor with no upstream gets 502 upstream_key whatever its models
+			named += len(ms)
+		}
 	}
 	if f.Policy.Models != nil && named == 0 { // {} replaces the built-in list with nothing: every request is refused
-		return nil, errors.New("config: policy.models: it names no model, so every request would be refused; leave it out for the built-in list")
+		return nil, errors.New("config: policy.models: it names no model of a vendor in upstreams, so every request would be refused; leave it out for the built-in list")
 	}
 	c.Policy = &schema.Policy{ServerTools: f.Policy.ServerTools, URLImages: f.Policy.URLImages, URLDocuments: f.Policy.URLDocuments,
 		MCPServers: f.Policy.MCPServers, Models: f.Policy.Models, ExtraBetas: f.Policy.ExtraBetas}

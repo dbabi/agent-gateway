@@ -299,10 +299,14 @@ Each decision, and why. Newest last.
     `socket_mode` with no owner write, such as `0400`, or with group bits but no group write, such as `0640`, locked
     out the clients it named: a connect to a Unix socket needs write permission on it. An IP literal as `base_url` got
     502 for every request, since the pinned dialer dials only names (9), and so did one with a port and no host name,
-    such as `https://:443`, whose URL `Host` is not empty. A socket path as long as `sun_path` failed its bind, which
-    puts a NUL after the path: past 103 bytes on macOS, 107 on Linux, the size `syscall` gives less one. The path is
-    measured as written, the form that binds (42). A
-    `policy.models` that named no model, such as `{}`, replaced the built-in list with nothing and refused every
-    request. Each is now refused, with its reason. `{}` is not read as the built-in list: a list that names nothing
-    is more likely a mistake than a choice. A vendor may still be shut out with an empty list, while another names a
-    model (`results/config/check-unservable/`).
+    such as `https://:443`, whose URL `Host` is not empty, and one whose host is no ASCII host name: net/http maps a
+    host to ASCII before it dials, so fullwidth digits (`https://１２７.０.０.１:9`) reached the dialer as an IP
+    literal, and `https://.` asked DNS for the root. A `base_url` host now follows `proxy.allow`'s rule: ASCII
+    letters, digits and hyphens, two labels or more, the last not all digits. A final dot may root it, and the dialer
+    keeps the dot (41). A socket path as long as `sun_path` failed its bind, which puts a NUL after the path: past 103
+    bytes on macOS, 107 on Linux, the size `syscall` gives less one. The path is measured as written, the form that
+    binds (42). A `policy.models` that named no model of a vendor in `upstreams` refused every request: `{}` replaced
+    the built-in list with nothing, and a vendor with no upstream gets 502 `upstream_key` whatever its models. Each is
+    now refused, with its reason. `{}` is not read as the built-in list: a list that names nothing is more likely a
+    mistake than a choice. A vendor may still be shut out with an empty list, while another names a model
+    (`results/config/check-unservable/`).

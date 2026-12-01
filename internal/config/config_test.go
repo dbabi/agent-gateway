@@ -173,9 +173,10 @@ func TestDuplicateListeners(t *testing.T) {
 
 // TestCheckRejectsUnservable: a config that check passed but that cannot serve is refused (#66). A socket mode with no
 // owner write, or group bits with no group write, locks out the clients it names: a connect needs write permission. An
-// IP literal in base_url fails every request, since the dialer dials only names. A socket path as long as sun_path
-// (104 bytes on macOS, 108 on Linux), as written, fails its bind, which needs a NUL after the path. A models list with
-// no model in it refuses every request.
+// IP literal in base_url fails every request, since the dialer dials only names, and so does a host that is no ASCII
+// host name: net/http maps "１２７.０.０.１" to the IP literal 127.0.0.1 before it dials, and "." would ask DNS for the
+// root. A socket path as long as sun_path (104 bytes on macOS, 108 on Linux), as written, fails its bind, which needs a
+// NUL after the path. A models list with no model in it, for a vendor in upstreams, refuses every request.
 func TestCheckRejectsUnservable(t *testing.T) {
 	most := len(syscall.RawSockaddrUnix{}.Path) - 1 // the longest path a bind takes, before its NUL
 	path := func(n int) string { return "/tmp/" + strings.Repeat("s", n-len("/tmp/")) }
@@ -188,6 +189,12 @@ func TestCheckRejectsUnservable(t *testing.T) {
 		{"base_url https://1.2.3.4", `"key_env":"A_KEY"`, `"base_url":"https://1.2.3.4","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://1.2.3.4": the host is an IP address`},
 		{"base_url https://[::1]:8443", `"key_env":"A_KEY"`, `"base_url":"https://[::1]:8443","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://[::1]:8443": the host is an IP address`},
 		{"base_url https://:443, no host name", `"key_env":"A_KEY"`, `"base_url":"https://:443","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://:443": want scheme://host[:port][/path]`},
+		{"base_url https://., the root", `"key_env":"A_KEY"`, `"base_url":"https://.","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://.": want a host name of two labels or more`},
+		{"base_url https://.:443", `"key_env":"A_KEY"`, `"base_url":"https://.:443","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://.:443": want a host name of two labels or more`},
+		{"base_url with fullwidth digits", `"key_env":"A_KEY"`, `"base_url":"https://１２７.０.０.１:9","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://１２７.０.０.１:9": want a host name of two labels or more`},
+		{"base_url with ideographic full stops", `"key_env":"A_KEY"`, `"base_url":"https://127。0。0。1:9","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://127。0。0。1:9": want a host name of two labels or more`},
+		{"base_url with one label", `"key_env":"A_KEY"`, `"base_url":"https://upstream","key_env":"A_KEY"`, `upstreams.anthropic.base_url "https://upstream": want a host name of two labels or more`},
+		{"a rooted base_url", `"key_env":"A_KEY"`, `"base_url":"https://api.anthropic.com.","key_env":"A_KEY"`, ""}, // the dialer keeps its dot (#64)
 		{"an overlong socket path", `"unix:/tmp/gw.sock"`, `"unix:` + path(most+1) + `"`, fmt.Sprintf(`a Unix socket path is at most %d bytes`, most)},
 		{"the longest socket path", `"unix:/tmp/gw.sock"`, `"unix:` + path(most) + `"`, ""},
 		{"a socket path overlong as written", `"unix:/tmp/gw.sock"`, `"unix:/tmp` + strings.Repeat("/.", 60) + `/gw.sock"`, fmt.Sprintf(`a Unix socket path is at most %d bytes here, and this one is 132`, most)}, // 12 bytes as /tmp/gw.sock
@@ -203,6 +210,19 @@ func TestCheckRejectsUnservable(t *testing.T) {
 		t.Logf("%s: %v", k.name, err)
 		if k.want == "" && err != nil || k.want != "" && (err == nil || !strings.Contains(err.Error(), k.want)) {
 			t.Errorf("%s: %v, want %q", k.name, err, k.want)
+		}
+	}
+	// models only for a vendor with no upstream: its requests get 502 upstream_key, and the other vendor's 403 model
+	one := strings.Replace(base(), `,"openai":{"base_url":"http://stand-in.test:18129/v1x","key_env":"O_KEY"}`, "", 1)
+	for _, models := range []string{`{"openai":{"gpt-5.5":128000}}`, `{"anthropic":{},"openai":{"gpt-5.5":128000}}`} {
+		b := strings.Replace(one, `"policy":{`, `"policy":{"models":`+models+",", 1)
+		if one == base() || b == one {
+			t.Fatal("the edit changed nothing")
+		}
+		_, err := Parse([]byte(b), env)
+		t.Logf("models %s, no openai upstream: %v", models, err)
+		if err == nil || !strings.Contains(err.Error(), "policy.models: it names no model of a vendor in upstreams") {
+			t.Errorf("models %s, no openai upstream: %v", models, err)
 		}
 	}
 }

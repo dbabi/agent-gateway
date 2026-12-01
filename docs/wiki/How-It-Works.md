@@ -338,6 +338,7 @@ The session key, the agent's `Authorization` header, cookies and every other hea
 - It waits up to 10 minutes for the reply's headers, and takes at most 64 KiB of them.
 
 `base_url` must use `https`, and its host must be a name: the dialer refuses an IP literal, so `config.Parse` does too.
+The name follows the host rules of `proxy.allow`, in ASCII, with a final dot allowed: net/http maps a non-ASCII host to ASCII before it dials, so fullwidth digits would reach the dialer as an IP literal, and `.` would ask DNS for the root.
 Plain `http` is allowed only for a name in `unsafe_test_hosts`.
 That field maps names to loopback for a stand-in upstream in tests, with no DNS and no check. Never use it in production.
 

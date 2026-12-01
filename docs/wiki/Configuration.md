@@ -192,6 +192,7 @@ The names are `anthropic` and `openai`. Any other name is refused: `config: upst
 |---|---|
 | The form is `scheme://host[:port][/path]`, with no user info, query or fragment | `config: upstreams.anthropic.base_url "https://user:pw@api.example.com": want scheme://host[:port][/path]` |
 | The host is a name, not an IP address. The gateway connects only to names, whose every answer it checks. | `config: upstreams.anthropic.base_url "https://1.2.3.4": the host is an IP address; the gateway dials only names, whose every answer it checks` |
+| The host follows the host rules of `proxy.allow`: ASCII letters, digits and hyphens, two labels or more, the last not all digits. Write an internationalized name in its `xn--` form. A final dot, which roots the name, is allowed. Before it dials, the gateway's HTTP client maps a non-ASCII host to ASCII, so `https://１２７.０.０.１` would reach the dialer as an IP literal, and `https://.` would ask DNS for the root. | `config: upstreams.anthropic.base_url "https://.": want a host name of two labels or more, in ASCII letters, digits and hyphens (an IDN in its xn-- form)` |
 | The scheme is `https`. Plain `http` is allowed only for a host in `unsafe_test_hosts`. | `config: upstreams.anthropic.base_url: https only (plain http only for an unsafe_test_hosts name)` |
 
 - The gateway adds the vendor's own path to `base_url`: `/v1/messages`, `/v1/messages/count_tokens`, `/v1/responses`, `/v1/chat/completions` or `/v1/models`.
@@ -327,7 +328,7 @@ How the list is used:
 |---|---|
 | The vendor names are `anthropic` and `openai` | `config: policy.models: "gemini": only anthropic and openai` |
 | Each maximum is at least 1 | `config: policy.models.anthropic.claude-opus-5-5: max output tokens must be at least 1` |
-| At least one model is named. `{}`, or only empty lists such as `{"anthropic": {}}`, would refuse every request. An empty list for one vendor is fine while another names a model. | `config: policy.models: it names no model, so every request would be refused; leave it out for the built-in list` |
+| At least one model is named for a vendor in `upstreams`. `{}`, only empty lists such as `{"anthropic": {}}`, or models only for a vendor with no upstream, would refuse every request: a vendor with no upstream gets 502 `upstream_key`. An empty list for one vendor is fine while another, with an upstream, names a model. | `config: policy.models: it names no model of a vendor in upstreams, so every request would be refused; leave it out for the built-in list` |
 
 ### `extra_betas`
 
