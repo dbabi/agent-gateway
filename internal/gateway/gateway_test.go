@@ -539,7 +539,7 @@ func TestSessionRequests(t *testing.T) {
 	}
 	// A request takes its session slot before its body slots, so once the 4 hold 4 body slots they hold the session's
 	// 4 slots. A TryLLM probe would hold a slot itself, and a request that tried for one then would get 429.
-	share := e.server.shares[e.server.Sessions.Find(e.key)]
+	share := e.server.share(e.server.Sessions.Find(e.key))
 	for deadline := time.Now().Add(5 * time.Second); len(share) < 4; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("after 5 s, %d of the 4 requests hold a body slot", len(share))
@@ -668,7 +668,7 @@ func TestBodySlotWait(t *testing.T) {
 	}
 	last, first := hold()
 	second := post(other, strings.NewReader(msg("hi")))
-	share := e.server.shares[e.server.Sessions.Find(other)]
+	share := e.server.share(e.server.Sessions.Find(other))
 	until("the second request holds no share", func() bool { return len(share) == 1 || len(second) == 1 })
 	select {
 	case got := <-second:
@@ -780,7 +780,7 @@ func TestBodySlotReleasedOnPanic(t *testing.T) {
 	}
 	held := func() string {
 		return fmt.Sprintf("%d of %d body slots held, s1's share %d of 1, s2's %d of 1", len(e.server.bodies),
-			cap(e.server.bodies), len(e.server.shares[e.server.Sessions.Find(e.key)]), len(e.server.shares[e.server.Sessions.Find(other)]))
+			cap(e.server.bodies), len(e.server.share(e.server.Sessions.Find(e.key))), len(e.server.share(e.server.Sessions.Find(other))))
 	}
 	for _, k := range []string{e.key, other} {
 		if resp, err := post(k, true); err == nil { // net/http recovers the panic and drops the connection
@@ -822,6 +822,48 @@ func TestBodySlotReleasedOnPanic(t *testing.T) {
 	t.Logf("Close: %v", took.Round(time.Millisecond))
 	if took > time.Second {
 		t.Errorf("Close took %v", took)
+	}
+}
+
+// A session added after Handler, as the admin socket adds one, gets its share of the body slots at its first request
+// (#15). The shares were made once, in Handler, so an added session had none: each of its requests waited out the slot
+// wait for 503 body_slots. Once it is revoked, its key gets what an unknown key gets, 401 session, with a deny record.
+func TestAddedSession(t *testing.T) {
+	e := newEnv(t, nil)
+	k := canary.Mint()
+	e.server.Audit.Forbid(k) // as the admin socket does
+	if added, err := e.server.Sessions.Add(session.Session{Name: "wp-1", Key: k}, 0, realAnthropic, realOpenAI); !added || err != nil {
+		t.Fatalf("Add: %v %v", added, err)
+	}
+	t0 := time.Now()
+	status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("hi"), map[string]string{"X-Api-Key": k}))
+	took := time.Since(t0)
+	got := strings.TrimSpace(fmt.Sprintf("%d %s", status, what))
+	t.Logf("the added session's request: %s in %v", got, took.Round(time.Millisecond))
+	if status != 200 || took > time.Second {
+		t.Fatalf("the added session's request: %s in %v, want 200 within 1 s", got, took.Round(time.Millisecond))
+	}
+	if revoked, err := e.server.Sessions.Revoke("wp-1"); !revoked || err != nil {
+		t.Fatalf("Revoke: %v %v", revoked, err)
+	}
+	if status, what, _ = denial(t, e.post(t, "/anthropic/v1/messages", msg("hi"), map[string]string{"X-Api-Key": k})); status != 401 || what != "session" {
+		t.Fatalf("the revoked key: %d %s, want 401 session", status, what)
+	}
+	type rec struct {
+		Type, Decision, What, Session string
+		Status                        int
+	}
+	denied := false
+	for _, ln := range strings.Split(e.log.String(), "\n") {
+		var r rec
+		json.Unmarshal([]byte(ln), &r)
+		denied = denied || r == rec{"llm", "deny", "session", "", 401}
+	}
+	if !denied {
+		t.Errorf("the revoked key's refusal has no deny record")
+	}
+	if strings.Contains(e.log.String(), k) || strings.Contains(e.stderr.String(), k) {
+		t.Error("the audit log or stderr holds the added key")
 	}
 }
 

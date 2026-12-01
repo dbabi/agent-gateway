@@ -1,0 +1,13 @@
+# go test -count=1 -run 'TestAddedSession$' -v ./internal/gateway/
+# before the fix: internal/gateway/gateway.go as at 6e5aaa8, the body shares made once in Handler for the sessions the
+# Store held then, with this branch's session.Store (Add, Revoke), its tests, and a share accessor for them (the diff
+# is "the share made in Handler" in mutants.txt). A session added after Handler has no share, so its request waits
+# out the 5 s slot wait.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 24.63 32.76 49.66
+=== RUN   TestAddedSession
+    gateway_test.go:842: the added session's request: 503 body_slots in 5.003s
+    gateway_test.go:844: the added session's request: 503 body_slots in 5.003s, want 200 within 1 s
+--- FAIL: TestAddedSession (5.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	5.228s
+FAIL

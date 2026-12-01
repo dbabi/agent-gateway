@@ -1,0 +1,24 @@
+# scripts/check.sh > out 2>&1; echo $?   (exit 0; no pipe, so the exit status is the script's)
+# on this branch, Apple M5 Pro, go1.26.11 darwin/arm64, load averages 38.83 56.53 54.51 at the start
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	4.650s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.482s
+ok  	github.com/dbabi/agent-gateway/internal/audit	1.597s
+ok  	github.com/dbabi/agent-gateway/internal/canary	2.827s
+ok  	github.com/dbabi/agent-gateway/internal/config	2.005s
+ok  	github.com/dbabi/agent-gateway/internal/egress	11.459s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	22.790s
+ok  	github.com/dbabi/agent-gateway/internal/schema	4.691s
+ok  	github.com/dbabi/agent-gateway/internal/session	2.338s
+shellcheck: ok
+
+# staticcheck and govulncheck, by hand, as CI's lint job runs them. This host has no DNS for proxy.golang.org, so the
+# tools came from the module cache: GOPROXY=file://$HOME/go/pkg/mod/cache/download GONOSUMDB=* GOFLAGS=-mod=mod
+# go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+# exit 0
+# GOOS=linux staticcheck ./...   (the same binary, installed with GOBIN=/tmp/agw15-tools, run for the Linux files)
+# exit 0
+# go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+No vulnerabilities found.
+# exit 0

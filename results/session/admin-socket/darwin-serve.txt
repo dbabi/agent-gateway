@@ -1,0 +1,12 @@
+# The admin socket off Linux fails closed: SO_PEERCRED is Linux only here, so every peer is refused, and gets no reply.
+# d=$(mktemp -d /tmp/agw15-doc.XXXXXX); go build -o $d/agent-gateway ./cmd/agent-gateway
+# printf '{"admin_listen":"unix:%s/admin.sock","admin_uids":[0],"audit_log":"%s/audit.jsonl"}\n' $d $d > $d/gw.json
+# $d/agent-gateway check -config $d/gw.json; results/session/admin-socket/darwin-serve.sh $d
+# Apple M5 Pro, macOS 26.7.3, go1.26.11 darwin/arm64
+config ok: 0 listeners, 0 proxy listeners, 0 proxy entries, an admin socket
+srw-------
+reply bytes: 0
+admin on unix:$d/admin.sock
+admin: refused a peer: SO_PEERCRED: Linux only
+{"admin":true,"listeners":0,"proxy_listeners":0,"ts":"2026-12-01T03:41:59.967Z","type":"start","version":"dev"}
+{"ts":"2026-12-01T03:42:00.109Z","type":"stop"}

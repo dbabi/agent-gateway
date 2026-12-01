@@ -96,7 +96,7 @@ Neither should hold a secret value. The audit log checks every line, and a refus
 |---|---|---|---|
 | The agent, steered by a prompt injection. This is the most likely attacker. Every tool and package the agent runs counts as the agent. | To read or send out the real key. To send its session key or a canary out. To make the vendor fetch a URL or reach an MCP server. To reach the LAN or the cloud metadata address. | It never holds a real key. Closed schemas refuse URL sources, MCP servers and server tools. The canary scan refuses its session key and canaries. The proxy opens tunnels only to allowlisted hosts, at public addresses, and only for TLS that names them. | — |
 | A broken or hostile upstream, or something between it and the gateway | To put the real key or a canary in front of the agent | Reply checks on headers, buffered replies and streams. Replies must not be compressed. | [#12]. Text that the SDK keeps apart, put between two parts of a key, hides it from the joined view, and a stream may pass part of a key in a form only the canary scan reads before it is cut ([By design](#by-design)). |
-| Another process or user on the box | To use the gateway or the proxy without a session key, or to stall them | Unix socket modes. A session key on both the gateway and the proxy. Caps per session and per listener. A bound on the records of the model API's refusals made before a session is known. | Request headers that never finish hold a gateway connection for 30 s, with no key. Each proxy `407` gets an audit record of its own, with no rate bound. |
+| Another process or user on the box | To use the gateway or the proxy without a session key, or to stall them. To add a session of its own on the admin socket. | Unix socket modes. A session key on both the gateway and the proxy. Caps per session and per listener. A bound on the records of the model API's refusals made before a session is known. The admin socket is always `0600`, and it answers only a peer whose uid is in `admin_uids`. | Request headers that never finish hold a gateway connection for 30 s, with no key. Each proxy `407` gets an audit record of its own, with no rate bound. |
 | Someone on the network | To reach the gateway, or to answer its DNS lookups | It listens only on Unix sockets and loopback. Every DNS answer must be a public address. TLS checks the vendor's host name. | [#64] |
 
 ## Trust boundaries
@@ -123,6 +123,7 @@ The agent reaches both over a Unix socket or loopback. In the Docker quickstart,
 | Gateway to vendor | The checked request and the real key | HTTPS only. TLS checks the vendor's host name. Pinned dialing to public addresses. Proxy variables in the gateway's own environment are ignored. The reply is asked for uncompressed. |
 | Vendor to agent | Replies, buffered or streamed | Reply checks for the real key and the canaries, a size cap, and dropped headers. See [Replies](#replies). |
 | Agent to registries | `CONNECT` tunnels | The session key, the allowlist, the refusal of LLM vendor hosts, public addresses only, pinned dialing, and an audit record before the tunnel opens. The first record must be a TLS ClientHello that names the host, and so must a second one after a HelloRetryRequest. Nothing else the client sends is read. See [Proxy tunnels](#proxy-tunnels). |
+| Admin to gateway | `session.add`, `session.revoke` and `session.list` on the admin socket ([#15]), one JSON line each way | Linux only. The socket is always mode `0600`, whatever `socket_mode` says, and the peer's `SO_PEERCRED` uid must be in `admin_uids`, which has no default; any other peer gets no reply. An added key and its canaries get the config's checks: 24 to 512 URL-safe characters, used by no other live session or tomb, and no real key. They are forbidden in the audit log from just before the add until the session's tomb is dropped. A reply quotes no value. |
 | Gateway to audit log | One JSON line per decision. Past 10 a second, the model API's refusals made before a session is known share one line a second. | A file with mode `0600`, opened for append. A line that holds a key or canary is redacted. If an `allow` record cannot be written, nothing is forwarded and no tunnel opens. |
 
 The gateway trusts:
@@ -206,7 +207,7 @@ The idle timeout, `caps.proxy_idle_s` (default 300), closes a tunnel in which no
 | Check | What it stops | Open problems |
 |---|---|---|
 | Each listener is `unix:/path` or a loopback IP literal with a port. The config refuses `0.0.0.0`, LAN addresses and even `localhost`, and the bind checks again. | The gateway or the proxy listening on the network | [#65] |
-| Unix sockets are made under umask `0177`, then set to `socket_mode` (default `0600`). Group bits are allowed, other bits never. A socket file already at the path is replaced only if a dial to it is refused. | Other users connecting. A second `serve` taking a running gateway's socket. | [#66] |
+| Unix sockets are made under umask `0177`, then set to `socket_mode` (default `0600`). Group bits are allowed, other bits never. The admin socket is always `0600`, and answers only the uids in `admin_uids`. A socket file already at the path is replaced only if a dial to it is refused. | Other users connecting. A group that may use the model API adding sessions. A second `serve` taking a running gateway's socket. | [#66] |
 | At most `caps.max_conns` (default 64) connections at once on each model-API listener. Request headers must come within 30 s, at most 64 KiB, and a body within `caps.body_timeout_s` after them. A refusal sent before the body is read closes the connection, without waiting for the body. | One client holding a connection for good | With no key, a client can still hold every connection, 30 s at a time, with request headers it never finishes. |
 | Unknown config fields are refused. Real keys come only from `key_env` or `key_file`. A cap below 0 or past its most is refused before it is used. | A misspelled field that is silently ignored. A real key in the config file. A cap so large that it overflows and turns itself off. | [#66], [#70] |
 | The audit log is one JSON-lines file, mode `0600`, opened for append. Records hold names, codes, sizes and SHA-256 hashes. A line that holds a real key, session key or canary, raw or JSON-escaped, is written as `audit_redacted` instead, and so is one that holds a session key or canary split by other bytes, in base64 or in hex. Past 10 a second, the model API's refusals made before a session is known are only counted. With `audit_max_bytes` and `audit_keep` set, the log rotates, so its files hold at most (`audit_keep` + 1) × `audit_max_bytes`, and each rotation logs a line to stderr. | Secret values in the audit log. With rotation, a full disk. | A proxy `407` with no key gets a record of its own, with no rate bound. A flood of them fills the disk, or, with rotation, turns the files over in minutes and drops the oldest records: only the stderr lines show it. [#20] |
@@ -250,6 +251,11 @@ These limits come from [DECISIONS.md](../../DECISIONS.md), [STATUS.md](../../STA
 | `unsafe_test_hosts` answers its names with loopback addresses, with no DNS and no check. It also allows plain `http` upstreams for those names. Each name logs a warning at start. | Never use it in production. |
 | The check of the box's own addresses knows only the addresses on its interfaces. A public address that reaches the box but is on none of them, such as one behind the 1:1 NAT of most cloud VMs, passes, and so does a network the box reaches through an on-link route with no address of its own in it. | List such addresses and networks in [`deny_prefixes`](Configuration.md#deny_prefixes). |
 | The config file holds every session key and canary in plain text. | Mount it only into the gateway, read-only. |
+| A revoke, or a TTL that runs out, stops new requests and tunnels at once, but not the ones already in flight on a shared listener. Closing those is per-session sockets' work ([#82]). | Revoke, then wait out the requests you care about. |
+| An ended key's refusal is the plain 401 `session` or 407 `proxy_auth` that an unknown key gets, under the same bound of 10 records a second. | Join the `session_revoke` and `session_expire` records with the refusals by time. |
+| An ended session's key and canaries stay forbidden in the audit log, and taken, only while its tomb lasts: an hour, or less past 128 tombs. After that, the dead key may reach a record, and an add may use it again. | Mint a new key for every session. |
+| Added sessions and tombs live in memory only. After a restart, an added session's key is refused until its caller adds it again. | Have the caller add its sessions again when it reconnects, as warmpool does. |
+| The admin socket checks its peer with `SO_PEERCRED`, so it serves no one off Linux. | Run the admin socket on Linux. |
 
 ### Not built yet
 
@@ -257,7 +263,6 @@ These limits come from [DECISIONS.md](../../DECISIONS.md), [STATUS.md](../../STA
 |---|---|
 | A run with real vendor keys. Every run so far used fake keys and stand-in upstreams. | [#21] |
 | A faster canary scanner. Request checks run at about 24 MB/s on a busy shared host: 45 ms for 1 MiB, and about 1.4 s at the 32 MiB cap. A body that still holds an escape after one JSON decode, such as code with backslashes, is scanned a third time, at about two thirds of that speed. | [#10] |
-| Short-lived session keys, minted and revoked over an admin socket. Today a session lives in the config file until you edit it and restart. | [#15] |
 | A policy per session. Today one policy covers every session. | [#16] |
 | Decoding a JSON escape split across two `partial_json` deltas. Today the joined view misses it. | [#12] |
 | Metrics. Today the audit log is the only signal. | [#18] |
@@ -421,4 +426,5 @@ The problems listed on this page are already known.
 [#69]: https://github.com/dbabi/agent-gateway/issues/69
 [#70]: https://github.com/dbabi/agent-gateway/issues/70
 [#71]: https://github.com/dbabi/agent-gateway/issues/71
+[#82]: https://github.com/dbabi/agent-gateway/issues/82
 [#85]: https://github.com/dbabi/agent-gateway/issues/85
