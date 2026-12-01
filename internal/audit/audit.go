@@ -1,14 +1,17 @@
-// Package audit is the gateway's one audit log: JSON lines, one record per decision, appended to a file. A record
-// never holds a secret value: callers put only closed-vocabulary words, names, sizes and hashes in it, and the log
-// itself refuses to write a line that holds any value it was told is secret (Forbid), as a second line of defence.
+// Package audit is the gateway's one audit log: JSON lines, one record per decision, appended to a file that rotates
+// at a size cap if one is set (Open). A record never holds a secret value: callers put only closed-vocabulary words,
+// names, sizes and hashes in it, and the log itself refuses to write a line that holds any value it was told is
+// secret (Forbid), as a second line of defence.
 package audit
 
 import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"log"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,15 +27,36 @@ type Log struct {
 	secret []string
 	scans  []*canary.Scanner // one for each secret that is a valid canary, used under mu
 	now    func() time.Time
+	// rotation (Open), under mu: the file's path, its bytes so far, the most it may hold (0: it never rotates) and
+	// how many old files stay
+	path      string
+	size, max int64
+	keep      int
 }
 
-// Open appends to the file at path, creating it 0600.
-func Open(path string) (*Log, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+// Open appends to the file at path, creating it 0600. With maxBytes > 0 the log rotates: a line that would take the
+// file past maxBytes goes to a new file, the full one becomes path.1, path.1 becomes path.2, and so on, and only keep
+// (at least 1) old files stay. So the files hold at most (keep+1)*maxBytes, unless one line alone is longer.
+func Open(path string, maxBytes int64, keep int) (*Log, error) {
+	f, n, err := openFile(path)
 	if err != nil {
 		return nil, err
 	}
-	return &Log{w: f, c: f, now: time.Now}, nil
+	return &Log{w: f, c: f, now: time.Now, path: path, size: n, max: maxBytes, keep: keep}, nil
+}
+
+// openFile opens path to append, creating it 0600, and returns its size.
+func openFile(path string) (*os.File, int64, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, 0, err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, 0, err
+	}
+	return f, st.Size(), nil
 }
 
 // New appends to w.
@@ -58,7 +82,8 @@ func (l *Log) Forbid(values ...string) {
 var ErrSecret = errors.New("audit: a record held a secret value; it was redacted")
 
 // Write appends rec with a "ts" member (RFC 3339, milliseconds, UTC). It returns an error when the line could not be
-// written, so a caller that must audit before acting can refuse instead.
+// written, so a caller that must audit before acting can refuse instead. A rotation that fails is such an error: the
+// line goes to no file, and the next Write tries the rotation again.
 func (l *Log) Write(rec map[string]any) error {
 	out := make(map[string]any, len(rec)+1)
 	for k, v := range rec {
@@ -77,10 +102,62 @@ func (l *Log) Write(rec map[string]any) error {
 		b, _ = json.Marshal(map[string]any{"ts": out["ts"], "type": "audit_redacted", "of": out["type"]})
 		log.Printf("audit: a %v record held a secret value; wrote a redacted line", out["type"])
 	}
-	if _, err := l.w.Write(append(b, '\n')); err != nil {
+	b = append(b, '\n')
+	// rotate before the line, so that it goes whole into a file with room for it, or alone into an empty one
+	if l.max > 0 && l.size > 0 && l.size+int64(len(b)) > l.max {
+		if err := l.rotate(); err != nil {
+			return err // the line went nowhere: the caller refuses, as for any write that fails
+		}
+	}
+	n, err := l.w.Write(b)
+	l.size += int64(n)
+	if err != nil {
 		return err
 	}
 	return leak
+}
+
+// rotate moves the full file aside and opens a new one: path.<keep-1> becomes path.<keep>, which replaces the oldest,
+// and so on down to path, which becomes path.1. A path that is already gone, moved by a rotate whose open failed or
+// removed by hand, moves nothing, so a retry drops no old file. Each shift logs one line, which names the oldest file
+// and its size when the shift dropped it: a flood of records turns the files over, and this line is its only trace.
+// shortcut: a rename that fails part way leaves a gap, and the retry drops one more old file; renames within one
+// directory fail only on a broken filesystem.
+func (l *Log) rotate() error {
+	if _, err := os.Lstat(l.path); err == nil {
+		old, _ := os.Lstat(l.name(l.keep)) // the oldest file, which the first rename replaces; nil if there is none
+		for i := l.keep - 1; i >= 0; i-- {
+			err := os.Rename(l.name(i), l.name(i+1))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			if err != nil && i == l.keep-1 {
+				old = nil // a gap: nothing moved onto the oldest file, so it stays
+			}
+		}
+		if old != nil {
+			log.Printf("audit: rotated %s; dropped the oldest file, %s, %d bytes", l.path, l.name(l.keep), old.Size())
+		} else {
+			log.Printf("audit: rotated %s", l.path)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	f, n, err := openFile(l.path)
+	if err != nil {
+		return err
+	}
+	l.c.Close()
+	l.w, l.c, l.size = f, f, n
+	return nil
+}
+
+// name is old file i's path, or the log's own for 0.
+func (l *Log) name(i int) string {
+	if i == 0 {
+		return l.path
+	}
+	return l.path + "." + strconv.Itoa(i)
 }
 
 // Holds reports whether s holds a forbidden value, as Write checks a line. A caller about to log text the client
@@ -114,8 +191,11 @@ func jsonEscaped(s string) string {
 	return string(b[1 : len(b)-1])
 }
 
-// Close closes the file Open opened.
+// Close closes the file that Open, or the last rotation, opened. A later Write to that log fails, and opens no file.
 func (l *Log) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.max = 0
 	if l.c != nil {
 		return l.c.Close()
 	}

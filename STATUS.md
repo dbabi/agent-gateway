@@ -11,14 +11,18 @@ test now (`results/gateway/cap-coverage/`). So is #69: the gateway image holds t
 a build target of its own. So is #71: `scripts/e2e-cli.sh` fails if the stand-in saw the session key in any request
 (`results/harness/placeholder-check/`). So are #62 (`FuzzValidate` fuzzes the default policy) and #63 (a tool search
 item must say who ran it, and a recorded Codex search turn pins both search items). The other 9 findings are open in
-[milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Work is tracked in issues and on the project board;
-the wiki is synced from `docs/wiki`.
+[milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Of what warmpool's egress needs, #85 and #83 are
+done: the audit log rotates under `audit_max_bytes` and `audit_keep`, so its size is bounded (`results/audit/rotation/`),
+and a DNS answer that is one of the box's own addresses, in the network of one of its global addresses, or in the new
+`deny_prefixes` is refused (`results/egress/own-addrs/`); hello lists `own_addrs` once #15 lands. Work is tracked in
+issues and on the project board; the wiki is synced from `docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)
 
 - **Claude Code 2.1.332 and Codex 0.172.0 through the gateway**, against `cmd/fake-upstream`, which checks the
-  injected key. Both CLIs ran a tool turn and exited 0, and all 4 upstream requests carried the real key. No run
-  has had the script's check that no request carried the session key yet (#71).
+  injected key. Both CLIs ran a tool turn and exited 0, and all 4 upstream requests carried the real key. The first
+  run with the script's check that no request carried the session key (#71), on the branch for #85, passed:
+  `results/e2e-cli/20261201T032018Z/`.
   Evidence: `scripts/e2e-cli.sh` and `results/e2e-cli/20261130T014605Z/`; again on main 99a4968, after the
   high-priority fixes: `results/e2e-cli/20261130T194608Z/`.
 - **The replay corpus** (`internal/schema/testdata/replay/`, 5 scrubbed requests) passes the default policy on every
@@ -34,7 +38,8 @@ the wiki is synced from `docs/wiki`.
   after a piped command), base64, hex, JSON-escaped, in a forwarded header, in a tool input, in a reply body, and in
   a stream. The real key is tested reflected in a body, base64, hex, the other forms the canary scan reads, a header,
   and split across SSE events. The audit log is checked for secret values, and an audit failure fails closed, in the
-  gateway and in the proxy. Run `scripts/check.sh` (`results/check-20261130.txt`).
+  gateway and in the proxy. The log rotates at its size cap, and a rotation that fails fails closed too
+  (`results/audit/rotation/`). Run `scripts/check.sh` (`results/check-20261130.txt`).
 - **The Docker quickstart from README.md, measured in a Lima VM**: Claude Code in a `--network none` container reached
   the stand-in only through the gateway's sockets, and the proxy and gateway probes all answered as expected. Re-run
   on main 99a4968 with the SNI check (#36): TLS that names the allowlisted host passes, plain HTTP in a tunnel is

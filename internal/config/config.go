@@ -32,9 +32,15 @@ type File struct {
 	Policy      Policy              `json:"policy"`
 	Caps        Caps                `json:"caps"`
 	Proxy       Proxy               `json:"proxy"`
+	// DenyPrefixes are more networks no answer may be in, such as Azure's public 168.63.129.16/32. Every pinned dial
+	// checks them, the vendors' too, as it checks the box's own addresses and networks.
+	DenyPrefixes []string `json:"deny_prefixes"`
 	// UnsafeTestHosts answers these names with these loopback addresses, with no DNS and no public-address check: for
 	// stand-in upstreams in tests. Never in production.
 	UnsafeTestHosts map[string][]string `json:"unsafe_test_hosts"`
+	// AuditMaxBytes caps one audit file, and AuditKeep counts the old files kept (#85). Both 0: no rotation.
+	AuditMaxBytes int64 `json:"audit_max_bytes"`
+	AuditKeep     int   `json:"audit_keep"`
 }
 
 // Upstream is one vendor.
@@ -93,6 +99,8 @@ type Config struct {
 	Listen, ProxyListen []Listener
 	SocketMode          os.FileMode
 	AuditLog            string
+	AuditMaxBytes       int64 // 0: the log never rotates; hello (#15) lists deny_bounds only when it does
+	AuditKeep           int
 	Upstreams           map[string]gateway.Upstream
 	Sessions            *session.Store
 	Policy              *schema.Policy
@@ -101,6 +109,7 @@ type Config struct {
 	ProxyAllow          []egress.Entry
 	RequireSession      bool
 	NAT64               []netip.Prefix
+	Deny                []netip.Prefix
 	ProxyIdle           time.Duration
 	TestHosts           map[string][]netip.Addr
 	Warnings            []string
@@ -155,6 +164,15 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 		return nil, errors.New("config: audit_log is required")
 	}
 	c.AuditLog = f.AuditLog
+	// Below 1 MiB, a rotation every few records renames every old file under the audit log's lock, which every request
+	// waits on; 1 GiB is the byte caps' most.
+	if m := f.AuditMaxBytes; m != 0 && (m < 1<<20 || m > 1<<30) {
+		return nil, fmt.Errorf("config: audit_max_bytes: %d: want 0 (no rotation) or %d to %d", m, 1<<20, 1<<30)
+	}
+	if k := f.AuditKeep; k < 0 || k > 1000 || (k == 0) != (f.AuditMaxBytes == 0) {
+		return nil, fmt.Errorf("config: audit_keep: %d: want 1 to 1000 with audit_max_bytes, and 0 without", k)
+	}
+	c.AuditMaxBytes, c.AuditKeep = f.AuditMaxBytes, f.AuditKeep
 	for h, as := range f.UnsafeTestHosts {
 		if _, err := egress.ParseEntry(h + ":1"); err != nil {
 			return nil, fmt.Errorf("config: unsafe_test_hosts: %q is no host name", h)
@@ -278,6 +296,13 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 			return nil, fmt.Errorf("config: proxy.nat64_prefixes: %v", err)
 		}
 		c.NAT64 = append(c.NAT64, p)
+	}
+	for _, s := range f.DenyPrefixes {
+		p, err := egress.ParseDeny(s)
+		if err != nil {
+			return nil, fmt.Errorf("config: deny_prefixes: %v", err)
+		}
+		c.Deny = append(c.Deny, p)
 	}
 	c.RequireSession = f.Proxy.RequireSession == nil || *f.Proxy.RequireSession
 	if len(c.ProxyListen) > 0 && !c.RequireSession {

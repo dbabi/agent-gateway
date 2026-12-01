@@ -288,14 +288,65 @@ Each decision, and why. Newest last.
     log copies, such as the query, the line has `<placeholder>`. The script fails on a request so flagged, or with no
     flag at all, on the key in a recorded request, and on an Anthropic request with `Authorization` or an OpenAI one with
     `x-api-key`. Limit: only the raw key counts, and a header name is not read (net/http changes its case).
-43. **A tool search item says who ran the search** (#63). A `tool_search_call` or `tool_search_output` input item had
+
+## 2026-11-30: what warmpool's egress needs
+
+43. **The audit log rotates under `audit_max_bytes` and `audit_keep`** (#85). The log only grew. Once its disk filled,
+    every write failed, so every model request and tunnel the gateway allows got `503 audit_unavailable`. #28 bounds
+    only the model API's refusals made before a session is known, its 404s and 401s: not the proxy's 407s, and not the
+    log. Now, with both fields set, a line that would take the file past `audit_max_bytes` first moves the files aside,
+    under the log's lock: `<audit_log>.<keep-1>` is renamed onto `.<keep>`, which drops the oldest, and so on down to
+    `<audit_log>`, which becomes `.1`, and a new file is opened. So each line goes whole into one file, and the files
+    hold at most (`audit_keep`+1) × `audit_max_bytes`, unless one line alone is longer. A rename or open that fails
+    fails the write: the line goes nowhere, an allow record's caller refuses with the 503 as on a full disk, and the
+    next write tries again. A path already gone, after a rotation whose open failed or a removal by hand, moves no file,
+    so a retry drops no old one. Each shift logs one stderr line, `audit: rotated <audit_log>`, which ends `; dropped
+    the oldest file, <audit_log>.<keep>, <n> bytes` when the shift drops one. A restart counts the bytes already in the
+    file. Both fields default to 0, no rotation, as before. `audit_max_bytes` is 1 MiB to 1 GiB, the byte caps' most:
+    below 1 MiB, a rotation every few records would rename up to 1000 old files under the lock that every request waits
+    on. `audit_keep` is 1 to 1000 with it and 0 without: a keep of 0 could mean "keep none", and a keep alone bounds
+    nothing. warmpool's 64 MiB and 8 take at most 576 MiB of its 1 GiB audit filesystem (`results/audit/rotation/`).
+    Limits: by size only, with no compression and no fsync. Files past a lowered `audit_keep` stay. No outside rotator,
+    such as logrotate, may rotate the same file, since a reopen on `SIGHUP` (#19) is still open. A flood of refusals
+    turns the kept files over, and a client with no key can make one: each proxy 407 to a CONNECT with no key gets a
+    record of its own, with no rate bound. Here 30,000 of them took 1.9 to 3.1 s, and the `start` record was then in
+    neither file of a 1 MiB × 1 log (`results/audit/rotation/flood-*.txt`). At about 100 bytes a record, 576 MiB holds
+    about 5.9 million: 6 to 10 minutes at those rates, or about 2 days for one warmpool session, whose relay takes 32
+    new connections a second. Without rotation, the same flood fills the disk, so the 503 above, and keeps every record.
+    With it, the stderr line is the only trace of what was dropped. A quota on the proxy's refusals with no session,
+    like the one #28 put on the model API's, is a follow-up. warmpool's `deny_bounds` also needs a denial bound per
+    session socket, which needs per-session sockets first, so `hello` (#15) lists it only with both.
+
+44. **An answer that is the box's own, in one of its networks or in `deny_prefixes` is refused** (#83). Only the
+    special-purpose ranges were refused. On a box with a public address, a name that resolved to that address reached
+    the box's own services, one that resolved to another address on its LAN reached that host, and Azure's platform
+    address 168.63.129.16, which is public, passed. Now an answer that `CheckAddr` passes gets a check of the box
+    itself, as agentbox's resolver does: it is refused if it is one of the box's interface addresses (`own_address`), or
+    in the network of a global one (`own_prefix`), where an IPv6 network counts as at least its /64, so a DHCPv6 /128
+    still covers its LAN. It is also refused if it is in a prefix of the new top-level `deny_prefixes`, which is empty
+    by default. The IPv4 address that a NAT64 or 6to4 answer carries gets the same checks (`wraps <IPv4> <check>`). The
+    interfaces are read at each lookup that finds addresses, never from a cache, since SLAAC, DHCP and VPNs change them.
+    If they cannot be read, the name is refused (on the proxy, 502 `resolve_failed` with `what=unavailable`). The
+    refusal is the proxy's 403 `non_public`, or a vendor request's 502 `upstream`, as before
+    (`results/egress/own-addrs/`). The address and the check's name go to stderr only: never into the reply, where they
+    would tell an agent the box's addresses, nor into the audit record, whose `what` the reply repeats.
+    `unsafe_test_hosts` names still get no check. warmpool's design calls this G5, and #15's `hello` is to list it as
+    the feature `own_addrs`. Limits: an address that reaches the box but is on none of its interfaces passes, such as
+    its public address behind the 1:1 NAT of most cloud VMs. So does a network that the box reaches through an on-link
+    route with no address of its own in it: agentbox's resolver also checks each answer's route, through netlink (Linux
+    only), and that was left out. List both in `deny_prefixes`. A `base_url` host in one of the box's own networks is
+    refused too, and so is every answer under a NAT64 prefix taken from the box's own /64.
+
+## 2026-11-30: fixes from the first audit
+
+45. **A tool search item says who ran the search** (#63). A `tool_search_call` or `tool_search_output` input item had
     its `execution` checked only when it had one, so an item with none passed the default policy, while a
     `tool_search` tools entry passes as the client's only with `"execution":"client"` (14). OpenAI's SDK makes the
     field optional in an input item, and an item that does not say who ran the search is the vendor's to read. Now an
     item with no `execution` is refused, 400 `field` ("Field required"), whatever the policy; with `tool_search`
     allowed, one may still say `server` (26). Codex 0.172.0 always sends it: its protocol's `ToolSearchCall` and
-    `ToolSearchOutput` hold `execution: String`, never skipped, and the replay corpus holds both as it sent them (44).
-44. **The stand-in answers Codex with a client tool search first, and a Responses tool may say `defer_loading`** (#63).
+    `ToolSearchOutput` hold `execution: String`, never skipped, and the replay corpus holds both as it sent them (46).
+46. **The stand-in answers Codex with a client tool search first, and a Responses tool may say `defer_loading`** (#63).
     No recorded Codex turn ran a search, so the `tool_search_call` and `tool_search_output` schemas were never checked
     against what Codex sends after one: the stand-in answered every Codex turn with a command. Now a streamed Responses
     request that offers `{"type":"tool_search","execution":"client"}`, and holds no `tool_search_output` yet, gets a

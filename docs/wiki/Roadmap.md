@@ -152,8 +152,9 @@ Status: planned. [Milestone 5 on GitHub](https://github.com/dbabi/agent-gateway/
 | Issue | What it adds |
 |---|---|
 | [#18](https://github.com/dbabi/agent-gateway/issues/18) | Prometheus metrics on a Unix socket or loopback: requests, refusals by reason (`what`), upstream status and latency, reply bytes, open tunnels and waits for a slot. No label holds a key, a canary or a request value. Today the audit log is the only signal. |
-| [#19](https://github.com/dbabi/agent-gateway/issues/19) | `SIGHUP` reopens the audit log, so logrotate can rotate it with no lost line. Today the log grows without limit. |
+| [#19](https://github.com/dbabi/agent-gateway/issues/19) | `SIGHUP` reopens the audit log, so logrotate can rotate it with no lost line. Today only the gateway's own rotation by size ([#85](https://github.com/dbabi/agent-gateway/issues/85)) bounds the log. Without `audit_max_bytes`, it grows without limit. |
 | [#20](https://github.com/dbabi/agent-gateway/issues/20) | Each audit record carries the hash of the record before it, so an edit, a deletion or a truncation shows. A new `agent-gateway audit verify` command reports the first break. |
+| [#85](https://github.com/dbabi/agent-gateway/issues/85) | **Fixed.** The audit log only grew, so a full disk refused every allowed request with 503 `audit_unavailable`. Now the log rotates under `audit_max_bytes` and `audit_keep`, and its files hold at most (`audit_keep` + 1) × `audit_max_bytes`. A rotation that fails refuses the request, as a full disk does. |
 
 ## 6. Real vendors and first release
 

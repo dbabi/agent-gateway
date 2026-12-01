@@ -1,0 +1,148 @@
+# TestProxyRefusals after #83's review. The own4.example row ("the box's own address") made three of the loop's
+# CONNECTs in a row take a session tunnel slot (mixed, own4, none), where newHarness gives the session 2, and made
+# eight take a box-wide slot, so the plain GET after the loop was the 9th of MaxConns 8. ServeConn writes a refusal
+# before its deferred returns of those slots run (proxy.go:143 and :115), and the loop dialed the next row as soon as
+# it had read the reply head: if an earlier row had not given its slot back yet, none.example got 429 session_conns,
+# or the GET got 503 too_many_conns. A plain scripts/check.sh run on eff7d5c failed the first way. The fix reads each
+# row to EOF before the next one: ServeConn's deferred c.Close() (proxy.go:90) runs after both returns.
+# Each run below has internal/egress/proxy.go replaced (go test -overlay) by a copy that sleeps 30 ms before one of
+# those returns. proxy.go is the same on main and on this branch. The trees are main at 6e5aaa8, this branch at
+# eff7d5c, before the fix, and this branch with the fix (the commit that adds this file). Log lines are dropped, as
+# check.sh drops them.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 31.51 42.02 47.99
+
+## the session's tunnel slot comes back 30 ms late
+# @@ -143 +143 @@
+# -		defer release()
+# +		defer func() { time.Sleep(30 * time.Millisecond); release() }()
+
+### main at 6e5aaa8
+# go test -overlay <proxy.go, the session slot returned 30 ms late> -race -count=20 -run '^TestProxyRefusals$' ./internal/egress/
+ok  	github.com/dbabi/agent-gateway/internal/egress	2.104s
+# exit 0; 0 of 20 runs failed
+
+### this branch at eff7d5c, before the fix
+# go test -overlay <proxy.go, the session slot returned 30 ms late> -race -count=20 -run '^TestProxyRefusals$' ./internal/egress/
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:455: no such name: 429 "code=session_conns", want 502 resolve_failed
+    egress_test.go:464: no such name: body code "session_conns"
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:455: no such name: 429 "code=session_conns", want 502 resolve_failed
+    egress_test.go:464: no such name: body code "session_conns"
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:455: no such name: 429 "code=session_conns", want 502 resolve_failed
+    egress_test.go:464: no such name: body code "session_conns"
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:455: no such name: 429 "code=session_conns", want 502 resolve_failed
+    egress_test.go:464: no such name: body code "session_conns"
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:455: no such name: 429 "code=session_conns", want 502 resolve_failed
+    egress_test.go:464: no such name: body code "session_conns"
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:455: no such name: 429 "code=session_conns", want 502 resolve_failed
+    egress_test.go:464: no such name: body code "session_conns"
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:455: no such name: 429 "code=session_conns", want 502 resolve_failed
+    egress_test.go:464: no such name: body code "session_conns"
+--- FAIL: TestProxyRefusals (0.02s)
+    egress_test.go:455: no such name: 429 "code=session_conns", want 502 resolve_failed
+    egress_test.go:464: no such name: body code "session_conns"
+--- FAIL: TestProxyRefusals (0.02s)
+    egress_test.go:455: no such name: 429 "code=session_conns", want 502 resolve_failed
+    egress_test.go:464: no such name: body code "session_conns"
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:455: no such name: 429 "code=session_conns", want 502 resolve_failed
+    egress_test.go:464: no such name: body code "session_conns"
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:455: no such name: 429 "code=session_conns", want 502 resolve_failed
+    egress_test.go:464: no such name: body code "session_conns"
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:455: no such name: 429 "code=session_conns", want 502 resolve_failed
+    egress_test.go:464: no such name: body code "session_conns"
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:455: no such name: 429 "code=session_conns", want 502 resolve_failed
+    egress_test.go:464: no such name: body code "session_conns"
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:455: no such name: 429 "code=session_conns", want 502 resolve_failed
+    egress_test.go:464: no such name: body code "session_conns"
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:455: no such name: 429 "code=session_conns", want 502 resolve_failed
+    egress_test.go:464: no such name: body code "session_conns"
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:455: no such name: 429 "code=session_conns", want 502 resolve_failed
+    egress_test.go:464: no such name: body code "session_conns"
+--- FAIL: TestProxyRefusals (0.03s)
+    egress_test.go:455: no such name: 429 "code=session_conns", want 502 resolve_failed
+    egress_test.go:464: no such name: body code "session_conns"
+--- FAIL: TestProxyRefusals (0.02s)
+    egress_test.go:455: no such name: 429 "code=session_conns", want 502 resolve_failed
+    egress_test.go:464: no such name: body code "session_conns"
+--- FAIL: TestProxyRefusals (0.03s)
+    egress_test.go:455: no such name: 429 "code=session_conns", want 502 resolve_failed
+    egress_test.go:464: no such name: body code "session_conns"
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:455: no such name: 429 "code=session_conns", want 502 resolve_failed
+    egress_test.go:464: no such name: body code "session_conns"
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.612s
+FAIL
+# exit 1; 20 of 20 runs failed
+
+### this branch with the fix
+# go test -overlay <proxy.go, the session slot returned 30 ms late> -race -count=20 -run '^TestProxyRefusals$' ./internal/egress/
+ok  	github.com/dbabi/agent-gateway/internal/egress	4.275s
+# exit 0; 0 of 20 runs failed
+
+## the box-wide slot comes back 30 ms late
+# @@ -115 +115 @@
+# -		defer func() { <-slots }()
+# +		defer func() { time.Sleep(30 * time.Millisecond); <-slots }()
+
+### main at 6e5aaa8
+# go test -overlay <proxy.go, the box-wide slot returned 30 ms late> -race -count=20 -run '^TestProxyRefusals$' ./internal/egress/
+ok  	github.com/dbabi/agent-gateway/internal/egress	1.834s
+# exit 0; 0 of 20 runs failed
+
+### this branch at eff7d5c, before the fix
+# go test -overlay <proxy.go, the box-wide slot returned 30 ms late> -race -count=20 -run '^TestProxyRefusals$' ./internal/egress/
+--- FAIL: TestProxyRefusals (0.03s)
+    egress_test.go:455: no such name: 429 "code=session_conns", want 502 resolve_failed
+    egress_test.go:464: no such name: body code "session_conns"
+    egress_test.go:472: plain GET: &{503 Service Unavailable 503 HTTP/1.1 1 1 map[Agent-Gateway-Denial:[code=too_many_conns] Content-Length:[123] Content-Type:[application/json]] 0xc000244280 123 [] true false map[] <nil> <nil>} <nil>
+--- FAIL: TestProxyRefusals (0.06s)
+    egress_test.go:472: plain GET: &{503 Service Unavailable 503 HTTP/1.1 1 1 map[Agent-Gateway-Denial:[code=too_many_conns] Content-Length:[123] Content-Type:[application/json]] 0xc000244680 123 [] true false map[] <nil> <nil>} <nil>
+--- FAIL: TestProxyRefusals (0.03s)
+    egress_test.go:472: plain GET: &{503 Service Unavailable 503 HTTP/1.1 1 1 map[Agent-Gateway-Denial:[code=too_many_conns] Content-Length:[123] Content-Type:[application/json]] 0xc000482040 123 [] true false map[] <nil> <nil>} <nil>
+--- FAIL: TestProxyRefusals (0.02s)
+    egress_test.go:472: plain GET: &{503 Service Unavailable 503 HTTP/1.1 1 1 map[Agent-Gateway-Denial:[code=too_many_conns] Content-Length:[123] Content-Type:[application/json]] 0xc00051e380 123 [] true false map[] <nil> <nil>} <nil>
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:472: plain GET: &{503 Service Unavailable 503 HTTP/1.1 1 1 map[Agent-Gateway-Denial:[code=too_many_conns] Content-Length:[123] Content-Type:[application/json]] 0xc000244340 123 [] true false map[] <nil> <nil>} <nil>
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:472: plain GET: &{503 Service Unavailable 503 HTTP/1.1 1 1 map[Agent-Gateway-Denial:[code=too_many_conns] Content-Length:[123] Content-Type:[application/json]] 0xc000244780 123 [] true false map[] <nil> <nil>} <nil>
+--- FAIL: TestProxyRefusals (0.02s)
+    egress_test.go:472: plain GET: &{503 Service Unavailable 503 HTTP/1.1 1 1 map[Agent-Gateway-Denial:[code=too_many_conns] Content-Length:[123] Content-Type:[application/json]] 0xc00051eb80 123 [] true false map[] <nil> <nil>} <nil>
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:472: plain GET: &{503 Service Unavailable 503 HTTP/1.1 1 1 map[Agent-Gateway-Denial:[code=too_many_conns] Content-Length:[123] Content-Type:[application/json]] 0xc000244f40 123 [] true false map[] <nil> <nil>} <nil>
+--- FAIL: TestProxyRefusals (0.03s)
+    egress_test.go:472: plain GET: &{503 Service Unavailable 503 HTTP/1.1 1 1 map[Agent-Gateway-Denial:[code=too_many_conns] Content-Length:[123] Content-Type:[application/json]] 0xc000244100 123 [] true false map[] <nil> <nil>} <nil>
+--- FAIL: TestProxyRefusals (0.04s)
+    egress_test.go:472: plain GET: &{503 Service Unavailable 503 HTTP/1.1 1 1 map[Agent-Gateway-Denial:[code=too_many_conns] Content-Length:[123] Content-Type:[application/json]] 0xc000320c40 123 [] true false map[] <nil> <nil>} <nil>
+--- FAIL: TestProxyRefusals (0.04s)
+    egress_test.go:472: plain GET: &{503 Service Unavailable 503 HTTP/1.1 1 1 map[Agent-Gateway-Denial:[code=too_many_conns] Content-Length:[123] Content-Type:[application/json]] 0xc0002bc440 123 [] true false map[] <nil> <nil>} <nil>
+--- FAIL: TestProxyRefusals (0.02s)
+    egress_test.go:472: plain GET: &{503 Service Unavailable 503 HTTP/1.1 1 1 map[Agent-Gateway-Denial:[code=too_many_conns] Content-Length:[123] Content-Type:[application/json]] 0xc0001224c0 123 [] true false map[] <nil> <nil>} <nil>
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:472: plain GET: &{503 Service Unavailable 503 HTTP/1.1 1 1 map[Agent-Gateway-Denial:[code=too_many_conns] Content-Length:[123] Content-Type:[application/json]] 0xc0004826c0 123 [] true false map[] <nil> <nil>} <nil>
+--- FAIL: TestProxyRefusals (0.03s)
+    egress_test.go:472: plain GET: &{503 Service Unavailable 503 HTTP/1.1 1 1 map[Agent-Gateway-Denial:[code=too_many_conns] Content-Length:[123] Content-Type:[application/json]] 0xc0001228c0 123 [] true false map[] <nil> <nil>} <nil>
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:472: plain GET: &{503 Service Unavailable 503 HTTP/1.1 1 1 map[Agent-Gateway-Denial:[code=too_many_conns] Content-Length:[123] Content-Type:[application/json]] 0xc000483140 123 [] true false map[] <nil> <nil>} <nil>
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	1.242s
+FAIL
+# exit 1; 15 of 20 runs failed
+
+### this branch with the fix
+# go test -overlay <proxy.go, the box-wide slot returned 30 ms late> -race -count=20 -run '^TestProxyRefusals$' ./internal/egress/
+ok  	github.com/dbabi/agent-gateway/internal/egress	7.084s
+# exit 0; 0 of 20 runs failed
