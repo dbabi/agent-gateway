@@ -99,9 +99,12 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
 - **A hash chain over the audit log** (#20): each record holds a `seq` and the SHA-256 of the line before it, across
   the log's own rotation, a reopen and a restart, and `agent-gateway audit verify` reads the files oldest first and
   names the first break: an edited record, a removed one, records swapped, a file cut at a line's end and then written
-  again, a file cut inside a line, a missing old file. It costs about 85 bytes and 0.8 us a record. Evidence:
-  `results/audit/chain/` (on the base the records hold no chain and there is no `audit verify`; 16 mutants each
-  caught; `bench.txt`). Limit: the chain has no key, so whoever can write the files can write a new one.
+  again, a file cut inside a line, a missing old file. A record a full disk cuts short is cut off the file, so the
+  next one is whole. It costs about 85 bytes and 0.8 us a record. Evidence: `results/audit/chain/` (on the base the
+  records hold no chain and there is no `audit verify`; 16 mutants each caught; `bench.txt`; the review's fixes, 10
+  mutants each caught, `review-fixes.txt`). Limits: the chain has no key, so whoever can write the files can write a
+  new one. A start goes on from the files as it finds them, so a change made while the gateway is stopped shows only
+  on stderr, where its `audit: opened` line does not repeat the `audit: closed` line of the stop before.
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks of a
   16 MiB body that still holds an escape after one JSON decode, so gets a third scan
   ([#32](https://github.com/dbabi/agent-gateway/issues/32)), run at 29 to 58 MB/s on a host at load average 47 to 69,

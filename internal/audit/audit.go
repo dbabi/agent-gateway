@@ -33,7 +33,8 @@ type Log struct {
 	path      string
 	size, max int64
 	keep      int
-	reopen    bool // a Reopen whose open failed: every Write tries it first, and fails until it works
+	reopen    bool  // a Reopen whose open failed: every Write tries it first, and fails until it works
+	torn      int64 // the bytes of a line not written whole at the file's end: every Write cuts them first, or fails
 	// the chain (#20), under mu: the last line's seq and hash, across rotations, reopens and, through tail, restarts
 	seq  uint64
 	prev string
@@ -49,19 +50,22 @@ type forbidden struct {
 // Open appends to the file at path, creating it 0600. With maxBytes > 0 the log rotates: a line that would take the
 // file past maxBytes goes to a new file, the full one becomes path.1, path.1 becomes path.2, and so on, and only keep
 // (at least 1) old files stay. So the files hold at most (keep+1)*maxBytes, unless one line alone is longer. The chain
-// goes on from the file's last line.
+// goes on from the file's last whole line, and the first Write cuts off the bytes after it, of a line a crash or a full
+// disk cut short. Open logs the place it goes on from, and Close the place it ends at: outside the files, a cut or
+// an edit made while the log was closed shows as a difference between the two.
 func Open(path string, maxBytes int64, keep int) (*Log, error) {
 	f, n, err := openFile(path)
 	if err != nil {
 		return nil, err
 	}
-	seq, prev, err := tail(path, n)
+	seq, prev, torn, err := tail(path, n)
 	if err != nil {
 		f.Close()
 		return nil, err
 	}
+	log.Printf("audit: opened %s at seq %d, sha256 %s", path, seq, prev)
 	return &Log{w: f, c: f, secret: map[string]*forbidden{}, now: time.Now, path: path, size: n, max: maxBytes, keep: keep,
-		seq: seq, prev: prev}, nil
+		torn: torn, seq: seq, prev: prev}, nil
 }
 
 // openFile opens path to append, creating it 0600, and returns its size.
@@ -123,7 +127,8 @@ var ErrSecret = errors.New("audit: a record held a secret value; it was redacted
 // the last line's, and "prev", the hex SHA-256 of that line without its newline. It returns an error when the line
 // could not be written, so a caller that must audit before acting can refuse instead. A rotation or a reopen that
 // fails is such an error: the line goes to no file, and the next Write tries again. A line not written whole leaves
-// the chain where it was.
+// the chain where it was, and the part of it that a full disk, a quota or the file size limit let in is cut off the
+// file, so the next line starts a line of its own.
 func (l *Log) Write(rec map[string]any) error {
 	out := make(map[string]any, len(rec)+3)
 	for k, v := range rec {
@@ -145,6 +150,11 @@ func (l *Log) Write(rec map[string]any) error {
 		log.Printf("audit: a %v record held a secret value; wrote a redacted line", out["type"])
 	}
 	b = append(b, '\n')
+	if l.torn > 0 {
+		if err := l.cut(); err != nil {
+			return err // as for a reopen that fails: the line goes nowhere, and the next Write tries again
+		}
+	}
 	if l.reopen {
 		if err := l.reopened(); err != nil {
 			return err // as for a rotation that fails: the line goes nowhere, and the next Write tries again
@@ -159,10 +169,39 @@ func (l *Log) Write(rec map[string]any) error {
 	n, err := l.w.Write(b)
 	l.size += int64(n)
 	if err != nil {
+		if n > 0 { // the file took part of the line, as a full disk takes the page it fills: those bytes come off
+			l.torn = int64(n)
+			l.cut() // if it fails, the next Write tries again
+		}
 		return err
 	}
 	l.seq, l.prev = l.seq+1, lineHash(b[:len(b)-1])
 	return leak
+}
+
+// cut takes the torn bytes off the end of the file, a line not written whole, so that the next line starts a line of
+// its own: run on from them, it would be no record, and the chain would break there for good. A log from New has no
+// file to cut, so its writer keeps them.
+func (l *Log) cut() error {
+	f, ok := l.w.(*os.File)
+	if !ok {
+		l.torn = 0
+		return nil
+	}
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	l.size = st.Size()
+	if l.size >= l.torn { // shorter, someone else cut the file, the torn bytes with it
+		if err := f.Truncate(l.size - l.torn); err != nil {
+			return err
+		}
+		log.Printf("audit: cut %d bytes off the end of %s, a line not written whole", l.torn, l.path)
+		l.size -= l.torn
+	}
+	l.torn = 0
+	return nil
 }
 
 // rotate moves the full file aside and opens a new one: path.<keep-1> becomes path.<keep>, which replaces the oldest,
@@ -195,8 +234,14 @@ func (l *Log) rotate() error {
 }
 
 // openPath opens the log's path, closes the file it wrote until now, and goes on in the new one, whose bytes it counts.
-// A Reopen waits no more once it is done.
+// A Reopen waits no more once it is done. Torn bytes are cut off the file it leaves first: cut later, they would come
+// off the new one.
 func (l *Log) openPath() error {
+	if l.torn > 0 {
+		if err := l.cut(); err != nil {
+			return err
+		}
+	}
 	f, n, err := openFile(l.path)
 	if err != nil {
 		return err
@@ -275,10 +320,13 @@ func jsonEscaped(s string) string {
 }
 
 // Close closes the file that Open, or the last rotation or reopen, opened. A later Write to that log fails, and opens
-// no file, and a later Reopen opens none.
+// no file, and a later Reopen opens none. It logs the place the chain ends at, which the next Open must go on from.
 func (l *Log) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.path != "" {
+		log.Printf("audit: closed %s at seq %d, sha256 %s", l.path, l.seq, l.prev)
+	}
 	l.max, l.path, l.reopen = 0, "", false
 	if l.c != nil {
 		return l.c.Close()

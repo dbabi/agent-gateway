@@ -197,22 +197,35 @@ The path of the audit log. It is required: `config: audit_log is required`.
 ### The hash chain and `audit verify`
 
 Each record holds `seq`, one more than the record before it, and `prev`, the hex SHA-256 of that record's line without its newline ([#20](https://github.com/dbabi/agent-gateway/issues/20)).
-The chain runs from file to file, across the gateway's own rotation, a reopen and a restart, which goes on from the file's last line.
+The chain runs from file to file, across the gateway's own rotation, a reopen and a restart, which goes on from the file's last whole line.
 A start on an empty file begins a new chain, at `seq` 1 with 64 zeros as `prev`.
 Each record is about 85 bytes longer for it.
+
+A full disk, a quota or the file size limit can take part of a record and then fail its write. The gateway then cuts that part off the file at once, so the next record starts a line of its own, and stderr gets `audit: cut <n> bytes off the end of <audit_log>, a line not written whole`. A start on a file that ends inside a line, after a crash, cuts that part off before its first record, with the same line.
 
 ```sh
 agent-gateway audit verify /var/lib/agent-gateway/audit.jsonl
 ```
 
-- With one path, it reads the gateway's own old files first, `<audit_log>.<n>` down to `<audit_log>.1`, then the log. A number missing between them is an error that names the file.
-- With more paths, it reads exactly those, oldest first, such as the files logrotate made: `agent-gateway audit verify audit.jsonl-20261130 audit.jsonl-20261201 audit.jsonl`.
+- With one path, it reads the gateway's own old files first, `<audit_log>.<n>` down to `<audit_log>.1`, then the log. A number missing between them is an error that names the file. So is another tool's old file next to the gateway's own, such as logrotate's `audit.jsonl-20261201`: `audit.jsonl-20261201 is another tool's old file, and its place among the log's own is unknown: name the files, oldest first`.
+- With more paths, it reads exactly those, oldest first, such as the files logrotate made: `agent-gateway audit verify audit.jsonl-20261130 audit.jsonl-20261201 audit.jsonl`. With both rotations, the two tools' files interleave in time: put each file where its first record's `ts` places it, such as `audit.jsonl.2 audit.jsonl-20261201 audit.jsonl.1 audit.jsonl`.
 - It prints `audit verify: ok: <n> records in <k> files, seq <first> to <last>; the last record's sha256 is <hash>`, and exits 0.
 - At the first break it prints the file, the line and why, and exits 1: `agent-gateway: audit verify: audit.jsonl:6: its prev is not the hash of the line before it: one of the two was changed`, or `seq 6 after seq 4: a record was removed, added or moved before it, or the file was cut there`, or `cut short: the file ends inside this line`. It quotes nothing of the line.
 - The first record it reads is taken as given, since the gateway's rotation drops the oldest files. Lines from before the chain, at its head, are counted and skipped.
 - It reads the files as they are. On a log the gateway is writing, a record in the middle of its write can read as cut short: run it again.
 
-Limits: the chain has no key, so anyone who can write the files can write a new chain over them. An edit of the last record, or a cut after it, shows only once the gateway writes its next record. Keep the last `seq` and hash that `verify` prints where the gateway's user can't write them: later, the record whose `seq` is one more holds that hash as its `prev`.
+At each start, stderr gets `audit: opened <audit_log> at seq <n>, sha256 <hash>`: the record the chain goes on from, or seq 0 and 64 zeros for a new chain. At each stop, it gets `audit: closed <audit_log> at seq <n>, sha256 <hash>`: the last record. Keep stderr where the gateway's user can't write it, such as the journal or `docker logs`. Each start's line must repeat the stop's line before it:
+
+```sh
+docker logs agent-gateway 2>&1 | grep -E 'audit: (opened|closed) '
+```
+
+Limits:
+
+- The chain has no key, so anyone who can write the files can write a new chain over them. Keep the last `seq` and hash that `verify` prints where the gateway's user can't write them: later, the record whose `seq` is one more holds that hash as its `prev`.
+- An edit of the last record, or a cut after it, shows at the gateway's next record only while the gateway runs. A start goes on from the file as it finds it, so a cut, an edit or a removal made while the gateway is stopped shows only as a start whose `opened` line does not repeat the `closed` line before it.
+- A start on a file that is gone or empty begins a new chain, which `verify` takes as given at a file's first line. So the file before it can lose its last records, and `verify` does not see it: the `closed` line before that start names the record that file must end with.
+- A crash writes no `closed` line.
 
 ### `audit_max_bytes` and `audit_keep`
 
@@ -237,7 +250,7 @@ Limits:
 
 - The log rotates by size only. It does not compress old files, sync them to disk, or rotate by age.
 - Lowering `audit_keep` leaves the old files past the new count where they are. Remove them by hand.
-- With both fields set, another tool may still rotate the file, with a `SIGHUP` after ([#19](https://github.com/dbabi/agent-gateway/issues/19)), but only to names apart from `<audit_log>.1` to `<audit_log>.<audit_keep>`, such as logrotate's `dateext`: the gateway's own rotation renames those, and would move the tool's files too. The gateway goes on counting the bytes of the file it reopens, so the cap still holds for its own files.
+- With both fields set, another tool may still rotate the file, with a `SIGHUP` after ([#19](https://github.com/dbabi/agent-gateway/issues/19)), but only to names apart from `<audit_log>.1` to `<audit_log>.<audit_keep>`, such as logrotate's `dateext`: the gateway's own rotation renames those, and would move the tool's files too. The gateway goes on counting the bytes of the file it reopens, so the cap still holds for its own files. `audit verify` then needs every file named, oldest first ([the hash chain](#the-hash-chain-and-audit-verify)).
 - A flood of refusals turns the files over and drops the oldest records, the `start` record too. A client with no key could make such a flood: each proxy 407 `proxy_auth` got a record of its own, of about 100 bytes, with no rate bound. On a busy shared host, 30,000 of them took 1.9 to 3.1 s, so 576 MiB turned over in about 6 to 10 minutes ([results/audit/rotation/](../../results/audit/rotation/)). Now they are under the model API's quota, 10 at once and then 10 a second ([#98](https://github.com/dbabi/agent-gateway/issues/98)), so the log grows by about 1 KB a second from them at most. The stderr lines above remain the trace of what a rotation drops. Without rotation, the same flood fills the disk, and every allowed request gets 503 `audit_unavailable`.
 
 ## `upstreams`

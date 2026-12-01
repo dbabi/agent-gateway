@@ -652,11 +652,17 @@ Each decision, and why. Newest last.
     could write the file could edit, remove or cut records, and nothing showed. Now `Write` adds `seq`, one more than
     the line before, and `prev`, the hex SHA-256 of that line without its newline, as agentbox's chain does
     (`internal/audit/chain.go` there). The log keeps both in memory, so the chain runs from file to file across its own
-    rotation and a reopen, and `Open` reads the file's last line, so a restart goes on from it. An empty file starts a
-    chain at seq 1 with 64 zeros as `prev`; a last line with no `seq`, from before the chain, gives seq 1 and that
-    line's hash. A line not written whole leaves the chain where it was, so a refused write is no gap, and a redacted
-    line is in the chain too. `agent-gateway audit verify` reads files oldest first: with one path, the log's own old
-    files and then the log, and a missing number is an error; with more, those, as logrotate names them. It takes the
+    rotation and a reopen, and `Open` reads the file's last whole line, so a restart goes on from it. An empty file
+    starts a chain at seq 1 with 64 zeros as `prev`; a last line with no `seq`, from before the chain, gives seq 1 and
+    that line's hash. A line not written whole leaves the chain where it was, so a refused write is no gap, and a
+    redacted line is in the chain too. A full disk, a quota or the file size limit takes the part of a line it has room
+    for, then fails the write; the log cuts that part off the file at once, so the next line starts a line of its own,
+    where run on from that part it would be no record, and the chain would break there for good. A file that ends
+    inside a line, after a crash or a cut that failed, has that part cut off before the next line. Each cut logs a
+    line to stderr. `agent-gateway audit verify` reads files oldest first: with one path, the log's own old files and
+    then the log, and a missing number is an error, and so is a file of another tool's rotation next to the log's own
+    old files, such as logrotate's `<audit_log>-20261201`: its name does not say where it goes among them, and with it
+    left out, its records' gap read as a removal. With more paths, it reads those, as logrotate names them. It takes the
     first record as given, since rotation drops the oldest files, skips lines from before the chain at its head, and
     then wants each line to be a record with the next seq and the previous line's hash, or a new chain, at seq 1 with
     the zero hash, only at a file's first line. The first line where that fails is the break, named by file and line,
@@ -665,8 +671,17 @@ Each decision, and why. Newest last.
     segments, which needs root; a key for the chain would sit on the box next to the files. Evidence:
     `results/audit/chain/` (tests for an edit, a deletion, a truncation at a line's end and inside one, a swap and a
     missing file; on the base the records hold no chain and the binary has no `audit verify`; 16 mutants, each caught
-    by a named test; a record costs about 0.8 us and 85 bytes more, `bench.txt`). Limits: whoever can write the files
-    can write a new chain over them, so the chain shows only edits by someone who does not, or, against a seq and hash
-    kept elsewhere, any rewrite: the record after that seq holds that hash as its `prev`. An edit of the last record,
-    or a cut after it, shows only once the gateway writes its next record. `verify` reads a live file as it is, so a
-    record in the middle of its write can read as cut short.
+    by a named test; a record costs about 0.8 us and 85 bytes more, `bench.txt`; the review's fixes,
+    `review-fixes.txt`). Limits: whoever can write the files can write a new chain over them, so the chain shows only
+    edits by someone who does not, or, against a seq and hash kept elsewhere, any rewrite: the record after that seq
+    holds that hash as its `prev`. An edit of the last record, or a cut after it, shows at the gateway's next record
+    only while it runs. A start goes on from the file as it finds it, so a cut, an edit or a removal made while the
+    gateway is stopped leaves the files no break. So the seq and hash kept elsewhere come at every stop and start:
+    `Close` logs `audit: closed <audit_log> at seq <n>, sha256 <hash>`, the place the chain ends at, and `Open`
+    `audit: opened ...`, the place it goes on from, to stderr, which the journal or `docker logs` keeps apart from the
+    audit volume. A start's place that is not the stop's before it shows such a change. A start on a file that is
+    gone or empty begins a new chain, which `verify` takes as given at any file's first line, so the file before it
+    can lose its last records unseen by `verify`; the closed line before that start names the record that file must
+    end with. A start with the log's own rotation does not go on from `<audit_log>.1` instead: a file another tool
+    moved may sit between the two, and the chain would name the wrong line. A crash logs no closed line. `verify` reads
+    a live file as it is, so a record in the middle of its write can read as cut short.

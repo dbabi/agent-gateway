@@ -250,7 +250,7 @@ func TestRotate(t *testing.T) {
 	// the first keep rotations drop nothing, and each later one drops path.<keep>
 	var rotations, drops int
 	var dropped int64
-	for _, ln := range strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n") {
+	for _, ln := range strings.Split(strings.TrimSuffix(rotLines(stderr), "\n"), "\n") {
 		rotations++
 		_, rest, ok := strings.Cut(ln, "audit: rotated "+p)
 		if ok && rest == "" {
@@ -439,6 +439,17 @@ func TestReopen(t *testing.T) {
 	}
 }
 
+// rotLines is the process log without the lines of Open and Close, which name the chain's place.
+func rotLines(b *bytes.Buffer) string {
+	var out strings.Builder
+	for _, ln := range strings.SplitAfter(b.String(), "\n") {
+		if !strings.Contains(ln, "audit: opened ") && !strings.Contains(ln, "audit: closed ") {
+			out.WriteString(ln)
+		}
+	}
+	return out.String()
+}
+
 // logTo sends the process log to a buffer until the test ends.
 func logTo(t *testing.T) *bytes.Buffer {
 	var b bytes.Buffer
@@ -508,7 +519,7 @@ func TestRotateFailClosed(t *testing.T) {
 		t.Fatalf("with a gap: path.2 %q, path.1 %q, path %q", read(p+".2"), read(p+".1"), read(p))
 	}
 	// the shifts of writes 2, 4 and 6, none of which dropped a file; the failed one and the one with path gone made none
-	if got := stderr.String(); strings.Count(got, "audit: rotated "+p+"\n") != 3 || strings.Count(got, "\n") != 3 {
+	if got := rotLines(stderr); strings.Count(got, "audit: rotated "+p+"\n") != 3 || strings.Count(got, "\n") != 3 {
 		t.Fatalf("stderr: %q", got)
 	}
 }

@@ -1,7 +1,7 @@
 // The hash chain over the records (#20). Adapted from agentbox internal/audit/chain.go (github.com/dbabi/agentbox,
 // Apache-2.0, same owner): its seq and prev, the line hash and the zero hash, and the scan that finds the first record
 // that does not chain. Its segments, seals and torn records are left out: here the files are the log's own rotation's,
-// or an outside rotator's.
+// or an outside rotator's, and the piece of a line that a write left is cut off the file (Log.cut).
 
 package audit
 
@@ -31,30 +31,34 @@ func lineHash(line []byte) string { s := sha256.Sum256(line); return hex.EncodeT
 const maxTail = 1 << 20
 
 // tail is the chain after the last whole line of the file at path, of size bytes: that line's seq and hash, so the next
-// record goes on from it. A file with no line starts a new chain (0 and the zero hash). A last line that holds no seq,
-// written before the chain, gives 0 and its hash, so the chain starts at 1 and names it.
-func tail(path string, size int64) (uint64, string, error) {
+// record goes on from it, and torn, the bytes after it, of a line a crash or a full disk cut short, which the next
+// Write cuts off. A file with no line starts a new chain (0 and the zero hash). A last line that holds no seq, written
+// before the chain, gives 0 and its hash, so the chain starts at 1 and names it.
+func tail(path string, size int64) (seq uint64, prev string, torn int64, err error) {
 	if size == 0 {
-		return 0, zeroHash, nil
+		return 0, zeroHash, 0, nil
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return 0, "", err
+		return 0, "", 0, err
 	}
 	defer f.Close()
 	b := make([]byte, min(size, maxTail))
 	if _, err := f.ReadAt(b, size-int64(len(b))); err != nil {
-		return 0, "", err
+		return 0, "", 0, err
 	}
 	end := bytes.LastIndexByte(b, '\n')
+	if end >= 0 || int64(len(b)) == size { // no newline in the last maxTail bytes of a longer file: torn is unknown
+		torn = int64(len(b) - 1 - end)
+	}
 	start := bytes.LastIndexByte(b[:max(end, 0)], '\n') + 1
 	if end < 0 || start == 0 && int64(len(b)) < size { // no whole line within maxTail: name none
-		return 0, zeroHash, nil
+		return 0, zeroHash, torn, nil
 	}
 	line := b[start:end]
 	var r struct{ Seq uint64 }
 	json.Unmarshal(line, &r)
-	return r.Seq, lineHash(line), nil
+	return r.Seq, lineHash(line), torn, nil
 }
 
 // Verified is what Verify read: the files, the records of the chain, the lines before it (from a log written before the
@@ -81,7 +85,8 @@ func (b *Break) Error() string { return b.File + ":" + strconv.Itoa(b.Line) + ":
 // seq 1 and the zero hash, only at a file's first line. Lines before the chain's first record that hold no seq, from a
 // log written before the chain, are counted and skipped, and the first record must then name the last of them. A
 // change to a record shows at the next one; a change to the last record, or a cut after it, shows only at the record
-// the log writes after it, or against a seq and hash kept elsewhere.
+// the log writes after it while it is open, or against a seq and hash kept elsewhere, such as the places that Close
+// and Open log: a start goes on from the file as it finds it.
 func Verify(files []string) (Verified, error) {
 	var v Verified
 	var prev string
@@ -157,7 +162,9 @@ func Verify(files []string) (Verified, error) {
 }
 
 // Files is the log at path and the old files of its own rotation, oldest first: <path>.<n> down to <path>.1, then
-// path. A number missing between 1 and the highest is an error, which names the missing file.
+// path. A number missing between 1 and the highest is an error, which names the missing file. So is a file of another
+// tool's rotation next to them, such as logrotate's <path>-20261201: its name does not say where it goes among the
+// log's own, so the files must be named, oldest first.
 func Files(path string) ([]string, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
@@ -167,12 +174,18 @@ func Files(path string) ([]string, error) {
 		return nil, err
 	}
 	var nums []int
+	other := ""
 	for _, e := range ents {
 		if s, ok := strings.CutPrefix(e.Name(), filepath.Base(path)+"."); ok {
 			if i, err := strconv.Atoi(s); err == nil && i > 0 && strconv.Itoa(i) == s {
 				nums = append(nums, i)
 			}
+		} else if strings.HasPrefix(e.Name(), filepath.Base(path)+"-") {
+			other = filepath.Join(filepath.Dir(path), e.Name())
 		}
+	}
+	if other != "" && len(nums) > 0 {
+		return nil, fmt.Errorf("%s is another tool's old file, and its place among the log's own is unknown: name the files, oldest first", other)
 	}
 	slices.Sort(nums)
 	var out []string
