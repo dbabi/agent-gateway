@@ -125,7 +125,7 @@ Status: planned. [Milestone 3 on GitHub](https://github.com/dbabi/agent-gateway/
 
 | Issue | What it adds |
 |---|---|
-| [#10](https://github.com/dbabi/agent-gateway/issues/10) | One pass over the bytes for every canary and view. Request checks run at about 24 MB/s today, and at about two thirds of that on a body that still holds an escape after one JSON decode, measured on a busy shared host ([results/bench/](../../results/bench/), [results/gateway/double-escape/](../../results/gateway/double-escape/)). |
+| [#10](https://github.com/dbabi/agent-gateway/issues/10) | One pass over the bytes for every canary and view. Built: the request checks of a 16 MiB body that gets all three scans run 3.7 to 4.4 times as fast, at 49 to 58 MB/s on a busy shared host. Not yet at 200 MB/s: the schema check alone takes 177 to 258 ms of the 87 ms that leaves, and the scans 141 to 226 ms ([results/canary/one-pass/bench.txt](../../results/canary/one-pass/bench.txt)). |
 | [#11](https://github.com/dbabi/agent-gateway/issues/11) | A nightly job that fuzzes `Validate`, the scanners, the SSE view, JSON unescaping and the proxy's request head. A crash fails the run. Today the fuzz tests run only their seed inputs. |
 | [#12](https://github.com/dbabi/agent-gateway/issues/12) | The joined stream view decodes a JSON escape split across two `partial_json` deltas. Today it does not. |
 | [#13](https://github.com/dbabi/agent-gateway/issues/13) | CI runs `scripts/e2e-cli.sh` with pinned versions of Claude Code and Codex. Today it runs only by hand. |

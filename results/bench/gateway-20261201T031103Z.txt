@@ -1,0 +1,46 @@
+# tree: origin/main 6e5aaa8, before #10, in a scratch git worktree
+# go test -run '^$' -bench . -benchtime 2s -count 5 ./internal/gateway/
+cpu: Apple M5 Pro, go version go1.26.11 darwin/arm64
+load before: 20:11  up 2 days,  8:32, 2 users, load averages: 68.96 68.12 81.36
+goos: darwin
+goarch: arm64
+pkg: github.com/dbabi/agent-gateway/internal/gateway
+cpu: Apple M5 Pro
+BenchmarkRoundTrip/via-gateway-18         	    3517	    887606 ns/op
+BenchmarkRoundTrip/via-gateway-18         	    2672	    816319 ns/op
+BenchmarkRoundTrip/via-gateway-18         	    2899	    911849 ns/op
+BenchmarkRoundTrip/via-gateway-18         	    3000	    866634 ns/op
+BenchmarkRoundTrip/via-gateway-18         	    3052	    810057 ns/op
+BenchmarkRoundTrip/direct-18              	   10000	    295346 ns/op
+BenchmarkRoundTrip/direct-18              	   12776	    187162 ns/op
+BenchmarkRoundTrip/direct-18              	    6532	    317105 ns/op
+BenchmarkRoundTrip/direct-18              	   10000	    259883 ns/op
+BenchmarkRoundTrip/direct-18              	    9349	    329676 ns/op
+BenchmarkRequestChecks/8KiB-18            	    3709	    682526 ns/op	  12.53 MB/s
+BenchmarkRequestChecks/8KiB-18            	    4210	    665286 ns/op	  12.86 MB/s
+BenchmarkRequestChecks/8KiB-18            	    4053	    772367 ns/op	  11.08 MB/s
+BenchmarkRequestChecks/8KiB-18            	    3639	    748282 ns/op	  11.43 MB/s
+BenchmarkRequestChecks/8KiB-18            	    3602	    702687 ns/op	  12.17 MB/s
+BenchmarkRequestChecks/1024KiB-18         	      32	  95504273 ns/op	  11.37 MB/s
+BenchmarkRequestChecks/1024KiB-18         	      33	  87764965 ns/op	  12.38 MB/s
+BenchmarkRequestChecks/1024KiB-18         	      31	  79435812 ns/op	  13.67 MB/s
+BenchmarkRequestChecks/1024KiB-18         	      22	 130483748 ns/op	   8.32 MB/s
+BenchmarkRequestChecks/1024KiB-18         	      25	 155406838 ns/op	   6.99 MB/s
+BenchmarkRequestChecks/16384KiB-18        	       1	2069270375 ns/op	   8.40 MB/s
+BenchmarkRequestChecks/16384KiB-18        	       2	1457921333 ns/op	  11.92 MB/s
+BenchmarkRequestChecks/16384KiB-18        	       2	1882609854 ns/op	   9.23 MB/s
+BenchmarkRequestChecks/16384KiB-18        	       2	2036287208 ns/op	   8.53 MB/s
+BenchmarkRequestChecks/16384KiB-18        	       2	1547371167 ns/op	  11.23 MB/s
+BenchmarkReplyChecks/buffered-18          	      27	  97913498 ns/op	  10.90 MB/s
+BenchmarkReplyChecks/buffered-18          	      32	  95315517 ns/op	  11.20 MB/s
+BenchmarkReplyChecks/buffered-18          	      32	 100884643 ns/op	  10.58 MB/s
+BenchmarkReplyChecks/buffered-18          	      28	  87962857 ns/op	  12.13 MB/s
+BenchmarkReplyChecks/buffered-18          	      30	  96621204 ns/op	  11.05 MB/s
+BenchmarkReplyChecks/stream-18            	      15	 184341775 ns/op	   5.69 MB/s
+BenchmarkReplyChecks/stream-18            	      18	 147612650 ns/op	   7.10 MB/s
+BenchmarkReplyChecks/stream-18            	      12	 166916139 ns/op	   6.28 MB/s
+BenchmarkReplyChecks/stream-18            	      12	 262386184 ns/op	   4.00 MB/s
+BenchmarkReplyChecks/stream-18            	       8	 257725839 ns/op	   4.07 MB/s
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	99.726s
+load after: 20:12  up 2 days,  8:34, 2 users, load averages: 56.73 64.15 78.34

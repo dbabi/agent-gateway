@@ -295,11 +295,11 @@ Only the header checked goes to the vendor: a request to `/openai` drops `anthro
 2. If the body holds a backslash, the body again with its JSON escapes decoded (`unescapeJSON`). That is the body as the vendor's JSON parser reads it.
 3. If that still holds a backslash, the body decoded a second time. That is how a tool reads OpenAI's tool-call arguments: a JSON document inside a JSON string.
 
-Each scan uses a `canary.Set` from `Session.Scanner`, with one scanner for each of the session's canaries.
+The three scans use one `canary.Set` from `Session.Scanner`, which looks for all of the session's canaries at once, and `Reset` it between them.
 A hit gets 403 `canary`.
 The audit record names the canary, `key` or `canaries[0]`, and never holds its value.
 
-A scanner in [internal/canary/canary.go](../../internal/canary/canary.go) reads the data in five views:
+A Set in [internal/canary/canary.go](../../internal/canary/canary.go) reads the data in five views, in one pass over the bytes for all of its canaries:
 
 | View | Finds the canary |
 |---|---|
@@ -309,18 +309,24 @@ A scanner in [internal/canary/canary.go](../../internal/canary/canary.go) reads 
 | Base64 | In standard or URL-safe base64, at each of the 3 byte offsets, with whitespace and padding dropped. So the base64 of a whole file that holds the canary matches too, wrapped at any column. |
 | Hex | In hex of either case, with separators and `0x` or `\x` prefixes dropped |
 
-Each view drops the bytes outside its alphabet. From one write to the next, it keeps a tail of the bytes left.
-Each tail is one byte shorter than the scanner's longest pattern: the hex form, which is twice the canary's length.
+Each view drops the bytes outside its alphabet. A table gives each byte's class, and one loop adds the byte to every view that keeps it.
+The numbered and hex dump views move their place in the line only at a newline, a `:` or a `|`, and read every byte only while they are at a line's start or in a dump.
+From one write to the next, each view keeps a tail of the bytes left, and every canary shares it.
+Each tail is one byte shorter than the longest pattern: the hex form of the longest canary, which is twice its length.
+The hex view's tail is one byte longer, for a `0x` before a value's last digit that a write or a 64 KiB piece cuts between the `0` and the `x`: the `x` drops that `0` from the tail, which still holds the rest of the value.
 The hex dump view's tail also holds the digits it may still drop as an `xxd -e` group.
+So no drop cuts a pattern short, and a Set finds exactly what one scanner for each canary finds.
 So a canary split across two writes is still found.
 The scanner reads in 64 KiB pieces, so a large body costs about as much memory as a small one.
-Where no line starts with a number, the numbered view keeps what the raw view keeps, so it gets no pass of its own.
+Each view's bytes are then searched once for every canary's patterns. Every pattern is at least 24 bytes long, so the search reads an 8-byte gram every 17 to 64 bytes and looks it up in a table of each pattern's grams at the offsets such a read can land on. Only a pattern whose gram is there is compared in full.
+Until it has searched 1 KiB, a Set searches pattern by pattern instead, so a short scan, such as one of a few headers, builds no table.
+Where no line starts with a number, the numbered view keeps what the raw view keeps, so it is not searched apart from it.
 The scan is a detection aid, not a guarantee: a cipher, compression or a reversed string gets past it.
 
 | Known limit | Issue |
 |---|---|
 | Other letters or digits between the pieces hide a split canary, such as the file name that `grep -n` prints before each line when it reads several files. So do line numbers or a hex dump around the canary's base64 or hex: only the raw canary is read through them. | — |
-| The scan is the slowest check. One pass for every canary and view is planned. | [#10](https://github.com/dbabi/agent-gateway/issues/10) |
+| Each of the body's three forms is built whole and scanned on its own. On a 16 MiB body the scans and the schema check each take longer than the 87 ms that 200 MB/s leaves for the whole check, so the request checks run well short of the 200 MB/s that #10 asks for. | [#10](https://github.com/dbabi/agent-gateway/issues/10) |
 
 ### 9. Vendor key
 
