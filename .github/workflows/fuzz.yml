@@ -1,0 +1,76 @@
+# Nightly fuzzing (#11): every fuzz target in the repo fuzzes for 30 minutes in a job of its own. A crash fails its job
+# and uploads the input that crashed it: commit that to the package's testdata/fuzz/<target>/ with the fix, where go
+# test runs it from then on. A target that fuzzes for the whole time with no crash passes. Each job starts from its
+# target's corpus of the last night and saves it again, so the nights add up. A pull request that changes this file
+# fuzzes each target for 1 minute, so the change shows on the PR.
+# Adapted from agentbox .github/workflows/fuzz.yml (Apache-2.0, same owner).
+name: fuzz
+on:
+  schedule:
+    - cron: '41 2 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths: ['.github/workflows/fuzz.yml']
+permissions:
+  contents: read
+defaults:
+  run: {shell: bash} # -eo pipefail: a package that does not build fails the list
+jobs:
+  targets:
+    runs-on: ubuntu-26.04
+    outputs:
+      matrix: ${{ steps.list.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod}
+      # go test -list prints a package's targets, then its ok line: one "<package> <target>" line for each
+      - id: list
+        run: |
+          go test -list '^Fuzz' ./... | awk '/^Fuzz/ { t[n++] = $1; next } /^ok/ { for (i = 0; i < n; i++) print $2, t[i]; n = 0 }' |
+            tee "$RUNNER_TEMP/targets"
+          test -s "$RUNNER_TEMP/targets"
+          echo "matrix=$(jq -Rnc '[inputs | split(" ") | {pkg: .[0], target: .[1]}]' "$RUNNER_TEMP/targets")" >> "$GITHUB_OUTPUT"
+  fuzz:
+    needs: targets
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45 # 30 minutes of fuzzing, a crasher's minimizing, the build and the corpus
+    strategy:
+      fail-fast: false
+      max-parallel: 5 # the plan runs 20 jobs at once: the rest stay free for pull requests
+      matrix:
+        include: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod}
+      - id: corpus
+        env: {PKG: '${{ matrix.pkg }}', TARGET: '${{ matrix.target }}'}
+        run: echo "dir=$(go env GOCACHE)/fuzz/$PKG/$TARGET" >> "$GITHUB_OUTPUT"
+      # each run saves under a new key (a cache entry can't be overwritten); restore takes the newest for this target
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.corpus.outputs.dir }}
+          key: fuzz-${{ matrix.pkg }}-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-${{ matrix.pkg }}-${{ matrix.target }}-
+      # go test exits 1 on a crash and 0 when the time is up with none
+      - name: fuzz
+        env:
+          PKG: ${{ matrix.pkg }}
+          TARGET: ${{ matrix.target }}
+          FUZZTIME: ${{ github.event_name == 'pull_request' && '1m' || '30m' }}
+        run: go test -run='^$' -fuzz="^$TARGET\$" -fuzztime="$FUZZTIME" "$PKG"
+      - if: always() && github.event_name != 'pull_request'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.corpus.outputs.dir }}
+          key: fuzz-${{ matrix.pkg }}-${{ matrix.target }}-${{ github.run_id }}
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-${{ matrix.target }}
+          path: '**/testdata/fuzz/${{ matrix.target }}/'
+          if-no-files-found: ignore

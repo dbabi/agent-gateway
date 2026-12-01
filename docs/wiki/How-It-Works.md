@@ -421,7 +421,7 @@ Two encodings sit between those bytes and what the agent reads.
 | View | Function | What it undoes |
 |---|---|---|
 | JSON-unescaped | `unescapeJSON` | JSON string escapes: `\n`, `\t`, `\r`, `\b`, `\f`, `\"`, `\\`, `\/` and `\uXXXX`, with surrogate pairs joined. An escape such as `\n` or `\u002d` inside a value breaks the raw form of a key. A buffered reply and a request body are decoded once and, while escapes are left, a second time (`unescapedViews`): OpenAI's tool-call arguments are a JSON document inside a JSON string. |
-| SSE-joined | `sseText.feed`, `deltaText` | The split into events. It joins the text of the delta events, as the agent's SDK does: Anthropic's `delta.text`, `delta.partial_json` and `delta.thinking`, OpenAI Responses' string `delta`, and Chat Completions' `choices[].delta.content`, `delta.refusal`, `tool_calls[].function.name` and `.arguments`, and the deprecated `function_call.name` and `.arguments`. It reads the text a start event opens a block with too, since the SDKs start the block's text with it and append the deltas: Anthropic's `content_block_start` and `message_start` content (`text`, `thinking`), and Responses' `response.created` output, `response.output_item.added` item (`arguments`, `content[].text`) and `response.content_part.added` part. A done event, which repeats a whole block, is not read. Each field is read alone and by its exact name, the last of two members with one name counting, as a JavaScript or Python client reads it: a field of another type, such as a number for `choices`, hides no other. |
+| SSE-joined | `sseText.feed`, `deltaText` | The split into events. It joins the text of the delta events, as the agent's SDK does: Anthropic's `delta.text`, `delta.partial_json` and `delta.thinking`, OpenAI Responses' string `delta`, and Chat Completions' `choices[].delta.content`, `delta.refusal`, `tool_calls[].function.arguments` and the deprecated `function_call.arguments`, and each call's `name` in a delta with no arguments text, where OpenAI sends it, at the call's start: the SDKs keep a call's name apart from its arguments, so a name repeated beside each arguments delta would split them. It reads the text a start event opens a block with too, since the SDKs start the block's text with it and append the deltas: Anthropic's `content_block_start` and `message_start` content (`text`, `thinking`), and Responses' `response.created` output, `response.output_item.added` item (`arguments`, `content[].text`) and `response.content_part.added` part. A done event, which repeats a whole block, is not read. Each field is read alone and by its exact name, the last of two members with one name counting, as a JavaScript or Python client reads it: a field of another type, such as a number for `choices`, hides no other. |
 
 The SSE-joined view reads the stream as the SSE spec and the SDKs do, whatever the upstream's framing.
 A line ends at CR, LF or CRLF.
@@ -431,6 +431,8 @@ An event that the two read as different text cuts the stream (`event_lines`): no
 That is a delta line inside a document that has none, or a delta split over lines that are no JSON alone.
 Data that is not one JSON document fails an SDK's parse, so only the line-by-line reading counts there.
 Vendors send one `data:` line per event.
+A line that starts with a BOM cuts the stream too (`event_lines`).
+Claude Code and the TypeScript SDKs drop one BOM at a line's start, and the Python SDKs keep it, so such a line is a `data:` line, or the empty line that ends an event, for one and no field for the other ([results/fuzz/review/](../../results/fuzz/review/)).
 A line, or an event's data, longer than 4 MiB cuts the stream (`event_bytes`): the view could not read it.
 
 Where each check runs:
@@ -447,6 +449,8 @@ Where each check runs:
 The SSE-joined text is checked as the client reads it, which suits text and thinking deltas.
 It is checked decoded once more too, as a tool reads `partial_json` and tool-call arguments, which are JSON.
 That second decode alone would turn a backslash in plain text and the letter after it into one character, so a decoy that starts with `n`, `t`, `r`, `b` or `f` right after a backslash would be missed.
+A tool decodes `partial_json` and arguments once it has joined the deltas, so the second decode reads them joined too: an escape split across two deltas, such as `\u00` at the end of one and `2d` at the start of the next, waits for the next read's text (`unescaper`), and the stream's events wait with it.
+A surrogate pair split so decodes as two U+FFFD, not as its one rune: neither can be part of a key or a canary, which are ASCII.
 
 The events of a stream go out whole, and each is checked, just before it goes out, with its JSON escapes decoded once and twice, as a buffered reply is.
 That covers the events that carry no delta, such as `message_start`, `error` and `response.completed`, which the client's JSON parser decodes too.
@@ -459,7 +463,7 @@ In a stream, bytes wait in the gateway in three cases:
 - The raw matcher holds back a tail that could start the real key.
 - Only whole events go out. The SSE-joined view reads an event only when the empty line that ends it arrives, so the rest of an event waits for it.
   A read that ends inside an event passes none of that event. A client acts on an event only at its end too.
-- While the SSE-joined text, in either of its two forms, ends in what could start the real key, nothing more goes out.
+- While the SSE-joined text, in either of its two forms, ends in what could start the real key, or in an escape still open, nothing more goes out.
   If the next event completes the key, the stream is cut, and the held bytes never reach the agent.
   If it does not, the held bytes go out.
 
@@ -504,14 +508,13 @@ When the vendor has answered, or the agent has gone away before it did, the requ
 | `charset` | The vendor's `Content-Type` named a charset other than `utf-8`, or a buffered body held a NUL byte or was not UTF-8. |
 | `reply_bytes` | The reply passed `caps.max_reply_bytes`. |
 | `event_bytes` | A stream's line, or an event's data, passed 4 MiB, more than the SSE-joined view holds. |
-| `event_lines` | A stream's event has `data:` lines that read as one text joined and as another one by one. |
+| `event_lines` | A stream's event has `data:` lines that read as one text joined and as another one by one, or a line of the stream starts with a BOM. |
 | `upstream_read` | Reading a buffered reply failed. |
 | `upstream_cut` | The vendor's stream broke, so the agent's broke too. |
 | `client_gone` | The agent stopped reading, or went away mid-stream, or before the vendor answered, which cancels the vendor request. That last record has no `status`. An agent that went away before the head went out gets no reply at all: the connection is aborted, since net/http also takes a client that only half-closed, and may still read, for gone. |
 
 | Known limit | Issue |
 |---|---|
-| A JSON escape split across two `partial_json` deltas is not decoded. | [#12](https://github.com/dbabi/agent-gateway/issues/12) |
 | The SSE-joined view joins every delta in the order it comes, as one text. An SDK keeps each content block's, choice's and field's text apart, reads only the events it knows, and of a delta only the field its type names. So a key split across two deltas of one block is whole for the SDK and not for the view when text the SDK keeps apart comes between them: a delta of another block, a `refusal` between `content` deltas, a `thinking` inside a text delta, or an unknown event. Vendors send one block at a time. | none yet |
 
 ## The CONNECT proxy
@@ -735,7 +738,7 @@ A line about an upstream error leaves the error's text out if it holds a secret:
 | [internal/schema/json.go](../../internal/schema/json.go) | The JSON decode, with the depth and value caps | `decodeLimited`, `decoder.str`, `MaxDepth`, `MaxValues` |
 | [internal/gateway/gateway.go](../../internal/gateway/gateway.go) | The request path and the reply relay | `Server.Handler`, `Server.SessionHandler`, `Server.serve`, `readBody`, `requestCanary`, `deny`, `send`, `relay`, `alert`, `wrongSession`, `DefaultCaps` |
 | [internal/gateway/reflect.go](../../internal/gateway/reflect.go) | The reflect matcher for the real key | `newMatcher`, `feed`, `rest`, `contains` |
-| [internal/gateway/views.go](../../internal/gateway/views.go) | The JSON-unescaped and SSE-joined views | `unescapeJSON`, `unescape`, `unescapedViews`, `sseText.feed`, `deltaText` |
+| [internal/gateway/views.go](../../internal/gateway/views.go) | The JSON-unescaped and SSE-joined views | `unescapeJSON`, `unescape`, `unescapedViews`, `unescaper.feed`, `sseText.feed`, `deltaText` |
 | [internal/canary/canary.go](../../internal/canary/canary.go) | Minting canaries, and scanning for them | `Mint`, `Valid`, `New`, `NewSet`, `Set.Hit`, `Set.ResetHex` |
 | [internal/egress/check.go](../../internal/egress/check.go) | Address checks, the check of the box itself, and allowlist entries | `CheckAddr`, `Private4`, `Private6`, `hostCheck`, `ownAddrs`, `ParseDeny`, `ParseEntry` |
 | [internal/egress/dial.go](../../internal/egress/dial.go) | DNS in the process, and pinned dialing | `Dialer.Addrs`, `Dialer.Dial`, `Dialer.Transport` |

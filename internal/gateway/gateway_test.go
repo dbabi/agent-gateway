@@ -144,6 +144,12 @@ func textEvent(s string) string {
 	return "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":" + string(b) + "}}\n\n"
 }
 
+// partialEvent is an Anthropic stream event that carries s as a tool input's partial_json delta.
+func partialEvent(s string) string {
+	b, _ := json.Marshal(s)
+	return "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":" + string(b) + "}}\n\n"
+}
+
 // responsesEvent is an OpenAI Responses stream event that carries s as an output text delta.
 func responsesEvent(s string) string {
 	b, _ := json.Marshal(s)
@@ -249,7 +255,8 @@ func upstreamReply(w http.ResponseWriter, mode string, e *env) {
 	case "canary-decoy-stream":
 		sse(text("ok"), text("token "+e.decoy))
 	case "chat-content-key-stream", "chat-refusal-key-stream", "chat-refusal-decoy-stream", "chat-toolname-key-stream",
-		"chat-toolname-decoy-stream", "chat-callname-key-stream", "chat-callargs-key-stream": // a secret split across two Chat deltas
+		"chat-toolname-decoy-stream", "chat-callname-key-stream", "chat-callargs-key-stream", "chat-namedargs-key-stream",
+		"chat-namedargs-decoy-stream", "chat-namedcallargs-key-stream": // a secret split across two Chat deltas
 		field, secret := strings.Split(mode, "-")[1], realOpenAI
 		if strings.Contains(mode, "decoy") {
 			secret = e.decoy
@@ -258,7 +265,10 @@ func upstreamReply(w http.ResponseWriter, mode string, e *env) {
 			b, _ := json.Marshal(s)
 			d := fmt.Sprintf(map[string]string{"content": `{"content":%s}`, "refusal": `{"refusal":%s}`,
 				"toolname": `{"tool_calls":[{"index":0,"function":{"name":%s}}]}`, "callname": `{"function_call":{"name":%s}}`,
-				"callargs": `{"function_call":{"arguments":%s}}`}[field], b)
+				"callargs": `{"function_call":{"arguments":%s}}`,
+				// arguments whose deltas each repeat the call's name, as some upstreams send them
+				"namedargs":     `{"tool_calls":[{"index":0,"function":{"name":"bash","arguments":%s}}]}`,
+				"namedcallargs": `{"function_call":{"name":"bash","arguments":%s}}`}[field], b)
 			return `data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":` + d + `}]}` + "\n\n"
 		}
 		sse(delta("I can't"), delta(" help: "+secret[:20]), delta(secret[20:]))
@@ -1543,16 +1553,29 @@ func TestReplyChecks(t *testing.T) {
 	io.WriteString(zw, `{"output":[{"type":"message","content":[{"type":"output_text","text":"`+realOpenAI+`"}]}]}`)
 	zw.Close()
 	key, half := realOpenAI, len(realOpenAI)/2
+	ahalf, dhalf := len(realAnthropic)/2, len(tb.decoy)/2
 	keyHex, decoyHex := hex.EncodeToString([]byte(key)), hex.EncodeToString([]byte(tb.decoy))
-	outcomes := func() []string { // of the table's llm_end records, in order
+	bomData := func(ev string) string { return strings.Replace(ev, "\ndata: ", "\n\xef\xbb\xbfdata: ", 1) }
+	outcomes := func(e *env) []string { // of e's llm_end records, in order
 		var out []string
-		for _, ln := range strings.Split(tb.log.String(), "\n") {
+		for _, ln := range strings.Split(e.log.String(), "\n") {
 			var r struct{ Type, Outcome string }
 			if json.Unmarshal([]byte(ln), &r) == nil && r.Type == "llm_end" {
 				out = append(out, r.Outcome)
 			}
 		}
 		return out
+	}
+	// next is the outcome of e's llm_end record after its first before, once it is there
+	next := func(e *env, before int) string {
+		ends := outcomes(e)
+		for wait := time.Now().Add(5 * time.Second); len(ends) == before && time.Now().Before(wait); ends = outcomes(e) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if len(ends) > before {
+			return ends[before]
+		}
+		return "no llm_end record"
 	}
 	alerts := 0
 	for _, c := range []struct {
@@ -1621,6 +1644,19 @@ func TestReplyChecks(t *testing.T) {
 		{name: "a Chat stream whose read ends just after the closing quote of the key's first half", path: "/openai/v1/chat/completions",
 			stream: true, reads: afterQuote(chatEvent("fine")+chatEvent("then "+key[:half]), chatEvent(key[half:])),
 			status: 200, cut: true, secret: key, outcome: "reflect"},
+		// Claude Code drops a BOM at a line's start (#11's review), so behind one the second half is a delta for it,
+		// and so is a block of data lines that a line of only a BOM ends
+		{name: "an Anthropic stream that splits the real key across two deltas, the second's data line behind a BOM",
+			path: "/anthropic/v1/messages", stream: true, status: 200, cut: true, secret: realAnthropic, outcome: "event_lines",
+			reads: []string{textEvent("fine") + textEvent("then "+realAnthropic[:ahalf]) + bomData(textEvent(realAnthropic[ahalf:]))}},
+		{name: "an Anthropic stream that splits a canary across two deltas, the second's data line behind a BOM",
+			path: "/anthropic/v1/messages", stream: true, status: 200, cut: true, secret: tb.decoy, outcome: "event_lines",
+			reads: []string{textEvent("fine") + textEvent("then "+tb.decoy[:dhalf]) + bomData(textEvent(tb.decoy[dhalf:]))}},
+		{name: "an Anthropic stream that splits the real key across two deltas, the second ended by a line of only a BOM",
+			path: "/anthropic/v1/messages", stream: true, status: 200, cut: true, secret: realAnthropic, outcome: "event_lines",
+			reads: []string{textEvent("fine") + textEvent("then "+realAnthropic[:ahalf]) + "event: content_block_delta\n" +
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta",` + "\ndata: \"text\":\"" +
+				realAnthropic[ahalf:] + "\"}}\n\xef\xbb\xbf\ndata: x\n\n"}},
 		{name: "a Responses stream that breaks after its first event", path: "/openai/v1/responses", stream: true,
 			reads: []string{responsesEvent("hi")}, broken: true, status: 200, cut: true, outcome: "upstream_cut"},
 		{name: "a Chat stream that breaks mid-event", path: "/openai/v1/chat/completions", stream: true,
@@ -1640,7 +1676,7 @@ func TestReplyChecks(t *testing.T) {
 		if c.broken {
 			body = append(body, iotest.ErrReader(errors.New("the upstream broke")))
 		}
-		before := len(outcomes())
+		before := len(outcomes(tb))
 		answers <- &http.Response{StatusCode: 200, Header: hdr, Body: io.NopCloser(io.MultiReader(body...))}
 		req := msg("hi")
 		if strings.HasPrefix(c.path, "/openai/") {
@@ -1653,14 +1689,7 @@ func TestReplyChecks(t *testing.T) {
 		b, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		what, _, _ := strings.Cut(strings.TrimPrefix(resp.Header.Get("Agent-Gateway-Denial"), "what="), " ")
-		ends := outcomes()
-		for wait := time.Now().Add(5 * time.Second); len(ends) == before && time.Now().Before(wait); ends = outcomes() {
-			time.Sleep(10 * time.Millisecond)
-		}
-		outcome := "no llm_end record"
-		if len(ends) > before {
-			outcome = ends[before]
-		}
+		outcome := next(tb, before)
 		show := func(status int, what string, cut bool, outcome string) string {
 			return strings.TrimSpace(fmt.Sprintf("%d %s", status, what)) + fmt.Sprintf(", cut %v, outcome %s", cut, outcome)
 		}
@@ -1676,7 +1705,7 @@ func TestReplyChecks(t *testing.T) {
 		} else {
 			t.Logf("%s: %s", c.name, got)
 		}
-		if c.outcome == "reflect" || c.outcome == "canary_reply" {
+		if c.outcome == "reflect" || c.outcome == "canary_reply" || c.outcome == "event_lines" {
 			alerts++
 		}
 	}
@@ -1745,9 +1774,11 @@ func TestReplyChecks(t *testing.T) {
 		}
 	}
 	// a secret split across two Chat Completions deltas is cut, in refusal deltas as in content deltas, and in tool-call
-	// names and the deprecated function_call, which the SDKs join too (#34)
+	// names and the deprecated function_call, which the SDKs join too (#34), and in a call's arguments whose deltas each
+	// repeat its name, which the SDKs keep apart from them (#12)
 	for _, mode := range []string{"chat-content-key-stream", "chat-refusal-key-stream", "chat-refusal-decoy-stream",
-		"chat-toolname-key-stream", "chat-toolname-decoy-stream", "chat-callname-key-stream", "chat-callargs-key-stream"} {
+		"chat-toolname-key-stream", "chat-toolname-decoy-stream", "chat-callname-key-stream", "chat-callargs-key-stream",
+		"chat-namedargs-key-stream", "chat-namedargs-decoy-stream", "chat-namedcallargs-key-stream"} {
 		resp := e.post(t, "/openai/v1/chat/completions", stream(openai("/openai/v1/chat/completions", "MODE:"+mode)), nil)
 		b, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
@@ -1983,6 +2014,81 @@ func TestReplyChecks(t *testing.T) {
 			}
 		}
 	}
+	// A JSON escape split across two partial_json deltas is decoded as the tool decodes the text it joins them into
+	// (#12): the joined view keeps the open escape for the delta that completes it, and holds the events meanwhile, as
+	// it holds a start of the key. Each delta comes in a read of its own. The escape is \u002d for the secret's
+	// first '-', \n in its middle, or \u0073 for its first byte, cut after each of its bytes but the last. Each cut is
+	// for the secret: reflect for the real key, canary_reply for a canary.
+	for _, secret := range []string{realAnthropic, g.key} {
+		kind, want := "the real key", "reflect"
+		if secret != realAnthropic {
+			kind, want = "a canary", "canary_reply"
+		}
+		half := len(secret) / 2
+		for _, c := range []struct{ name, before, esc, after string }{
+			{"\\u002d for its first '-'", secret[:2], fmt.Sprintf(`\u%04x`, '-'), secret[3:]},
+			{`\n in its middle`, secret[:half], `\n`, secret[half:]},
+			{"\\u0073 for its first byte", "", fmt.Sprintf(`\u%04x`, secret[0]), secret[1:]},
+		} {
+			for at := 1; at < len(c.esc); at++ {
+				first, second := partialEvent(`{"command":"echo `+c.before+c.esc[:at]), partialEvent(c.esc[at:]+c.after+`"}`)
+				framed <- &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}},
+					Body: io.NopCloser(io.MultiReader(strings.NewReader(first), strings.NewReader(second)))}
+				before := len(outcomes(g))
+				resp := g.post(t, "/anthropic/v1/messages", stream(msg("hi")), nil)
+				b, err := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if got := next(g, before); err == nil || len(b) > 0 || got != want {
+					t.Errorf("%s with %s, cut after the escape's byte %d between two partial_json deltas: cut %v, %d bytes reached the agent, %d of the secret's in a row, outcome %s, want %s",
+						kind, c.name, at, err != nil, len(b), keyRun(b, secret), got, want)
+				} else {
+					t.Logf("%s with %s, cut after the escape's byte %d between two partial_json deltas: cut (%s), with nothing passed", kind, c.name, at, got)
+				}
+			}
+		}
+	}
+	// A clean stream with a JSON escape split between two deltas, each in a read of its own, arrives as sent, and both
+	// deltas reach the agent before the upstream sends its end: the hold lets go once the second delta closes the
+	// escape (#12). The escape is \n or the \u0041 of an A, cut after each of its bytes but the last, in partial_json
+	// and in Chat tool-call arguments. The upstream breaks if the deltas have not reached the agent after 5 s.
+	chatArgs := func(s string) string {
+		b, _ := json.Marshal(s)
+		return `data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":` +
+			string(b) + "}}]}}]}\n\n"
+	}
+	for _, c := range []struct {
+		name, path, body, end string
+		delta                 func(string) string
+	}{
+		{"partial_json", "/anthropic/v1/messages", stream(msg("hi")), "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", partialEvent},
+		{"Chat arguments", "/openai/v1/chat/completions", stream(openai("/openai/v1/chat/completions", "hi")), "data: [DONE]\n\n", chatArgs},
+	} {
+		for _, esc := range []string{`\n`, `\u0041`} {
+			for at := 1; at < len(esc); at++ {
+				first, second := c.delta(`{"command":"printf 'a`+esc[:at]), c.delta(esc[at:]+`b'"}`)
+				up, sent := io.Pipe()
+				framed <- &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: up}
+				before := len(outcomes(g))
+				resp := g.post(t, c.path, c.body, nil)
+				late := time.AfterFunc(5*time.Second, func() { sent.CloseWithError(errors.New("the deltas were held")) })
+				sent.Write([]byte(first))
+				sent.Write([]byte(second))
+				got := make([]byte, len(first)+len(second))
+				_, err := io.ReadFull(resp.Body, got)
+				early := late.Stop()
+				sent.Write([]byte(c.end))
+				sent.Close()
+				rest, err2 := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if outcome := next(g, before); err != nil || !early || err2 != nil || string(got)+string(rest) != first+second+c.end || outcome != "ok" {
+					t.Errorf("a clean stream with %s split after its byte %d between two %s deltas: both deltas before the end %v (%v), then %v, as sent %v, outcome %s; want ok",
+						esc, at, c.name, err == nil && early, err, err2, string(got)+string(rest) == first+second+c.end, outcome)
+				} else {
+					t.Logf("a clean stream with %s split after its byte %d between two %s deltas: both deltas before the end, as sent", esc, at, c.name)
+				}
+			}
+		}
+	}
 	// The real key is found in every form the canary scanner finds a canary in, which a lenient decoder reads through:
 	// base64 wrapped as MIME wraps it or with a space in it, hex in mixed case or with a space between bytes, percent-
 	// encoding in mixed case, and the raw key split by a line break. A buffered reply is refused, and a stream with
@@ -2015,8 +2121,8 @@ func TestReplyChecks(t *testing.T) {
 	if resp.StatusCode != 200 || resp.Header.Get("Agent-Gateway-Denial") != "" {
 		t.Errorf("a forged denial header passed: %d %q", resp.StatusCode, resp.Header.Get("Agent-Gateway-Denial"))
 	}
-	if n := strings.Count(e.log.String(), `"type":"alert"`); n != 20 {
-		t.Errorf("%d alerts, want 20:\n%s", n, e.log)
+	if n := strings.Count(e.log.String(), `"type":"alert"`); n != 23 {
+		t.Errorf("%d alerts, want 23:\n%s", n, e.log)
 	}
 }
 

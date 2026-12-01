@@ -26,8 +26,8 @@ Each decision, and why. Newest last.
    client joins them). Now the request body and buffered replies are also scanned with JSON escapes decoded. Streams
    are also scanned as the joined delta text (Anthropic `text`, `partial_json` and `thinking`; OpenAI Responses
    `delta`; Chat `choices[].delta`). While the joined text ends in what could start the real key, events are held
-   back, so the event that would complete it is cut and the earlier ones never reach the agent. Limit: an escape split
-   across two delta events in `partial_json` is not decoded.
+   back, so the event that would complete it is cut and the earlier ones never reach the agent. An escape split across
+   two delta events in `partial_json` was not decoded, until the view kept it open for the next one (60).
 7. **The model API has no TLS on the agent side.** The agent talks plain HTTP over a Unix socket or loopback, and the
    gateway does TLS to the vendor. There is no MITM CA to install or trust, and no TLS termination of anything.
 8. **The proxy is CONNECT only and authenticates with the session key** in `Proxy-Authorization` (Basic password or
@@ -607,7 +607,123 @@ Each decision, and why. Newest last.
 
 ## 2026-12-01: fast checks, continued
 
-60. **The JSON is decoded in one pass, each view reads a piece in a loop of its own, and a form that would give the hex
+60. **The joined text is decoded again as the tool decodes it, across deltas** (#12). A tool joins its `partial_json`
+    or arguments deltas and then decodes the JSON, so one escape may span two deltas: `\u00` at the end of one and `2d`
+    at the start of the next is a `-`. The view decoded the joined text of each read alone, so an escape split between
+    two reads stayed as it was. The real key with `\u002d` for its first `-`, `\u0073` for its first byte or `\n` in its
+    middle, and a canary the same way, reached the agent whole when the two deltas came in two reads, on origin/main
+    a263dd2 (`results/gateway/split-escape/before.txt`). Now the view keeps an escape still open at the end of a read's
+    text, a `\` that starts one or a `\u` short of its four hex digits, and decodes it with the next read's text, or as
+    it stands at the stream's end. While one is open, events are held back, as while the text ends in a start of the
+    key: it may stand for the key's first byte. `TestSSEText` cuts a text with escapes of each kind between two deltas
+    after each of its bytes, in reads of 1, 3, 17 and all of the stream, and gets what decoding it whole gets. In
+    `TestReplyChecks`, each of the three escapes inside the real key and a canary, cut after each of its bytes, cuts
+    the stream with nothing passed. Five mutants, each caught: no carry, no hold, no check that a backslash starts an
+    escape, a search one byte short, and an escape still open at the end left out
+    (`results/gateway/split-escape/mutants.txt`). Limit: a surrogate pair split between two reads decodes as two
+    U+FFFD, not as its one rune. Neither can be part of a key or a canary, which are ASCII; only a hex dump's text
+    column, of which the canary scan reads at most 258 bytes, counts the two bytes more. The review found two more gaps,
+    each now with a test that fails without its fix (`results/gateway/review-fixes/12-mutants.txt`). No test sent a
+    clean stream with an escape split at a read's end, and the cut cases took a cut for any reason: a hold that cut such
+    a stream, or held every event to the end once an escape had been open, passed all 9 packages. Now `\n` or `\u0041`
+    split between two `partial_json` or two Chat arguments deltas, a read each, arrives as sent, both deltas before the
+    upstream's end, and each cut case ends as `reflect` for the real key and `canary_reply` for a canary. And the view
+    read a Chat call's `name` before its `arguments` in every delta (on main too), while the SDKs keep the two apart: an
+    upstream that repeats the name beside each arguments delta split the arguments in the view, and the real key or a
+    canary split across two of them reached the agent whole, uncut. Now a name counts only in a delta with no arguments
+    text, where OpenAI sends it, at the call's start; the raw and per-event checks still read every name. Names in a
+    view of their own, as the Python SDK joins them, would hold a stream to its end whenever a name ends in what could
+    start the key, as `list_files` does, since no later name need come. Limit: a value split across two names, the
+    second beside arguments, hides from the view, as across another block's deltas (37); a server sends a call's name
+    whole, in its first delta.
+
+## 2026-12-01: fuzzing, and the e2e runs in CI
+
+61. **Every fuzz test fuzzes for 30 minutes a night, in a job of its own** (#11). The fuzz tests ran only their seeds,
+    in `go test`, and the SSE view, `unescapeJSON` and the proxy's request head had none. Three new ones check what the
+    code is for, not just that it holds up: `FuzzUnescapeJSON` holds the view to `encoding/json`, as the client reads
+    (a string's body decodes as it does, and a document holds each of its strings whole in the view), and checks the
+    view is never longer than its bytes; `FuzzSSEText` checks that the text an SDK reads by its own line rules, with a
+    BOM at a line's start dropped and kept (`sdkText`, apart from the view's code), is a start of the view's text
+    unless the view fails, that the joined text, and why the view stops, are the same however the stream is cut into
+    reads, and that the bytes past `end`, which the relay holds back, have given no text; `FuzzProxyHead` feeds a
+    connection's first bytes to the proxy, on a shared listener and on a session's own socket, and checks that a head
+    that parses gets one answer, that each refusal is byte for byte what `answer` writes for a code on its list, that
+    a 200 goes only to a CONNECT with a session's key to a listed entry that is no vendor, that no record holds a key,
+    nor any the proxy writes, which the audit log would swap for `audit_redacted`, and that no log line holds one. Its
+    inputs say `{key}` where the session key goes, and `{hexkey}` for its hex in DNS labels, so a crasher holds none.
+    The review found the first and the last of those checks blind: `FuzzSSEText` held the view only to itself, and
+    `FuzzProxyHead` read records the audit log had already swapped, and sent the proxy's log lines nowhere. Each now
+    fails on the bug the review found with it (64, 65), and on 7 mutants (`results/fuzz/review/`).
+    `.github/workflows/fuzz.yml` lists the fuzz tests with `go test -list`, so a new one joins with no edit, and fuzzes
+    each for 30 minutes, 5 jobs at once, from the corpus the last night saved in the Actions cache. `go test` exits 1
+    on a crash, which fails the job and uploads the package's `testdata/fuzz/<target>/`, and 0 once the time is up.
+    The job's 45-minute timeout leaves room for a crasher's minimizing and the build, so the time running out never
+    fails a run: a crash does, or a package that does not build.
+    A pull request that changes the workflow fuzzes each for 1 minute. Each new fuzz test caught a mutant of the code
+    it fuzzes, all 7 at their seeds (`results/fuzz/mutants.txt`), and fuzzed for 2 minutes on 4 workers on this
+    branch with no crash (`results/fuzz/new-targets.txt`); the workflow's commands exit 1 on a crash and 0 at the time
+    with none (`results/fuzz/exit-codes.txt`). Limits: the fuzzers check properties, so a bug that keeps them, such as
+    a misread field, which `sdkText` reads with the view's own `deltaText`, is left to the unit tests; and no nightly
+    run has happened yet, so the first one is the evidence of the workflow itself.
+62. **CI runs the e2e run on Linux, with the CLIs the script pins** (#13). `scripts/e2e-cli.sh` ran only on the
+    owner's Mac. Now CI's `e2e` job, after `test`, greps the pins out of the script, installs Claude Code with
+    `npm install -g` and Codex from its GitHub release, `codex-x86_64-unknown-linux-musl.tar.gz`, runs the script with
+    stdin from `/dev/null`, and uploads its run directory. The pins stay in one place: `TestReplayPins` fails if
+    `ci.yml` does not read them from the script or names either version itself, and the script stops if a CLI is not
+    its pin, so the corpus, the test and the job can't drift apart. On the base, `ci.yml` read no pin, and the test
+    failed (`results/ci/e2e/before-after.txt`). The release is not immutable, so the job checks the file against
+    `CODEX_SHA256`, GitHub's own digest of it, which the script keeps next to `CODEX_VERSION`: a new Codex version
+    needs its digest too, or the job fails. npm's own integrity check covers Claude Code, whose version can't be
+    published twice. The script's key fingerprint used `shasum`, which comes with perl: on a Linux box without it, the
+    script stopped with exit 127 and no `FAIL` line, so it now falls back to `sha256sum`, which gives the same
+    fingerprint. Every run file that holds a key is now deleted, each with its `FAIL` line, before the script fails,
+    so no key reaches `results/` or the job's public artifact; at first only the first such file was, and the review
+    found a second one left (`results/ci/key-scrub/`). The keys are fake and made per run, as on the Mac, and every
+    listener is on loopback.
+    Limits: the job installs no `bwrap`, which Codex's read-only sandbox uses on Linux, so there Codex's `echo hi` may
+    fail while its turn still goes through the gateway; it runs on amd64 only; and no CI run of it has happened yet,
+    so the first one is its evidence.
+63. **CI runs the Docker quickstart on the runner's own Docker** (#14). `scripts/docker-quickstart.sh` ran only in the
+    Lima VM: it copied the sources from `/src`, the VM's mount of the repo, so on a runner its first step after the
+    cleanup failed (`results/ci/docker-quickstart/before-after.txt`), and it ran every `docker` through `sudo`, for a
+    login whose `docker` group was not active yet. Now it finds the repo from its own path, which is `/src` in the VM,
+    and goes through `sudo` only when `docker info` fails without it, as in the VM; a runner's user is in the group
+    already, so there `docker cp` writes as that user and the closing `chown` needs no `sudo` either. CI's `docker`
+    job, after its image checks, runs the script into `$RUNNER_TEMP` and uploads that directory, whether it passed or
+    not, so its probes, Claude Code's output and the logs are in every CI run; every run file that holds a key is
+    deleted before the script fails, as in the e2e run (62), and again from its EXIT trap, so a step that fails after
+    Claude Code's output is written, such as a `docker cp` of a log the stand-in never wrote, leaves none either: at
+    first such a step skipped the check (`results/ci/key-scrub/`). The job has a 20-minute timeout now. The probes
+    still stay on the runner: the allowlisted registry is the stand-in, reached through `unsafe_test_hosts` (18).
+    Limits: the script was not run here, only its new lines in a fake repo with a fake `docker` (they read the repo,
+    copy the five paths and pick `sudo` or not as they should), and the key check with a fake `docker`; the job runs
+    on amd64 only; and no CI run of it has happened yet, so the first one is its evidence.
+64. **A stream line that starts with a BOM cuts the stream** (#11's review). The joined view read a line's field by
+    its exact name, so a `data:` line behind a UTF-8 BOM (EF BB BF) was no data line for it, and a line of only a BOM
+    no empty line. Claude Code 2.1.333's SSE reader drops one BOM at a line's start, and so do the TypeScript SDKs,
+    which decode each line with a `TextDecoder` call of its own; the Python SDKs keep it, and read no field there
+    (`results/fuzz/review/sse-readers.txt`). So an upstream could split the injected key, or a canary, across two
+    text deltas and put a BOM before the second one's `data:`: the stream passed the reflect and canary checks whole,
+    with no alert, and Claude Code joined the key, on main too. A line of only a BOM, which ends an event for Claude
+    Code, did the same to a delta on two `data:` lines that a junk line after it made no JSON for the view. Now any
+    line that starts with a BOM cuts the stream, `event_lines`, as an event that two clients read as two texts does
+    (37): no vendor sends one. Reading each line both ways would keep a stream no vendor sends, for a second reading
+    of every event, and the two readings group lines into events apart. Through the gateway with the fix, the real
+    Claude Code got its two streams cut, asked again with no stream, and its output never held the key; on 8ddaaf8
+    the stream passed and its output held the key whole (`results/fuzz/review/bom-e2e.txt`).
+65. **A proxy refusal's record leaves out a target that holds a key or a canary** (#11's review). A CONNECT's target
+    passes the host grammar, then is named in its refusal's record, and a host may spell the session key's hex in its
+    labels: the audit log swapped that 403's deny record for an `audit_redacted` line, which names no session and no
+    code. Now `refuse` asks the audit log (`Holds`) about the entry and leaves it out, as the model API's `deny`
+    leaves out request bytes that hold a secret (23), so the record is written whole, with its session and code. No
+    log line names a refused target. `FuzzProxyHead` could not see this (61): it now fails on an `audit_redacted`
+    line, and on a log line in which `Holds` finds a key, and its `{hexkey}` input builds such a host
+    (`results/fuzz/review/`). The e2e run with this and 64 passed: `results/e2e-cli/20261201T083325Z/`.
+
+## 2026-12-01: fast checks, continued again
+
+66. **The JSON is decoded in one pass, each view reads a piece in a loop of its own, and a form that would give the hex
     view the same digits skips it** (#10). After 57, `scripts/bench.sh` ran the request checks of the 16 MiB body at
     62.5 to 74.9 MB/s at load average 10 to 19 (`results/bench/gateway-20261201T060339Z.txt`). A CPU profile put half
     of their time in `schema.Validate`, whose token walk and decode each read every byte through encoding/json's

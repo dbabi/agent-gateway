@@ -119,17 +119,61 @@ func hex4(b []byte) (rune, int) {
 	return r, 4
 }
 
+// unescaper decodes text that comes in pieces as unescapeJSON decodes the whole, as a tool decodes the partial_json or
+// arguments deltas it joins (#12): an escape split between two pieces, such as a "\u00" at the end of one and "2d" at
+// the start of the next, waits in open for the next piece. A surrogate pair split between two decodes as two U+FFFD,
+// not as its one rune: neither can be part of a key or a canary, which are ASCII.
+type unescaper struct{ open []byte }
+
+// feed is b, after the open escape, decoded but for an escape at its end that more bytes could still complete, which
+// it keeps in open. With last, no more bytes come, and an escape left open is decoded as it stands.
+func (u *unescaper) feed(b []byte, last bool) []byte {
+	if len(u.open) > 0 {
+		b = append(u.open, b...)
+	}
+	i := len(b)
+	if !last {
+		i = openEscape(b)
+	}
+	u.open = bytes.Clone(b[i:])
+	return unescapeJSON(b[:i])
+}
+
+// openEscape is where b ends in an escape that more bytes could still complete: a "\" that starts one, or a "\u" with
+// fewer than four hex digits. It is len(b) if b ends in none.
+func openEscape(b []byte) int {
+	from := max(0, len(b)-5) // the longest: "\u" and three hex digits
+	i := bytes.LastIndexByte(b[from:], '\\')
+	if i < 0 {
+		return len(b)
+	}
+	i += from
+	if r := b[i+1:]; len(r) > 0 && (r[0] != 'u' || len(bytes.Trim(r[1:], "0123456789abcdefABCDEF")) > 0) {
+		return len(b) // a whole escape, such as \n, or a \u that a byte other than a hex digit ends
+	}
+	j := i
+	for j > 0 && b[j-1] == '\\' {
+		j--
+	}
+	if (i-j)%2 == 1 { // b[i] is the second byte of a \\
+		return len(b)
+	}
+	return i
+}
+
 // maxLine bounds what sseText holds while it waits for an event's end: the line it reads and the event's data so
 // far. Past it, feed fails (event_bytes), and the stream is cut: the view could not read the event.
 const maxLine = 4 << 20
 
 // sseText is the text a client assembles from an SSE stream's delta events: Anthropic's delta.text, partial_json and
-// thinking, OpenAI Responses' delta strings, and Chat Completions' choices[].delta content, refusal, and the name
-// and arguments of each tool call and of the deprecated function_call, each block's after the text its start event
-// carries. It reads the stream as the SSE spec and the SDKs do, whatever the upstream's framing: a line ends at CR,
-// LF or CRLF, and an event's data lines are joined with LF and parsed at the empty line that ends it. A client that
-// parses each data line alone reads them too, so an event whose data lines the two read as different text fails
-// (event_lines): no one text is what both read.
+// thinking, OpenAI Responses' delta strings, and Chat Completions' choices[].delta content, refusal, and the arguments
+// of each tool call and of the deprecated function_call, and their names where no arguments come beside them, each
+// block's after the text its start event carries. It reads the stream as the SSE spec and the SDKs do, whatever the
+// upstream's framing: a line ends at CR, LF or CRLF, and an event's data lines are joined with LF and parsed at the
+// empty line that ends it. A client that parses each data line alone reads them too, so an event whose data lines the
+// two read as different text fails (event_lines): no one text is what both read. So does a line that starts with a
+// BOM: Claude Code's reader and the TypeScript SDKs' drop one there, and the Python SDKs' keep it, so the line is a
+// data line, or an event's end, for one and no field for the other.
 type sseText struct {
 	line  []byte // the line being read
 	data  []byte // the event's data lines so far, each ended by LF
@@ -140,8 +184,9 @@ type sseText struct {
 }
 
 // feed takes raw stream bytes and returns the delta text of the events they complete, or why it can't read on: what
-// it holds passed maxLine (event_bytes), or an event's data lines read as two texts (event_lines). Only the new bytes
-// are searched for a line end, so a line open across many reads is not searched again on each (#31).
+// it holds passed maxLine (event_bytes), or an event's data lines, or a line behind a BOM, read as two texts
+// (event_lines). Only the new bytes are searched for a line end, so a line open across many reads is not searched
+// again on each (#31).
 func (s *sseText) feed(b []byte) ([]byte, string) {
 	var out []byte
 	for len(b) > 0 {
@@ -183,6 +228,9 @@ func (s *sseText) feed(b []byte) ([]byte, string) {
 func (s *sseText) endLine() ([]byte, string) {
 	line := s.line
 	s.line = s.line[:0]
+	if bytes.HasPrefix(line, []byte("\xef\xbb\xbf")) { // no vendor sends a BOM, so any line behind one fails
+		return nil, "event_lines"
+	}
 	if len(line) == 0 {
 		s.end = s.n
 		return s.dispatch()
@@ -228,6 +276,15 @@ func deltaText(data []byte) []byte {
 			out = append(out, str(o[n])...)
 		}
 	}
+	// a call's name counts only in a delta with no arguments text, where OpenAI sends it, at the call's start: the
+	// SDKs keep the name apart from the arguments, so one an upstream repeats beside each arguments delta would split
+	// them in the text (#12). The raw and per-event checks still read every name.
+	call := func(o map[string]json.RawMessage) {
+		if str(o["arguments"]) == "" {
+			add(o, "name")
+		}
+		add(o, "arguments")
+	}
 	out = append(out, str(ev["delta"])...)                       // OpenAI Responses
 	add(object(ev["delta"]), "text", "partial_json", "thinking") // Anthropic
 	for _, c := range array(ev["choices"]) {                     // Chat Completions
@@ -235,9 +292,9 @@ func deltaText(data []byte) []byte {
 		add(d, "content", "refusal") // the SDKs join refusal into message.refusal, as content into message.content
 		// a tool call's function, and the deprecated function_call: the SDKs join their arguments across deltas,
 		// and the Python SDK their names too
-		add(object(d["function_call"]), "name", "arguments")
+		call(object(d["function_call"]))
 		for _, t := range array(d["tool_calls"]) {
-			add(object(object(t)["function"]), "name", "arguments")
+			call(object(object(t)["function"]))
 		}
 	}
 	// the SDKs start a block's text with the one its start event carries, and append the block's deltas to it. Only
