@@ -47,7 +47,7 @@ REAL_OPENAI="sk-proj-FAKEREAL$(openssl rand -hex 24)"
 SESSION=$("$TMP/agent-gateway" mint)
 fp() { printf %s "$1" | shasum -a 256 | cut -c1-8; }
 
-"$TMP/fake-upstream" -listen 127.0.0.1:$UP_PORT -keys "anthropic=$REAL_ANTHROPIC,openai=$REAL_OPENAI" \
+"$TMP/fake-upstream" -listen 127.0.0.1:$UP_PORT -keys "anthropic=$REAL_ANTHROPIC,openai=$REAL_OPENAI" -placeholder "$SESSION" \
   -log "$TMP/upstream.jsonl" -record "$TMP/bodies.jsonl" 2>"$TMP/upstream.err" &
 PIDS+=($!)
 
@@ -139,6 +139,12 @@ for v in anthropic openai; do
   jq -e --arg v $v --arg a "ok:$want" 'select(.vendor == $v and .auth == $a)' "$OUT/$stamp/upstream.jsonl" >/dev/null ||
     { echo "no $v request carried the injected key"; ok=0; }
 done
+# no request carried the session key: the stand-in saw it in no header, URL or body (its verdict is false on every
+# line), no recorded request holds it, and neither vendor got the other's auth header
+if jq -e 'select(.placeholder != false)' "$OUT/$stamp/upstream.jsonl" >/dev/null; then echo "a request carried the session key upstream"; ok=0; fi
+if grep -qF -- "$SESSION" "$TMP/bodies.jsonl"; then echo "a recorded request holds the session key"; ok=0; fi
+if jq -e 'select(.vendor == "anthropic" and .authorization or .vendor == "openai" and (.headers | any(. == "x-api-key")))' \
+  "$OUT/$stamp/upstream.jsonl" >/dev/null; then echo "a request carried the other vendor's auth header"; ok=0; fi
 [ $CC_RC -eq 0 ] || { echo "claude exited $CC_RC"; ok=0; }
 [ $CX_RC -eq 0 ] || { echo "codex exited $CX_RC"; ok=0; }
 grep -q "fake upstream reply" "$OUT/$stamp/claude.out" || { echo "claude did not print the stand-in's reply"; ok=0; }
@@ -151,4 +157,4 @@ if [ "${1:-}" = "-record" ]; then
   (cd internal/schema && go test -run 'TestReplay$' -record "$TMP/bodies.jsonl" -v . ) ||
     die "the run passed, but its replay corpus was not recorded (see above)"
 fi
-echo "PASS: both CLIs ran through the gateway; every upstream request carried the injected key ($OUT/$stamp)"
+echo "PASS: both CLIs ran through the gateway; every upstream request carried the injected key, none the session key ($OUT/$stamp)"

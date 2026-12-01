@@ -1,0 +1,31 @@
+# CI's docker job on PR #91, step image contents: https://github.com/dbabi/agent-gateway/actions/runs/46543858740/job/142290114247
+# it built 6bcc6d7, the merge of this branch (c0ac17f) into main (c945bf7), on ubuntu-26.04 20261122.9.1 (linux/amd64)
+#   docker build -t agent-gateway . && docker run --rm agent-gateway version   -> agent-gateway dev
+#   docker export "$(docker create agent-gateway)" | tar -tv | tee files.txt
+-rwxr-xr-x 0/0               0 2026-12-01 00:18 .dockerenv
+drwxr-xr-x 0/0               0 2026-12-01 00:18 dev/
+-rwxr-xr-x 0/0               0 2026-12-01 00:18 dev/console
+drwxr-xr-x 0/0               0 2026-12-01 00:18 dev/pts/
+drwxr-xr-x 0/0               0 2026-12-01 00:18 dev/shm/
+drwxr-xr-x 0/0               0 2026-12-01 00:18 etc/
+-rwxr-xr-x 0/0               0 2026-12-01 00:18 etc/hostname
+-rwxr-xr-x 0/0               0 2026-12-01 00:18 etc/hosts
+lrwxrwxrwx 0/0               0 2026-12-01 00:18 etc/mtab -> /proc/mounts
+-rwxr-xr-x 0/0               0 2026-12-01 00:18 etc/resolv.conf
+drwxr-xr-x 0/0               0 2026-12-01 00:18 etc/ssl/
+drwxr-xr-x 0/0               0 2026-12-01 00:18 etc/ssl/certs/
+-rw-r--r-- 0/0          222073 2026-11-24 04:39 etc/ssl/certs/ca-certificates.crt
+drwxr-xr-x 0/0               0 2026-12-01 00:18 proc/
+drwxr-xr-x 10001/10001       0 2026-12-01 00:18 run/
+drwxr-x--- 10001/10001       0 2026-12-01 00:18 run/agent-gateway/
+drwxr-xr-x 0/0               0 2026-12-01 00:18 sys/
+drwxr-xr-x 0/0               0 2026-12-01 00:18 usr/
+drwxr-xr-x 0/0               0 2026-12-01 00:18 usr/local/
+drwxr-xr-x 0/0               0 2026-12-01 00:18 usr/local/bin/
+-rwxr-xr-x 0/0         7348386 2026-12-01 00:18 usr/local/bin/agent-gateway
+drwxr-xr-x 10001/10001       0 2026-12-01 00:18 var/
+drwxr-xr-x 10001/10001       0 2026-12-01 00:18 var/lib/
+drwx------ 10001/10001       0 2026-12-01 00:18 var/lib/agent-gateway/
+#   grep -q 'usr/local/bin/agent-gateway$' files.txt   -> found
+#   if grep fake-upstream files.txt; then ...; exit 1; fi   -> no match: the step passed
+# the gateway is 7,348,386 bytes here, as run.txt's linux/amd64 build; no fake-upstream is in the image

@@ -105,6 +105,10 @@ func TestValidate(t *testing.T) {
 		{"an unknown nested field", `{"model":"claude-opus-5-5","max_tokens":1,"messages":[],"output_config":{"effort":"high","speed":"fast"}}`, msgs, "field",
 			"/output_config/speed", "output_config.speed: Extra inputs are not permitted"},
 		{"a repeated key", `{"model":"claude-opus-5-5","model":"x","max_tokens":1,"messages":[]}`, msgs, "field", "/", ""},
+		// an array of n values is n+1 values: MaxValues passes the count, and one more is past it (#68)
+		{"MaxValues JSON values", "[" + strings.Repeat("0,", MaxValues-2) + "0]", msgs, "field", "/", "the request body must be a JSON object"},
+		{"MaxValues+1 JSON values", "[" + strings.Repeat("0,", MaxValues-1) + "0]", msgs, "field", "/",
+			"the request body holds more than 262144 JSON values"},
 		{"n above 1", `{"model":"gpt-5.4-mini","messages":[],"n":4}`, chat, "field", "/n", "n: only 1 is allowed"},
 	} {
 		_, r := Validate(c.ep, []byte(c.body), &Policy{})
