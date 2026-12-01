@@ -1,0 +1,27 @@
+# The merge of origin/main e0b8adc (#101) into issue-58-gateway-low 79e1207, before its commit.
+# go1.26.11 darwin/arm64, load averages 13.42 17.07 18.30 at the start.
+
+# scripts/check.sh > out 2>&1; echo $?   (exit 0; no pipe, so the exit status is the script's)
+gofmt: ok
+go vet: ok
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	7.436s
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.390s
+ok  	github.com/dbabi/agent-gateway/internal/audit	1.767s
+ok  	github.com/dbabi/agent-gateway/internal/canary	2.647s
+ok  	github.com/dbabi/agent-gateway/internal/config	1.829s
+ok  	github.com/dbabi/agent-gateway/internal/egress	11.214s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	25.053s
+ok  	github.com/dbabi/agent-gateway/internal/schema	6.440s
+ok  	github.com/dbabi/agent-gateway/internal/session	2.284s
+shellcheck: ok
+
+# GOPROXY=file://$(go env GOMODCACHE)/cache/download go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+# exit 0, no output
+# GOOS=linux staticcheck ./...   (the same v0.8.2, go installed from the module cache into a temp GOBIN; staticcheck 2026.2.2 (0.8.2))
+# exit 0, no output
+# GOOS=linux go vet ./...
+# exit 0, no output
+
+# go test -list . ./...   (darwin)
+# 114 top-level tests, 5 fuzz tests and 6 benchmarks, in 9 packages; TestPeerUID (peer_linux_test.go) makes 115 on Linux.
+# The Test, Fuzz and Benchmark funcs are the union of both sides': every one of either side is here, and no other.

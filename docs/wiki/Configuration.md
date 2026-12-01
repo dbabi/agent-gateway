@@ -18,6 +18,7 @@ This page lists every field, with its type, its default and the check that refus
 | Changing the config while the gateway runs | Not built. A change takes effect at the next start. Reload on `SIGHUP` is planned ([#17](https://github.com/dbabi/agent-gateway/issues/17)). |
 | A policy per session | Not built. One policy applies to every session. Planned ([#16](https://github.com/dbabi/agent-gateway/issues/16)). |
 | Sessions added while the gateway runs, with a time limit | Built, on Linux: the [admin socket](#the-admin-socket) adds, revokes and lists sessions, each with an optional TTL ([#15](https://github.com/dbabi/agent-gateway/issues/15)). Added sessions live in memory only. |
+| Sockets of each added session's own, which take only its key | Built, on Linux: with [`session_dir`](#session-sockets-session_dir-and-relay_uids), each session the admin socket adds gets its own `gw.sock` and `proxy.sock` ([#82](https://github.com/dbabi/agent-gateway/issues/82)). |
 
 ## Write and check a config
 
@@ -58,14 +59,14 @@ Run the steps below in that directory, on the machine that will run the gateway.
    ```
 
 [Getting Started](Getting-Started.md) then points Claude Code and Codex at the gateway, and adds the proxy.
-The [README](../../README.md#config) shows a config with every top-level field except `deny_prefixes` and `unsafe_test_hosts`. It shows only some of the fields inside them.
+The [README](../../README.md#config) shows a config with every top-level field except `deny_prefixes`, `unsafe_test_hosts` and the four of the admin socket and the session sockets (`admin_listen`, `admin_uids`, `session_dir` and `relay_uids`), which a paragraph under it names. It shows only some of the fields inside them.
 [examples/docker/gw.json](../../examples/docker/gw.json) is the config the Docker quickstart uses.
 
 ### What `check` tells you
 
 - It reads every `key_file`, and every `key_env` variable from its own environment. Run it with the environment `serve` will have.
 - On the first error, it prints one line, such as `agent-gateway: config: audit_log is required`, and exits with status 1.
-- A line with `WARNING` marks a setting that is allowed but risky: an upstream with no key, `unsafe_test_hosts`, or `proxy.require_session: false`. `serve` prints the same warnings at every start.
+- A line with `WARNING` marks a setting that is allowed but risky: an upstream with no key, `unsafe_test_hosts`, `proxy.require_session: false`, or `session_dir` with `listen` or `proxy_listen`. `serve` prints the same warnings at every start.
 - It does not open the audit log or bind the listeners. A missing directory or a port in use shows up only at `serve`.
 
 A value of the wrong JSON type is refused, for example `config: json: cannot unmarshal number into Go struct field File.socket_mode of type string`.
@@ -87,6 +88,8 @@ Open bug: this check misses a stray `}` or `]` after the object, and anything th
 | `sessions` | list of objects | none: at least one is required, unless `admin_listen` is set | Each agent session's key and canaries |
 | `admin_listen` | string | `""`: no admin socket | The [admin socket](#the-admin-socket), `unix:/path`, which adds, revokes and lists sessions at run time |
 | `admin_uids` | list of numbers | none: at least one is required with `admin_listen` | The uids that may use the admin socket |
+| `session_dir` | string | `""`: no session sockets | Where each session the admin socket adds gets [its own two sockets](#session-sockets-session_dir-and-relay_uids), which take only its key |
+| `relay_uids` | list of numbers | none: at least one is required with `session_dir` | The uids that may connect to a session socket |
 | `policy` | object | everything closed | What a request may use beyond the closed schemas |
 | `caps` | object | see [caps](#caps) | Size, time and connection caps |
 | `proxy` | object | `{"allow": [], "require_session": true}` | The proxy's allowlist, and whether a CONNECT needs a session key |
@@ -293,7 +296,7 @@ warmpool registers one session per microVM on it.
 | `admin_listen` is `unix:` and an absolute path | `config: admin_listen: "127.0.0.1:18122": want unix:/path: the admin socket checks its peer's uid, which only a Unix socket has`, or `config: admin_listen: "unix:admin.sock": a Unix socket needs an absolute path` |
 | `admin_uids` lists at least one uid. There is no default, so a missing list fails closed. | `config: admin_uids: at least one uid is required with admin_listen` |
 | No entry in `listen` or `proxy_listen` is the admin socket's path, compared as [listeners](#listeners-listen-and-proxy_listen) are. Two listeners can't bind one socket. | `config: listen: "unix:/run/agent-gateway/admin.sock": /run/agent-gateway/admin.sock is already a listener` |
-| Each uid is a number from 0 to 4294967295 | `config: json: cannot unmarshal number -1 into File.admin_uids.0 of type uint32` |
+| Each uid is a number from 0 to 4294967295 | `config: json: cannot unmarshal number -1 into Go struct field File.admin_uids of type uint32` |
 
 - With `admin_listen` set, `listen` and `sessions` may be empty. `check` then adds `, an admin socket` to its line: `config ok: 0 listeners, 0 proxy listeners, 0 proxy entries, an admin socket`.
 - The socket is always mode 0600, whatever `socket_mode` says: a group that may use the model API may not add sessions. `serve` binds it after the other listeners, with the same checks for a file already at the path, and removes it when it stops.
@@ -308,8 +311,8 @@ Every reply has `"ok"`. An error reply also has `"error"`, which names a session
 
 | Request | Reply |
 |---|---|
-| `{"op":"hello"}` | `{"features":["admin","body_shares","own_addrs"],"ok":true,"proto":1,"test_hosts":0,"version":"dev"}`. `features` lists what this gateway offers: the admin socket, a share of the body slots for each session (#29) and the refusal of the box's own addresses (#83). `test_hosts` counts the `unsafe_test_hosts` names, so a caller can refuse a test gateway. |
-| `{"op":"session.add","name":"wp-0123456789ab","key":"<key>","canaries":[],"ttl_s":0}` | `{"ok":true}`. `canaries` and `ttl_s` may be left out. The same name with the same key and canaries again gets `{"ok":true}` too, and changes nothing, its expiry included. |
+| `{"op":"hello"}` | `{"features":["admin","body_shares","own_addrs"],"ok":true,"proto":1,"test_hosts":0,"version":"dev"}`. `features` lists what this gateway offers: the admin socket, a share of the body slots for each session (#29) and the refusal of the box's own addresses (#83), and last `session_sockets` (#82) when `session_dir` is set. `test_hosts` counts the `unsafe_test_hosts` names, so a caller can refuse a test gateway. |
+| `{"op":"session.add","name":"wp-0123456789ab","key":"<key>","canaries":[],"ttl_s":0}` | `{"ok":true}`. `canaries` and `ttl_s` may be left out. The same name with the same key and canaries again gets `{"ok":true}` too, and changes nothing, its expiry included. With `session_dir`, the ack comes once the session's two [sockets](#session-sockets-session_dir-and-relay_uids) listen. |
 | `{"op":"session.revoke","name":"wp-0123456789ab"}` | `{"ok":true}`, also for a name that is unknown or already ended |
 | `{"op":"session.list"}` | `{"ok":true,"sessions":[{"expires":"2026-12-01T00:00:00.000Z","name":"t-1"},{"name":"wp-0123456789ab"}]}`: the live sessions the admin socket added, sorted by name, with `expires` only for one with a TTL. Never a key, a canary or an ended session. `[]` when there are none. |
 
@@ -327,12 +330,13 @@ The caller picks the key. warmpool mints its own in the same shape as `agent-gat
 | `session wp-1: value 1 is used twice` | The value is used twice in the request, or a live session or a tomb holds it (see below) |
 | `session wp-1: value 0 is a real upstream key` | The value is an upstream's real key |
 | `session cfg is in the config file` | A revoke of a config session |
+| `session wp-1: its sockets: <error>` | With `session_dir`, the add could not make the session's sockets: the error names a path, never a value. The session stays added, and the same add again tries again. |
 
 ### TTL, revoke and tombs
 
 - `ttl_s` 0 means no expiry, for a caller that revokes. Otherwise the session ends `ttl_s` seconds after its add.
-- A key is refused from the moment its session is revoked, or its TTL runs out. It then gets what an unknown key gets: 401 `session` on the model API, 407 `proxy_auth` on the proxy, with the record those write.
-- Requests and tunnels already in flight run to their end.
+- A key is refused from the moment its session is revoked, or its TTL runs out. It then gets what an unknown key gets: 401 `session` on the model API, 407 `proxy_auth` on the proxy, with the record those write. On another session's own socket, it gets 403 `wrong_session` while its tomb lasts.
+- On a shared listener, requests and tunnels already in flight run to their end. On the session's own sockets, the revoke, or the sweep after its TTL, cuts them.
 - Once a second, a sweep ends each session whose TTL ran out, with a `session_expire` record.
 - An ended session leaves a tomb for an hour. While it lasts, its key and canaries stay forbidden in the audit log, and no new session may use them (`is used twice`). Its name is free at once.
 - At most 128 tombs are kept: past that, the oldest goes first. Each forbidden value costs every audit record about 3.5 µs ([results/audit/forbid-count/bench.txt](../../results/audit/forbid-count/bench.txt)).
@@ -359,6 +363,59 @@ printf '%s\n' '{"op":"hello"}' "{\"op\":\"session.add\",\"name\":\"agent-2\",\"k
 ```
 
 Each line gets its reply line. `agent-2` can then use `$KEY` for an hour.
+
+## Session sockets: `session_dir` and `relay_uids`
+
+With `session_dir`, each session the [admin socket](#the-admin-socket) adds gets two sockets of its own, which take only its key ([#82](https://github.com/dbabi/agent-gateway/issues/82)).
+warmpool's relay dials them for each microVM. So a key copied into another microVM, as in a saved template, works on no socket but its own session's.
+
+```json
+"admin_listen": "unix:/run/agent-gateway/admin.sock",
+"admin_uids": [0],
+"session_dir": "/run/agent-gateway/s",
+"relay_uids": [0]
+```
+
+| Rule | Error |
+|---|---|
+| `session_dir` needs `admin_listen`: only a session added there gets sockets | `config: session_dir: needs admin_listen: only a session added there gets sockets` |
+| `session_dir` is a clean absolute path | `config: session_dir: "run/s": want a clean absolute path`. `/run/s/` and `/run//s` get it too. |
+| `session_dir` is at most 43 bytes, so `<session_dir>/<name>/proxy.sock`, with a name of 48 bytes, fits a socket path on macOS: 103 bytes. Linux allows 107. | `config: session_dir: "/run/...": at most 43 bytes, so <session_dir>/<name>/proxy.sock fits a Unix socket path` |
+| `relay_uids` lists at least one uid. There is no default, so a missing list fails closed. | `config: relay_uids: at least one uid is required with session_dir` |
+| `relay_uids` only with `session_dir` | `config: relay_uids: only with session_dir` |
+| Each uid is a number from 0 to 4294967295 | `config: json: cannot unmarshal number -1 into Go struct field File.relay_uids of type uint32` |
+
+- With `listen` or `proxy_listen` set too, `check` and `serve` warn: `WARNING session_dir with listen or proxy_listen: a session added over the admin socket is also taken on those listeners, by its key alone`. warmpool sets neither.
+- `serve` makes `session_dir`, mode 0700, if it is missing. Its parent must exist. It and each session's dir in it must be a dir, not a symlink, owned by the gateway's uid, with no bits for its group or others. If not, `serve` stops, or the add fails, with `<dir>: want a dir, not a symlink, owned by this uid, mode 0700`.
+- So only root and the gateway's own uid can reach a session socket. A uid in `relay_uids` that is neither can't connect.
+- `hello` lists `session_sockets` in `features`.
+
+### What a session's sockets do
+
+- `session.add` makes `<session_dir>/<name>/`, mode 0700, then `gw.sock` and `proxy.sock` in it, mode 0600 whatever `socket_mode` says, made under umask 0177. It acks only once both listen, so a dial after the ack is taken.
+- A dir that a crash left is used again, and so is a stale socket in it. A repeated add of the same session changes nothing.
+- `gw.sock` serves the model API and `proxy.sock` the CONNECT proxy, with the shared listeners' checks.
+- Each serves one request per connection. Every reply on `gw.sock` has `Connection: close`. So each request costs the relay a new connection, and its rate of new connections bounds the requests and refusals too.
+- Each connection's peer uid comes from `SO_PEERCRED`, on Linux only: elsewhere every peer is refused. A peer whose uid is not in `relay_uids` gets its connection closed, with no byte back. The gateway logs `<socket>: refused peer uid 1000 (want one of [0])`, or `<socket>: refused a peer: <error>` when the uid can't be read.
+
+A request must carry the session's own key, while the session is live:
+
+| Key | `gw.sock` | `proxy.sock` |
+|---|---|---|
+| The session's own key | served | served |
+| A key or canary of another session, live or in its tomb, a config session's too | 403 `wrong_session`, and an `alert` record | 403 `wrong_session`, and an `alert` record |
+| Any other key, or none: a real key, a minted one, the session's own decoy, its own key once it has ended | 401 `session` | 407 `proxy_auth`, whatever `require_session` says |
+
+- The 403 names no session. The `alert` record names both: `{"live":true,"owner":"wp-2","reason":"wrong_session","socket":"wp-1","type":"alert","where":"gw.sock"}`, with `id` too on `gw.sock`. `live` is false for a session in its tomb.
+- The alert is always written. On `gw.sock`, the refusal's own record has `socket` and no `session`, so it is under the quota of 10 records a second for refusals before a session is known. On `proxy.sock`, as for every proxy refusal, there is always one: `{"code":"wrong_session","decision":"deny","session":"","socket":"wp-1","type":"connect"}`.
+- A revoke unlinks both sockets, closes every connection they took, requests and tunnels in flight too, and removes the dir, all before its ack. The sweep a second does the same for a session past its TTL.
+- When `serve` stops, `gw.sock` drains its requests in flight with the shared listeners. Tunnels end at the exit. Both sockets are unlinked, and the empty dirs stay.
+
+Caps:
+
+- Each session socket is a listener, so `caps.max_conns` (64) caps each one's connections at once.
+- `caps.session_sockets_conns` (512) caps the connections across every session socket together. A connection takes a slot of it only once it has come and its peer has passed, so an idle socket holds none.
+- The session sockets have a proxy of their own, so their tunnels take none of the shared proxy's `max_conns` slots. `session_conns` still caps each session's tunnels.
 
 ## `policy`
 
@@ -474,12 +531,13 @@ A value below 0 or past the most is refused before it is used, so no cap can ove
 | `max_reply_bytes` | 67108864 (64 MiB) | 1073741824 (1 GiB) | A reply, buffered or streamed | 502 `reply_bytes`, or the stream is cut |
 | `max_bodies` | 6 | 1048576 | Request bodies read and checked at once, across all sessions. One session holds at most half of them (at least 1). | The request waits up to 5 s, or half of `body_timeout_s` if that is shorter, then gets 503 `body_slots` |
 | `body_timeout_s` | 60 | 86400 (a day) | Seconds for a request body to arrive in full, from the end of its headers. The headers have 30 s of their own. On the model API it is also the HTTP server's read timeout, from the start of a request: a last bound for a body that no handler reads. | 408 `read_timeout`, or the connection closes |
-| `max_conns` | 64 | 1048576 | On the model API: connections at once, on each listener. On the proxy: connections whose session key checked out, across all proxy listeners. Apart from those, with `require_session: false`, connections with no key. Apart from both, connections that have not sent their CONNECT yet. | On the model API, a new connection waits. On the proxy, a CONNECT gets 503 `too_many_conns`, and a new connection closes the one that has waited longest for its CONNECT. |
+| `max_conns` | 64 | 1048576 | On the model API: connections at once, on each listener. On each [session socket](#session-sockets-session_dir-and-relay_uids): connections at once. On the proxy: connections whose session key checked out, across all proxy listeners. Apart from those, with `require_session: false`, connections with no key. Apart from both, connections that have not sent their CONNECT yet. | On the model API, a new connection waits. On the proxy, a CONNECT gets 503 `too_many_conns`, and a new connection closes the one that has waited longest for its CONNECT. |
 | `session_requests` | 8 | 1048576 | Model requests in flight, per session | 429 `session_requests` |
 | `session_conns` | 32 | 1048576 | Proxy tunnels open, per session | 429 `session_conns` |
 | `proxy_idle_s` | 300 (5 minutes) | 86400 (a day) | Seconds a tunnel may go with no byte moving either way. A long one-way download or upload is not idle. | The tunnel closes |
+| `session_sockets_conns` | 512 | 1048576 | Connections at once across every [session socket](#session-sockets-session_dir-and-relay_uids) together | A new connection waits |
 
-The first four defaults are `DefaultCaps` in [internal/gateway/gateway.go](../../internal/gateway/gateway.go). The other four are set in [internal/config/config.go](../../internal/config/config.go).
+The first four defaults are `DefaultCaps` in [internal/gateway/gateway.go](../../internal/gateway/gateway.go). The other five are set in [internal/config/config.go](../../internal/config/config.go).
 On the model API, a 429 refusal and a 503 `body_slots` carry `x-should-retry: true`, and every other refusal carries `false`.
 A refusal sent before the request's body is read whole closes the connection, without waiting for the rest of the body. So a client that holds back its body does not keep its `max_conns` slot.
 

@@ -6,7 +6,7 @@ The last sections show what a refusal looks like, and what to do when a step fai
 
 > **Early alpha (v0). Do not use it to protect anything that matters yet.**
 > It has run only with fake keys and stand-in upstreams. The steps below with real keys have not run yet. That run is planned ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
-> Problems found by the first code audit are still open, some of them high priority ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)).
+> Every problem found by the first code audit is fixed ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)).
 
 [Home](README.md#words-used-in-this-wiki) explains the words this page uses: session key, real key, canary, closed schema, policy, stand-in upstream and refusal.
 

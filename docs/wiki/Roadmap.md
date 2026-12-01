@@ -140,6 +140,7 @@ Status: planned. [Milestone 4 on GitHub](https://github.com/dbabi/agent-gateway/
 | Issue | What it adds |
 |---|---|
 | [#15](https://github.com/dbabi/agent-gateway/issues/15) | **Fixed.** Sessions added at run time. A private admin Unix socket (Linux, callers by uid) offers `session.add` (name, the caller's key, canaries, an optional TTL), `session.revoke` and `session.list`, so a new session needs no config edit and no restart ([results/session/admin-socket/](../../results/session/admin-socket/)). |
+| [#82](https://github.com/dbabi/agent-gateway/issues/82) | **Fixed.** Each session added over the admin socket gets its own `gw.sock` and `proxy.sock`, which take only its key, one request per connection, from the uids in `relay_uids`. Another session's key gets `403 wrong_session` and an alert, so a key saved in a template works from no other clone, and a revoke closes both sockets and their connections before its ack ([results/session/session-sockets/](../../results/session/session-sockets/)). |
 | [#16](https://github.com/dbabi/agent-gateway/issues/16) | A policy per session, so one agent can use `web_search` while another cannot. Today one policy applies to every session. |
 | [#17](https://github.com/dbabi/agent-gateway/issues/17) | `SIGHUP` reloads the sessions, policy, caps and proxy allowlist. A bad config is refused, and the old one stays. Today a config change needs a restart, which cuts every live stream and tunnel. |
 

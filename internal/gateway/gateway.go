@@ -74,8 +74,8 @@ type Server struct {
 }
 
 // preAuthPerSec bounds the audit records and log lines of refusals made before a session is known (404 endpoint, 401
-// session): any local process can make those as fast as it can connect. Past it, such a refusal is only counted, and
-// one record a second says how many there were.
+// session, and on a session's own socket 403 wrong_session): any local process can make those as fast as it can
+// connect. Past it, such a refusal is only counted, and one record a second says how many there were.
 const preAuthPerSec = 10
 
 // preAuth counts the refusals made before a session is known, in the current second.
@@ -86,11 +86,25 @@ type preAuth struct {
 	dropped int       // refusals given none, not yet in a suppressed record
 }
 
-// Handler serves every route. Caps must not change after it is called; the sessions in Sessions may, since the Store is
-// safe for concurrent use, and a session added later gets its share of the body slots at its first request. It panics
-// if Policy, Sessions, Audit or Transport is nil, or an Upstream has no Base, each of which would panic in every
-// request it reached.
+// Handler serves every route on a shared listener, where the key of any live session is taken. Caps must not change
+// after it or SessionHandler is called; the sessions in Sessions may, since the Store is safe for concurrent use, and a
+// session added later gets its share of the body slots at its first request. It panics if Policy, Sessions, Audit or
+// Transport is nil, or an Upstream has no Base, each of which would panic in every request it reached.
 func (s *Server) Handler() http.Handler {
+	s.setup()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, nil) })
+}
+
+// SessionHandler serves every route on ss's own socket (#82), as Handler does, but takes only ss's key, and only while
+// ss is live. Another session's key or canary, live or in its tomb, gets 403 wrong_session and an alert record. Any
+// other key gets 401 session, and so does ss's own once ss has ended. It panics as Handler does.
+func (s *Server) SessionHandler(ss *session.Session) http.Handler {
+	s.setup()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, ss) })
+}
+
+// setup refuses an incomplete Server, and makes the body slots once.
+func (s *Server) setup() {
 	if s.Policy == nil || s.Sessions == nil || s.Audit == nil || s.Transport == nil {
 		panic("gateway: a Server needs its Policy, Sessions, Audit and Transport")
 	}
@@ -100,7 +114,6 @@ func (s *Server) Handler() http.Handler {
 		}
 	}
 	s.once.Do(func() { s.bodies = make(chan struct{}, max(s.Caps.MaxBodies, 1)) })
-	return http.HandlerFunc(s.serve)
 }
 
 // share is ss's share of the body slots, half of them (at least 1), made at its first request.
@@ -114,6 +127,7 @@ type req struct {
 	vendor  string
 	path    string
 	session *session.Session
+	socket  string // the name of the session whose own socket the request came on, or "" on a shared listener
 	start   time.Time
 	read    bool // the body was read whole: only then may the connection serve another request
 }
@@ -131,8 +145,12 @@ func vendorOf(p string) string {
 	return "anthropic"
 }
 
-func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+// serve answers one request. bound is the session whose own socket it came on, or nil on a shared listener.
+func (s *Server) serve(w http.ResponseWriter, r *http.Request, bound *session.Session) {
 	q := &req{id: newID(), vendor: vendorOf(r.URL.Path), path: r.URL.Path, start: time.Now()}
+	if bound != nil {
+		q.socket = bound.Name
+	}
 	if r.Method == http.MethodHead && r.URL.Path == schema.Hello && r.URL.RawQuery == "" && r.ContentLength == 0 {
 		w.Header().Set("Content-Length", "0")
 		return // a probe with a body is no probe: it gets the 404 below, which closes the connection
@@ -144,7 +162,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q.path = ep.Path
-	q.session = s.Sessions.Find(clientKey(r.Header))
+	k := clientKey(r.Header)
+	q.session = s.Sessions.Find(k)
+	if bound != nil && q.session != bound {
+		q.session = nil // no session is known: the refusal's record is under the quota, as a 401's is
+		if owner, live, ok := s.Sessions.Owner(k); ok && owner != bound.Name {
+			s.wrongSession(q, owner, live)
+			s.deny(w, q, http.StatusForbidden, "wrong_session", "", "", "")
+			return
+		}
+	}
 	if q.session == nil {
 		s.deny(w, q, http.StatusUnauthorized, "session", "", "", "")
 		return
@@ -412,6 +439,9 @@ func (s *Server) deny(w http.ResponseWriter, q *req, status int, what, ptr, word
 	}
 	if q.session != nil {
 		rec["session"] = q.session.Name
+	}
+	if q.socket != "" {
+		rec["socket"] = q.socket
 	}
 	if ptr != "" {
 		rec["ptr"] = ptr
@@ -814,4 +844,13 @@ func (s *Server) alert(q *req, reason, where string) {
 	}
 	log.Printf("ALERT %s: %s in the %s reply (%s); %s", q.id, reason, q.vendor, where, fate)
 	s.Audit.Write(map[string]any{"type": "alert", "id": q.id, "session": q.session.Name, "reason": reason, "where": where})
+}
+
+// wrongSession logs and audits a key or canary of session owner (live, or in its tomb) sent on another session's own
+// socket, as from a template saved with it (#82). The 403 that follows never names owner. Unlike the refusal's record,
+// it is never under the quota: one request per connection, and the relay's rate of new ones, bound it.
+func (s *Server) wrongSession(q *req, owner string, live bool) {
+	log.Printf("ALERT %s: wrong_session: a key or canary of session %s (live %v) on session %s's gw.sock", q.id, owner, live, q.socket)
+	s.Audit.Write(map[string]any{"type": "alert", "id": q.id, "reason": "wrong_session", "where": "gw.sock", "socket": q.socket,
+		"owner": owner, "live": live})
 }

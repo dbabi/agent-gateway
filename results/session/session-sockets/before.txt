@@ -1,0 +1,76 @@
+# go test -overlay $B/overlay.json -count=1 -run '^(TestSessionSocket|TestProxySessionSocket)$' -v ./internal/gateway/ ./internal/egress/
+# before the fix: internal/gateway/gateway.go, internal/egress/proxy.go and internal/session/session.go as at 0cad397
+# (this branch's base: main with #15, #83 and #85), with this branch's tests. The base has no session sockets, so
+# the overlay adds SessionHandler and ServeSession as one-line shims (below) that serve one session's listener as a
+# shared one, as every listener was: any live session's key works there, a config session's too, and another
+# session's canary or a revoked key gets 401 or 407 like any unknown key. No wrong_session, no alert. Lines the
+# gateway logs are left out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 38.19 34.96 30.55
+=== RUN   TestSessionSocket
+    gateway_test.go:928: a live session's key: 200  , "", x-should-retry ""; want 403 wrong_session permission_error, false
+    gateway_test.go:928: a live session's canary: 401 session authentication_error, "what=session id=gw_8865b5faadc9ad6d", x-should-retry "false"; want 403 wrong_session permission_error, false
+    gateway_test.go:928: a revoked session's key: 401 session authentication_error, "what=session id=gw_f1c06066d941c88f", x-should-retry "false"; want 403 wrong_session permission_error, false
+    gateway_test.go:928: a config session's key: 200  , "", x-should-retry ""; want 403 wrong_session permission_error, false
+    gateway_test.go:928: a config session's canary: 401 session authentication_error, "what=session id=gw_8c8002689298db20", x-should-retry "false"; want 403 wrong_session permission_error, false
+    gateway_test.go:967: a deny record on the socket: {"decision":"deny","endpoint":"/v1/messages","id":"gw_8865b5faadc9ad6d","status":401,"ts":"2026-12-01T04:38:04.643Z","type":"llm","vendor":"anthropic","what":"session"}
+    gateway_test.go:967: a deny record on the socket: {"decision":"deny","endpoint":"/v1/messages","id":"gw_f1c06066d941c88f","status":401,"ts":"2026-12-01T04:38:04.644Z","type":"llm","vendor":"anthropic","what":"session"}
+    gateway_test.go:967: a deny record on the socket: {"decision":"deny","endpoint":"/v1/messages","id":"gw_8c8002689298db20","status":401,"ts":"2026-12-01T04:38:04.646Z","type":"llm","vendor":"anthropic","what":"session"}
+    gateway_test.go:967: a deny record on the socket: {"decision":"deny","endpoint":"/v1/messages","id":"gw_7603049ea3419d9b","status":401,"ts":"2026-12-01T04:38:04.646Z","type":"llm","vendor":"anthropic","what":"session"}
+    gateway_test.go:967: a deny record on the socket: {"decision":"deny","endpoint":"/v1/messages","id":"gw_0598def09fb7ddb2","status":401,"ts":"2026-12-01T04:38:04.646Z","type":"llm","vendor":"anthropic","what":"session"}
+    gateway_test.go:967: a deny record on the socket: {"decision":"deny","endpoint":"/v1/messages","id":"gw_e427147a2752b86d","status":401,"ts":"2026-12-01T04:38:04.647Z","type":"llm","vendor":"anthropic","what":"session"}
+    gateway_test.go:967: a deny record on the socket: {"decision":"deny","endpoint":"/v1/messages","id":"gw_9fc82850b66ff688","status":401,"ts":"2026-12-01T04:38:04.648Z","type":"llm","vendor":"anthropic","what":"session"}
+    gateway_test.go:973: the audit log: alerts [], want [{wp-bravo true} {wp-bravo true} {wp-charlie false} {s1 true} {s1 true}]; deny records map[session:7], want 5 wrong_session and 4 session
+    gateway_test.go:976: stderr: 0 ALERT lines, want 5, with the owner and the socket
+    gateway_test.go:985: a wrong_session past the quota: 0 alert records, want 6
+--- FAIL: TestSessionSocket (0.02s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.327s
+=== RUN   TestProxySessionSocket
+    egress_test.go:545: require_session true, a live session's key: 200 "", body code ""; want 403 wrong_session
+    egress_test.go:545: require_session true, a live session's canary: 407 "code=proxy_auth", body code "proxy_auth"; want 403 wrong_session
+    egress_test.go:545: require_session true, a revoked session's key: 407 "code=proxy_auth", body code "proxy_auth"; want 403 wrong_session
+    egress_test.go:545: require_session true, a config session's key: 200 "", body code ""; want 403 wrong_session
+    egress_test.go:583: require_session true: alerts [], want [{wp-bravo true} {wp-bravo true} {wp-charlie false} {s1 true}]; deny records on the socket map[], want 4 wrong_session and 2 proxy_auth
+    egress_test.go:545: require_session false, a live session's key: 200 "", body code ""; want 403 wrong_session
+    egress_test.go:545: require_session false, a live session's canary: 200 "", body code ""; want 403 wrong_session
+    egress_test.go:545: require_session false, a revoked session's key: 200 "", body code ""; want 403 wrong_session
+    egress_test.go:545: require_session false, a config session's key: 200 "", body code ""; want 403 wrong_session
+    egress_test.go:545: require_session false, a minted key: 200 "", body code ""; want 407 proxy_auth
+    egress_test.go:549: require_session false, a minted key: no Proxy-Authenticate
+    egress_test.go:545: require_session false, no key: 200 "", body code ""; want 407 proxy_auth
+    egress_test.go:549: require_session false, no key: no Proxy-Authenticate
+    egress_test.go:583: require_session false: alerts [], want [{wp-bravo true} {wp-bravo true} {wp-charlie false} {s1 true}]; deny records on the socket map[], want 4 wrong_session and 2 proxy_auth
+--- FAIL: TestProxySessionSocket (0.01s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.501s
+FAIL
+
+# $B/overlay.json, with $W this worktree:
+{"Replace":{"$W/internal/gateway/gateway.go":"$B/gateway.go","$W/internal/egress/proxy.go":"$B/proxy.go","$W/internal/session/session.go":"$B/session.go"}}
+# $B/gateway.go and $B/proxy.go are the base's (git show 0cad397:<path>), and each has one shim appended:
+#   // SessionHandler, for the before run only: this base has no session sockets, so a listener for one session is a shared
+#   // one, which takes any live session's key.
+#   func (s *Server) SessionHandler(*session.Session) http.Handler { return s.Handler() }
+#   // ServeSession, for the before run only: this base has no session sockets, so a listener for one session is a shared
+#   // one, which takes any live session's key.
+#   func (p *Proxy) ServeSession(ln net.Listener, _ *session.Session) error { return p.Serve(ln) }
+
+# the binary: the base refuses session_dir, so it can make no session sockets at all. warmpool.json is warmpool's
+# config (its docs/design/egress.md, 4.7), with key_env in place of its key_file:
+#   {
+#     "admin_listen": "unix:/run/warmpool-gw/admin.sock",
+#     "admin_uids": [0],
+#     "session_dir": "/run/warmpool-gw/s",
+#     "relay_uids": [0],
+#     "audit_log": "/var/lib/warmpool-gw/audit.jsonl",
+#     "audit_max_bytes": 67108864,
+#     "audit_keep": 8,
+#     "upstreams": {"anthropic": {"key_env": "WARMPOOL_GW_ANTHROPIC_KEY"}},
+#     "proxy": {"allow": ["registry.npmjs.org:443", "proxy.golang.org:443", "sum.golang.org:443"]},
+#     "caps": {"session_conns": 64},
+#     "deny_prefixes": ["168.63.129.16/32"]
+#   }
+# git archive 0cad397 | tar -x -C $B/base && (cd $B/base && go build -o $B/agent-gateway-base ./cmd/agent-gateway)
+# $B/agent-gateway-base check -config warmpool.json; echo exit $?
+agent-gateway: config: json: unknown field "session_dir"
+exit 1

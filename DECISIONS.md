@@ -428,13 +428,49 @@ Each decision, and why. Newest last.
     now refused, with its reason. `{}` is not read as the built-in list: a list that names nothing is more likely a
     mistake than a choice. A vendor may still be shut out with an empty list, while another names a model
     (`results/config/check-unservable/`).
-51. **The body slots bound the canary scans too** (#58). A request gave its body slot back after `schema.Validate`,
+
+## 2026-12-01: what warmpool's egress needs, continued
+
+51. **Each session added over the admin socket has its own two sockets, and they take only its key** (#82). Any
+    session's key worked on any listener, so a key saved in a microVM template worked from every clone. Now, with
+    `session_dir` and `relay_uids`, `session.add` makes `<session_dir>/<name>/gw.sock` and `proxy.sock`, in a 0700 dir,
+    at mode 0600 under umask 0177, and acks only once both listen. A socket hands a connection on only if its
+    `SO_PEERCRED` uid is in `relay_uids`, which has no default; any other gets no byte back. Each serves one request per
+    connection, as agentbox's brokers do, so every request costs the relay a new connection, and its rate of them bounds
+    the requests and refusals too. A request there must carry that session's key, while it is live. A key or canary of
+    another session, live or in its tomb, a config session's too, gets 403 `wrong_session` and an `alert` record that
+    names both; the 403 names neither. `Store.Owner` finds that session in the index of live and tombstoned values #15
+    keeps. Any other key gets 401 `session` on `gw.sock`, and 407 `proxy_auth` on `proxy.sock` whatever
+    `require_session` says: a real key, an unknown one, the session's own decoy, its own key once ended. The refusal's
+    record has `socket` and no `session`, so it stays under the quota of 10 a second (21); the alert is never under it.
+    A revoke, and the sweep after a TTL, unlink both sockets, close every connection they took and remove the dir, all
+    before the ack (about 1 ms with a tunnel and a request open). Each socket has its own cap, `max_conns`, and
+    `caps.session_sockets_conns` (default 512, the relay's total) caps all of them together. A connection takes a slot
+    of that shared cap only once it has come and its peer passed. Taken before the accept, as `limit` takes a listener's
+    own, each idle socket would hold one, and from 512 sockets (256 sessions) on, a new session's socket could take no
+    connection at all. `TestLimitShared` catches that order. The session sockets' listener holds both caps itself, not
+    behind `limit`, so a tunnel's connection is still a `*net.UnixConn` and can pass an EOF on with `CloseWrite`. They
+    have a proxy of their own, so one session's tunnels never take the shared proxy's `max_conns` slots. `hello` lists
+    `session_sockets` when `session_dir` is set. A `session_dir` is clean, absolute and at most 43 bytes, so
+    `<session_dir>/<48-byte name>/proxy.sock` fits a socket path on macOS, 103 bytes. Evidence:
+    `results/session/session-sockets/` (the new tests on the base, where any live key worked on a session's listener,
+    and after; 12 mutants, each caught by a named test) and the e2e run `results/e2e-cli/20261201T044512Z/`, which
+    covers the shared listeners only. Limits: a session with sockets is still taken on the shared listeners by its key
+    alone; the config warns when both are set, and warmpool sets no shared one. The alert has no bound of its own beyond
+    one request per connection and the relay's rate, until a per-socket bucket (#97) comes. A crash leaves a session's
+    sockets and dir until that name is added again, and a clean stop leaves the empty dirs. `SO_PEERCRED` is Linux only,
+    so off Linux every peer is refused. A 0700 dir lets only root and the gateway's uid reach a socket, so `relay_uids`
+    can usefully name only those.
+
+## 2026-12-01: fixes from the first audit, continued
+
+52. **The body slots bound the canary scans too** (#58). A request gave its body slot back after `schema.Validate`,
     before `requestCanary`, the costliest check: a pass over the body raw and one over each JSON-decoded copy of it.
     So the scans at once were bounded by sessions times `session_requests`, not by `max_bodies`: with `max_bodies` 1,
     4 requests of one session scanned at once (results/gateway/body-cap-scan/). The scan now runs while the request
     holds its slot, given back by the same defer, so `max_bodies` bounds the bodies read and checked at once, as
     README.md says. A slot is held longer, so a request may wait longer for one, up to the same 5 s.
-52. **Each vendor gets only its own beta header, and every POST goes as `application/json`** (#59). `send` passed both
+53. **Each vendor gets only its own beta header, and every POST goes as `application/json`** (#59). `send` passed both
     `anthropic-beta` and `openai-beta` to either vendor, while `CheckBetas` checks only the header of the vendor the
     request goes to. So `/openai` took any `anthropic-beta` value to OpenAI, and `/anthropic` any `openai-beta` value to
     Anthropic, both unchecked. A vendor ignores the other's header today, but `base_url` may name any upstream, and one
@@ -443,7 +479,7 @@ Each decision, and why. Newest last.
     `Content-Type` stayed as sent too, though the body is checked only as UTF-8 JSON: a POST now goes with
     `Content-Type: application/json`, and a GET with none (results/gateway/cross-vendor-beta/). The canary scan reads
     the beta header that goes, so a canary sent as a beta gets 403 `canary`, not 400 `beta_header`.
-53. **A body that can't be read is refused and recorded, and an agent that leaves before the vendor answers ends as
+54. **A body that can't be read is refused and recorded, and an agent that leaves before the vendor answers ends as
     `client_gone`** (#60). `serve` took any body read error that was not a cap or an encoding for the client gone,
     and wrote nothing, so `net/http` answered `200 OK` with an empty body: a still-connected client that sent a bad
     chunk got that, and the request, its session known, left no audit record. Now any such error gets 400 `field` at
@@ -458,7 +494,7 @@ Each decision, and why. Newest last.
     agent that leaves after the vendor's head and before a buffered body ends as `client_gone` too, aborted the same
     way: before, its read error got 502 `upstream`, `unreachable`, and a `DENY` line, which any agent could make by
     leaving (results/gateway/review-fixes/60-mutants.txt).
-54. **An upstream's error reaches stderr only if it holds no secret** (#60). `send`'s error and a stream's read error
+55. **An upstream's error reaches stderr only if it holds no secret** (#60). `send`'s error and a stream's read error
     were logged as they were, and Go's HTTP client quotes the upstream's bytes in them: a malformed status line, a
     header line with no colon, a bad chunked trailer line. An upstream that sent the injected key back there put the
     real key on stderr, on main too. Now such a line has the error's text only if `audit.Log.Holds` finds no secret
@@ -468,7 +504,7 @@ Each decision, and why. Newest last.
     a key for the scanner, so the text is also read with them dropped. Logging only the class (`unreachable`,
     `timeout`) would have closed this too, but it drops the dial, DNS and TLS errors an operator needs, which quote
     no reply byte (results/gateway/review-fixes/60-mutants.txt).
-55. **A reply's headers are checked as the agent reads them, and a buffered reply only as UTF-8** (#61). The header
+56. **A reply's headers are checked as the agent reads them, and a buffered reply only as UTF-8** (#61). The header
     check read each value alone and never a name, so the real key in hex in a header's name, or split across two
     values, reached the agent, which can join them back. Now it reads the headers sorted by name, as the agent gets
     them, three ways: as `name: value` lines, the names alone and the values alone, each on a line of its own. The

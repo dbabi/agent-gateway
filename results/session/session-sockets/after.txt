@@ -1,0 +1,51 @@
+# go test -race -count=1 -v -run '^(TestOwner|TestSessionSocket|TestProxySessionSocket|TestParseSessionDir|TestCapOverflowRejected|TestSessionSockets|TestLimitShared|TestAdmin)$' ./cmd/agent-gateway/ ./internal/config/ ./internal/egress/ ./internal/gateway/ ./internal/session/
+# after the fix (#82): #82's new tests, and the two it edits (TestCapOverflowRejected gains session_sockets_conns;
+# TestAdmin's hello, with no session_dir, still lists no session_sockets). Lines the gateway logs are left out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 32.22 27.16 28.22
+=== RUN   TestAdmin
+--- PASS: TestAdmin (0.02s)
+=== RUN   TestSessionSockets
+    sockets_test.go:240: the revoke's ack, with a tunnel and a request open on wp-alpha's sockets, after 1.126ms
+    sockets_test.go:268: wp-ttl's sockets and dir gone 1.864s after its add with ttl_s 1
+--- PASS: TestSessionSockets (2.02s)
+=== RUN   TestLimitShared
+--- PASS: TestLimitShared (0.81s)
+PASS
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	4.189s
+=== RUN   TestCapOverflowRejected
+--- PASS: TestCapOverflowRejected (0.00s)
+=== RUN   TestParseSessionDir
+--- PASS: TestParseSessionDir (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/config	1.527s
+=== RUN   TestProxySessionSocket
+--- PASS: TestProxySessionSocket (0.02s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/egress	2.233s
+=== RUN   TestSessionSocket
+--- PASS: TestSessionSocket (0.04s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	2.017s
+=== RUN   TestOwner
+--- PASS: TestOwner (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/session	1.688s
+
+# the new tests 10 times each, with the race detector:
+# go test -race -count=10 -run '^(TestSessionSockets|TestLimitShared)$' ./cmd/agent-gateway/
+ok  	github.com/dbabi/agent-gateway/cmd/agent-gateway	29.612s
+# go test -race -count=10 -run '^(TestOwner|TestSessionSocket|TestProxySessionSocket|TestParseSessionDir)$' ./internal/session/ ./internal/gateway/ ./internal/egress/ ./internal/config/
+ok  	github.com/dbabi/agent-gateway/internal/session	1.206s
+ok  	github.com/dbabi/agent-gateway/internal/gateway	1.886s
+ok  	github.com/dbabi/agent-gateway/internal/egress	1.918s
+ok  	github.com/dbabi/agent-gateway/internal/config	1.540s
+# the same package on Linux, compiled and vetted only (no Linux host here):
+# GOOS=linux GOARCH=amd64 go test -c -o /dev/null ./cmd/agent-gateway/ && GOOS=linux go vet ./...
+ok: compiled and vetted for linux
+
+# the binary on this branch, with warmpool's config from before.txt:
+# go build -o $B/agent-gateway-82 ./cmd/agent-gateway; $B/agent-gateway-82 check -config warmpool.json; echo exit $?
+WARNING upstreams.anthropic: no key set; its requests are refused
+config ok: 0 listeners, 0 proxy listeners, 3 proxy entries, an admin socket
+exit 0
+# load averages after: 35.56 29.65 29.12
