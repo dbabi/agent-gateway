@@ -30,6 +30,10 @@ on Linux, an admin socket adds, revokes and lists sessions while the gateway run
 take only its key (`results/session/session-sockets/`); and those sockets bound the records their refusals and alerts
 write (`results/session/deny-bounds/`). Its `hello` lists `admin`, `body_shares` and `own_addrs`, then `session_sockets`
 with `session_dir`, and `deny_bounds` with `audit_max_bytes` too: every feature warmpool's egress design asks of it.
+Of milestone 3, #12 is fixed: the joined stream view decodes a JSON escape split across two `partial_json` deltas,
+and holds the events while one is open (`results/gateway/split-escape/`).
+Its review's two fixes: a clean stream with a split escape must arrive whole, before its end, and a Chat call's name
+repeated beside each arguments delta no longer splits them (`results/gateway/review-fixes/12-mutants.txt`).
 Work is tracked in issues and on the project board; the wiki is synced from `docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)
@@ -53,10 +57,11 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   count, encodings, body and gunzipped-body caps, read timeout, reply caps (buffered and streamed), per-session request
   and tunnel caps, bodies checked at once (a second body waits for the slot), the box-wide connection cap, and listener
   limits. Canaries are tested raw, split, split across numbered lines (`cat -n`, `nl`, `grep -n` with context lines), in
-  `xxd` (`-e` too) and `hexdump -C` dumps (also after a piped command), base64, hex, JSON-escaped, in a forwarded
-  header, in a tool input, in a reply body, and in a stream, and the one-pass scanner is fuzzed against the one it
-  replaced (`results/canary/one-pass/`). The real key is tested reflected in a body, base64, hex, the other forms the
-  canary scan reads, a header (its name too, and split across two), and split across SSE events. A buffered reply that
+  `xxd` (`-e` too) and `hexdump -C` dumps (also after a piped command), base64, hex, JSON-escaped (also with the escape
+  split across two `partial_json` deltas), in a forwarded header, in a tool input, in a reply body, and in a stream, and
+  the one-pass scanner is fuzzed against the one it replaced (`results/canary/one-pass/`). The real key is tested
+  reflected in a body, base64, hex, the other forms the canary scan reads, a header (its name too, and split across
+  two), split across SSE events, and JSON-escaped with the escape split across two deltas. A buffered reply that
   is not UTF-8, which an SDK could read as UTF-16, is refused, and so is a type with another charset. The audit log is
   checked for secret values, and an audit failure fails closed, in the gateway and in the proxy. The log rotates at its
   size cap, and a rotation that fails fails closed too (`results/audit/rotation/`). Run `scripts/check.sh`
@@ -113,9 +118,7 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
    pass for the caps and the decode, and the unescaped forms scanned as they are decoded. About a day.
 2. **A policy file per session**, instead of one global policy (brief: later).
 3. **Prometheus metrics**: requests, denials by `what`, upstream latency, open tunnels (brief: later).
-4. **Unescape across event boundaries**: a JSON escape split across two `partial_json` deltas is not decoded in the
-   joined-stream view (DECISIONS 6).
-5. **Run against the real vendors**, once the owner provides keys. Everything so far used fake keys and stand-ins.
+4. **Run against the real vendors**, once the owner provides keys. Everything so far used fake keys and stand-ins.
 
 ## Blocked / for the owner
 

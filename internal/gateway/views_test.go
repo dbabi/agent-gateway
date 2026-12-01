@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -214,8 +215,10 @@ func TestSSEText(t *testing.T) {
 		`data: {"choices":[{"delta":{"content":"four "}}]}`, "",
 		`data: {"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"five"}}]}}]}`, "",
 		`data: {"choices":[{"delta":{"refusal":" six"}}]}`, "",
-		`data: {"choices":[{"delta":{"tool_calls":[{"function":{"name":" seven","arguments":" eight"}}]}}]}`, "",
-		`data: {"choices":[{"delta":{"function_call":{"name":" nine","arguments":" ten"}}}]}`, "",
+		`data: {"choices":[{"delta":{"tool_calls":[{"function":{"name":" seven","arguments":""}}]}}]}`, "",
+		`data: {"choices":[{"delta":{"tool_calls":[{"function":{"name":"x","arguments":" eight"}}]}}]}`, "", // a name beside arguments is left out
+		`data: {"choices":[{"delta":{"function_call":{"name":" nine"}}}]}`, "",
+		`data: {"choices":[{"delta":{"function_call":{"name":"x","arguments":" ten"}}}]}`, "",
 		`data: [DONE]`, ": comment", "id: 7", "data: not json", "",
 	}, "\r\n")
 	want := `one {"a":two three four five six seven eight nine ten`
@@ -291,6 +294,29 @@ func TestSSEText(t *testing.T) {
 	data := "data: " + strings.Repeat("x", 1<<20) + "\n"
 	if _, why := new(sseText).feed([]byte(strings.Repeat(data, 5))); why != "event_bytes" {
 		t.Fatalf("an event's data past maxLine: %q, want event_bytes", why)
+	}
+	// The joined text, decoded again as a tool decodes the partial_json it joins, decodes an escape split across two
+	// deltas as it decodes the whole text (#12): the \u escape of the key's first '-', a \n in a decoy, and every other
+	// escape and byte, cut between two deltas after each byte, in reads of 1, 3, 17 and all of the stream. An escape
+	// still open at the end is decoded as it stands. A surrogate pair is left out: split, it decodes as two U+FFFD.
+	decoy := "ghp_" + strings.Repeat("Dc0y", 9)
+	whole := fmt.Sprintf(`{"command":"echo sk\u%04x%s %s\n%s \\\"\\\\ \uZZ \\u12 \u%04x"}\u00`, '-', realAnthropic[3:], decoy[:20], decoy[20:], 'é')
+	decoded := unescapeJSON([]byte(whole))
+	for cut := 1; cut < len(whole); cut++ {
+		two := partialEvent(whole[:cut]) + partialEvent(whole[cut:])
+		for _, n := range []int{1, 3, 17, len(two)} {
+			var s sseText
+			var u unescaper
+			var got []byte
+			for i := 0; i < len(two); i += n {
+				txt, _ := s.feed([]byte(two[i:min(i+n, len(two))]))
+				got = append(got, u.feed(txt, false)...)
+			}
+			if got = append(got, u.feed(nil, true)...); !bytes.Equal(got, decoded) {
+				t.Fatalf("cut between two deltas after byte %d, in reads of %d: not decoded as the whole is; the key whole %v, the decoy %v",
+					cut, n, bytes.Contains(got, []byte(realAnthropic)), bytes.Contains(got, []byte(decoy[:20]+"\n"+decoy[20:])))
+			}
+		}
 	}
 }
 
