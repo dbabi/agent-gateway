@@ -1,0 +1,11 @@
+# bash results/audit/rotation/flood.sh BINARY   (BINARY from go build ./cmd/agent-gateway)
+# after: this branch with the review fix. Each shift logs a line, and names the file it drops.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 66.52 63.41 56.66
+replies: 407 30000 
+30000 CONNECTs with no key, 8 clients at once, in 3119 ms: 9618 a second
+audit.jsonl.1: 1048560 bytes, 10280 records: 10280 proxy_auth, 0 start, 0 stop
+audit.jsonl: 963030 bytes, 9442 records: 9441 proxy_auth, 0 start, 1 stop
+the start record: in neither file
+serve's stderr, lines about the audit log (2):
+audit: rotated DIR/audit.jsonl
+audit: rotated DIR/audit.jsonl; dropped the oldest file, DIR/audit.jsonl.1, 1048557 bytes

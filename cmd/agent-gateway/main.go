@@ -115,7 +115,7 @@ type listening func(network string, ln net.Listener)
 
 // serve runs the gateway, the proxy and the admin socket on c's listeners until ctx ends or they have all stopped.
 func serve(ctx context.Context, c *config.Config, ready listening) error {
-	al, err := audit.Open(c.AuditLog)
+	al, err := audit.Open(c.AuditLog, c.AuditMaxBytes, c.AuditKeep)
 	if err != nil {
 		return fmt.Errorf("audit log: %w", err)
 	}
@@ -126,7 +126,7 @@ func serve(ctx context.Context, c *config.Config, ready listening) error {
 	for _, s := range c.Sessions.All() {
 		al.Forbid(s.Secrets()...)
 	}
-	d := &egress.Dialer{Fixed: c.TestHosts, NAT64: c.NAT64}
+	d := &egress.Dialer{Fixed: c.TestHosts, NAT64: c.NAT64, Deny: c.Deny}
 	gw := &gateway.Server{Policy: c.Policy, Sessions: c.Sessions, Upstreams: c.Upstreams, Transport: d.Transport(), Audit: al, Caps: c.Caps}
 	h := gw.Handler()
 	var lns []net.Listener

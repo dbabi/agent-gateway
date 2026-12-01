@@ -1,0 +1,12 @@
+# go test -count=1 -race -run 'TestRotate' -v ./internal/audit/
+# after the review fix: this branch. Each rotation logs a line, with the bytes of the file it drops: with those,
+# the kept bytes add up to every byte written.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 32.50 46.68 50.76
+=== RUN   TestRotate
+    audit_test.go:196: 300 records written, the last 61 kept in 4 files of at most 1000 bytes: 3233 bytes, the cap 4000
+    audit_test.go:219: stderr: 16 rotations, 13 drops of 12557 bytes in all; with the 3233 bytes kept, the 15790 written
+--- PASS: TestRotate (0.09s)
+=== RUN   TestRotateFailClosed
+--- PASS: TestRotateFailClosed (0.02s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/audit	1.377s

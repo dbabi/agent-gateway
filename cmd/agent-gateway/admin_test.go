@@ -233,7 +233,7 @@ func TestAdmin(t *testing.T) {
 		}
 	}
 	a := dialAdmin(t, e.admin)
-	if got, want := a.call(t, `{"op":"hello"}`), `{"features":["admin"],"ok":true,"proto":1,"test_hosts":2,"version":"`+version+`"}`; got != want {
+	if got, want := a.call(t, `{"op":"hello"}`), `{"features":["admin","body_shares","own_addrs"],"ok":true,"proto":1,"test_hosts":2,"version":"`+version+`"}`; got != want {
 		t.Fatalf("hello: %s, want %s", got, want)
 	}
 	k1, k2 := canary.Mint(), "K"+canary.Mint()[len(canary.Prefix):][:31] // k2 fits in one JSON pointer segment
