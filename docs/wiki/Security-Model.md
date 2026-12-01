@@ -125,7 +125,7 @@ a caller, uid in admin_uids -- session.add --> admin socket, mode 0600         (
 a scraper -------------------- GET /metrics -> metrics_listen, no authentication
 ```
 
-The agent reaches the gateway and the proxy over a Unix socket or loopback. In the Docker quickstart, `agent-gateway forward` puts the two sockets on the agent container's loopback. [ARCHITECTURE.md, section 1](../design/ARCHITECTURE.md#1-system-context), draws every interface.
+The agent reaches the gateway and the proxy over a Unix socket or loopback. In the Docker quickstart, `agent-gateway forward` puts the two sockets on the agent container's loopback. [ARCHITECTURE.md, section 2.1](../design/ARCHITECTURE.md#21-interface-inventory-complete) lists every interface.
 
 | Boundary | What crosses it | Control today |
 |---|---|---|

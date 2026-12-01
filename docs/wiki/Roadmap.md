@@ -17,9 +17,9 @@ Each milestone ends with a gate: the tests and runs that must pass before the ne
 |---|---|---|---|
 | [1. v0: gateway, proxy and the two CLIs](https://github.com/dbabi/agent-gateway/milestone/1) | Closed | none | [#1] to [#9] |
 | [2. Fixes from the first audit](https://github.com/dbabi/agent-gateway/milestone/2) | Closed, its last clause partial | none | [#28] to [#71], [#79] |
-| [3. Fast checks, fuzzing, CI e2e and a threat model](https://github.com/dbabi/agent-gateway/milestone/3) | In progress | [#111], [#112] | [#10] to [#14], [#23], [#89], [#143] |
+| [3. Fast checks, fuzzing, CI e2e and a threat model](https://github.com/dbabi/agent-gateway/milestone/3) | In progress | [#111], [#112] | [#10] to [#14], [#23], [#89], [#143], [#146] |
 | [4. Sessions, policy and operations](https://github.com/dbabi/agent-gateway/milestone/4) | In progress | [#113], [#114], [#115] | [#15] to [#20], [#82], [#83], [#85], [#97], [#98] |
-| [5. Fair shares and the open bugs](https://github.com/dbabi/agent-gateway/milestone/5) | Planned | [#116] to [#120] | none |
+| [5. Fair shares and the open bugs](https://github.com/dbabi/agent-gateway/milestone/5) | Planned | [#116] to [#120], [#148] | none |
 | [6. Real vendors and compatibility](https://github.com/dbabi/agent-gateway/milestone/6) | Planned | [#21], [#121] to [#128] | none |
 | [7. Attack suite](https://github.com/dbabi/agent-gateway/milestone/7) | Planned | [#129], [#130] | none |
 | [8. Install, docs and examples](https://github.com/dbabi/agent-gateway/milestone/8) | Planned | [#22], [#27], [#131] to [#136] | [#24], [#25], [#145] |
@@ -29,7 +29,7 @@ Each milestone ends with a gate: the tests and runs that must pass before the ne
 
 Closed on 2026-12-01, with its 9 issues done. [Milestone 1 on GitHub](https://github.com/dbabi/agent-gateway/milestone/1)
 
-Gate: Claude Code and Codex run through the gateway against a stand-in upstream that checks the injected key, and their request shapes are recorded. Tests cover every schema refusal, cap and canary case. The README quickstart runs next to Docker. It passed with fake keys: the first e2e run is [results/e2e-cli/20261130T014605Z/](../../results/e2e-cli/20261130T014605Z/), the recorded shapes are in [internal/schema/testdata/replay/](../../internal/schema/testdata/replay/), and the Docker quickstart ran in a Lima VM ([results/docker-quickstart/20261130T194701Z/](../../results/docker-quickstart/20261130T194701Z/)).
+Gate: Claude Code and Codex run through the gateway against a stand-in upstream that checks the injected key, and their request shapes are recorded. Tests cover every schema refusal, cap and canary case. The README quickstart runs next to Docker. It passed with fake keys: the first passing e2e run is [results/e2e-cli/20261130T014605Z/](../../results/e2e-cli/20261130T014605Z/), the recorded shapes are in [internal/schema/testdata/replay/](../../internal/schema/testdata/replay/), and the Docker quickstart ran in a Lima VM ([results/docker-quickstart/20261130T194701Z/](../../results/docker-quickstart/20261130T194701Z/)).
 
 ## 2. Fixes from the first audit
 
@@ -176,3 +176,5 @@ By 8 weeks after the v1.0.0 tag, at least 3 people outside the owner's own proje
 [#142]: https://github.com/dbabi/agent-gateway/issues/142
 [#143]: https://github.com/dbabi/agent-gateway/issues/143
 [#145]: https://github.com/dbabi/agent-gateway/issues/145
+[#146]: https://github.com/dbabi/agent-gateway/issues/146
+[#148]: https://github.com/dbabi/agent-gateway/issues/148

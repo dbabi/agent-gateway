@@ -1,4 +1,4 @@
-# python3 -I scripts/wiki-sync.py docs/wiki /tmp/agent-gateway-wiki-dry-145 dbabi/agent-gateway   (into a clone of the wiki, read-only: its push URL is set to DISABLED-no-push, and nothing is pushed)
+# python3 -I scripts/wiki-sync.py docs/wiki /tmp/agent-gateway-wiki-dry-145.GiWu dbabi/agent-gateway   (into a clone of the wiki, read-only: its push URL is set to DISABLED-no-push, and nothing is pushed)
 # the clone: git clone https://github.com/dbabi/agent-gateway.wiki.git, at d387bab Sync from docs/wiki at 7a08f4a; this branch on origin/main 7a08f4a
 (exit 0: the script fails if any relative link is left)
 
@@ -12,9 +12,9 @@ $ git -C <clone> status --short; git -C <clone> diff --stat | tail -1
  M Roadmap.md
  M Security-Model.md
  M Testing.md
- 9 files changed, 527 insertions(+), 354 deletions(-)
+ 9 files changed, 530 insertions(+), 354 deletions(-)
 
-$ python3 -I results/docs/wiki-v1/outcheck.py /tmp/agent-gateway-wiki-dry-145   (every link in the synced pages is absolute or names a page)
+$ python3 -I results/docs/wiki-v1/outcheck.py /tmp/agent-gateway-wiki-dry-145.GiWu   (every link in the synced pages is absolute or names a page)
 docs/THREAT-MODEL.md is linked from 9 pages: Configuration.md, Contributing.md, FAQ.md, Getting-Started.md, Home.md, How-It-Works.md, Roadmap.md, Security-Model.md, Testing.md
 docs/design/ARCHITECTURE.md is linked from 9 pages: Configuration.md, Contributing.md, FAQ.md, Getting-Started.md, Home.md, How-It-Works.md, Roadmap.md, Security-Model.md, Testing.md
 docs/design/PLAN.md is linked from 9 pages: Configuration.md, Contributing.md, FAQ.md, Getting-Started.md, Home.md, How-It-Works.md, Roadmap.md, Security-Model.md, Testing.md

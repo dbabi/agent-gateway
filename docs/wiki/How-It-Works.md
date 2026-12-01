@@ -764,7 +764,8 @@ The features that came later add these lines:
 - from the metrics ([#18](https://github.com/dbabi/agent-gateway/issues/18)): `metrics on <addr>` at start, and `metrics: sessions left out, since each one's name holds a secret value: <n>` at a scrape;
 - from the peer checks ([#15](https://github.com/dbabi/agent-gateway/issues/15), [#82](https://github.com/dbabi/agent-gateway/issues/82)): `admin: refused peer uid ...`, or `<socket>: refused peer uid ...` on a session's own socket.
 
-[ARCHITECTURE.md, section 2.7](../design/ARCHITECTURE.md#27-audit-records-and-log-lines) lists every line.
+[ARCHITECTURE.md, section 2.7](../design/ARCHITECTURE.md#27-audit-records-and-log-lines) lists these lines.
+The code logs more: a line for each listener at start, such as `gateway on unix:<path>`, and lines for errors, such as `listener stopped: <err>`.
 A line about an upstream error leaves the error's text out if it holds a secret: Go's HTTP client quotes the upstream's bytes in it, such as a malformed status line.
 
 | Known limit | Issue |
