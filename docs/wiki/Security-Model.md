@@ -255,7 +255,7 @@ These limits come from [DECISIONS.md](../../DECISIONS.md), [STATUS.md](../../STA
 | Missing today | Planned in |
 |---|---|
 | A run with real vendor keys. Every run so far used fake keys and stand-in upstreams. | [#21] |
-| A faster canary scanner. Request checks run at about 24 MB/s on a busy shared host: 45 ms for 1 MiB, and about 1.4 s at the 32 MiB cap. A body that still holds an escape after one JSON decode, such as code with backslashes, is scanned a third time, at about two thirds of that speed. | [#10] |
+| Request checks at 200 MB/s. One pass over the bytes for every canary and view is built, and a body that gets all three scans is checked at 29 to 50 MB/s on a busy shared host: 23 to 31 ms for 1 MiB, and about 0.7 to 1.2 s at the 32 MiB cap. The schema check now takes as long as the scans. | [#10] |
 | Short-lived session keys, minted and revoked over an admin socket. Today a session lives in the config file until you edit it and restart. | [#15] |
 | A policy per session. Today one policy covers every session. | [#16] |
 | Decoding a JSON escape split across two `partial_json` deltas. Today the joined view misses it. | [#12] |

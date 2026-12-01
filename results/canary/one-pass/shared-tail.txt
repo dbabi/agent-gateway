@@ -1,0 +1,26 @@
+# Issue #10: FuzzOracle's seeds against the one-pass Set as it was before each canary got its own tail, when every
+# canary read the longest canary's tail. go1.26.11 darwin/arm64, Apple M5 Pro. Fake canaries only, named by place.
+#
+# The Set is this change's internal/canary/canary.go less the per-canary tails (scan.off), laid over this tree with
+# -overlay; the tests are this change's:
+#
+#   go test -overlay ov.json -count=1 -run FuzzOracle ./internal/canary/
+#
+# The four seeds that write a canary's hex with a 0x before its last digit fail: cut between the 0 and the x (seeds
+# 14 and 16) or written a byte at a time (15 and 17), the decoy next to the longer key, and the key next to a longer
+# canary of the fuzzer's, are found by the Set and not by the oracle, whose own tail for that canary lost the 0 and
+# held one digit too few. With the per-canary tails, all of FuzzOracle's seeds pass (scripts/check.sh) and so did 3
+# minutes of fuzzing (fuzz.txt).
+
+--- FAIL: FuzzOracle (0.02s)
+    --- FAIL: FuzzOracle/seed#14 (0.00s)
+        onepass_test.go:120: a Set from canary 0, two writes: hit "1", the oracle ""
+    --- FAIL: FuzzOracle/seed#15 (0.00s)
+        onepass_test.go:120: a Set from canary 0, 1-byte writes: hit "1", the oracle ""
+    --- FAIL: FuzzOracle/seed#16 (0.00s)
+        onepass_test.go:120: a Set from canary 0, two writes: hit "0", the oracle ""
+    --- FAIL: FuzzOracle/seed#17 (0.00s)
+        onepass_test.go:120: a Set from canary 0, 1-byte writes: hit "0", the oracle ""
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/canary	1.605s
+FAIL

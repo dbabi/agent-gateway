@@ -281,9 +281,9 @@ func (s *Server) requestCanary(r *http.Request, ss *session.Session, body []byte
 	// the body as the vendor's JSON parser reads it (escapes such as \n decoded), and as a tool reads the tool-call
 	// arguments in it (decoded again)
 	for _, v := range unescapedViews(body) {
-		u := ss.Scanner()
-		u.Write(v)
-		if h := u.Hit(); h != "" {
+		sc.Reset()
+		sc.Write(v)
+		if h := sc.Hit(); h != "" {
 			return h
 		}
 	}
@@ -628,9 +628,9 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 		sc.Write(b)
 		slot := sc.Hit()
 		for _, v := range views[1:] {
-			u := q.session.Scanner()
-			u.Write(v)
-			slot = cmp.Or(slot, u.Hit())
+			sc.Reset()
+			sc.Write(v)
+			slot = cmp.Or(slot, sc.Hit())
 		}
 		if slot != "" {
 			clear()

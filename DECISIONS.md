@@ -288,3 +288,46 @@ Each decision, and why. Newest last.
     log copies, such as the query, the line has `<placeholder>`. The script fails on a request so flagged, or with no
     flag at all, on the key in a recorded request, and on an Anthropic request with `Authorization` or an OpenAI one with
     `x-api-key`. Limit: only the raw key counts, and a header name is not read (net/http changes its case).
+
+## 2026-11-30: fast checks
+
+43. **One pass reads every view for every canary** (#10). Each of a session's canaries had a scanner, and each scanner
+    read every byte once for each of its 5 views, through a function call a byte, grew a new buffer in each view for
+    every 64 KiB, and ran `bytes.Contains` over all each view kept, 10 times a write (the raw value in 3 views, 6
+    base64 forms, the hex). A session with a decoy did all that twice for each of a request body's three forms (as
+    sent, and JSON-unescaped once and twice).
+    Now a `canary.Set` reads each write once: a table gives each byte's class, and one loop appends the byte to each of
+    the raw, numbered, base64 and hex views that keeps it. The line views move their place only at a newline, a `:` or
+    a `|`, and read every byte only while one is at a line's start or in a dump. All the canaries share the views and
+    their tails, one byte short of the longest pattern. Each view's bytes are then searched once for every canary's
+    patterns: each is at least 24 bytes long, so the search reads an 8-byte gram every 17 to 64 bytes, looks it up in a
+    table of each pattern's grams at the offsets such a read can land on, and compares a pattern in full only where its
+    gram is. Until it has searched 1 KiB, a Set searches pattern by pattern, so the scan of a header value, which the
+    reply check runs with a fresh scanner for each, builds no table. The gateway now `Reset`s one Set between a
+    request's forms, and between a buffered reply's, where it made a new one for each. Once a Set's buffers have grown,
+    a write allocates nothing (`TestSetOnePass`; before, a 255 KiB write allocated 176 times with one canary and 2816
+    with 16: `results/canary/one-pass/before.txt`). The views, the 64 KiB pieces and the points at which a write is
+    searched are the old scanner's, and each canary is found only in the part of the shared tail it would keep alone,
+    so a Set finds exactly what a scanner for each canary found, even a value whose last digits a line number or an
+    `xxd -e` group could still drop after the write. With the longest canary's tail for all, a Set found more: a
+    shorter canary's hex with a `0x` before its last digit, cut by a write between the `0` and the `x`. That canary's
+    own scanner lost the `0` from its tail at the `x`, and held one digit too few until its tail filled again, so a Set
+    keeps, for each canary and view, where that canary's own tail starts, from write to write. Four seeds pin it, cut
+    there and written a byte at a time, and fail without it (`results/canary/one-pass/shared-tail.txt`). The old
+    scanner is kept as the oracle (`internal/canary/oracle_test.go`): `FuzzOracle` checks each canary against it,
+    alone and in a Set, in one write, in two and in writes of 1 to 7 bytes, and `TestOracleLarge` across a 64 KiB
+    boundary. It ran for 3 minutes on every core, 1.38 million inputs, with no difference
+    (`results/canary/one-pass/fuzz.txt`). Limit, as before: a canary's own scanner misses that hex form too, alone or
+    as the longest in a Set, though one write finds it; a tail one byte longer in the hex view would find it, and this
+    change keeps what the scanner found.
+    On a host shared with other agents' builds and VMs, at load average 57 to 69, `scripts/bench.sh` ran the request
+    checks of the 16 MiB body at 8.4 to 11.9 MB/s before (origin/main 6e5aaa8,
+    `results/bench/gateway-20261201T031103Z.txt`) and at 28.7 to 49.8 MB/s after
+    (`results/bench/gateway-20261201T031244Z.txt`). Measured in turns at load 47 to 69, so the load hit both sides
+    alike, the checks ran 3.7 to 4.4 times as fast, their canary scans 4 to 10 times, a buffered reply's checks 3.5 to
+    4.6 times, a stream's 2.3 to 3.7, and one Scanner over 1 MiB of text 2.9 to 6.8 times
+    (`results/canary/one-pass/bench.txt`, from `turns.sh`). Limit: the 200 MB/s the issue asks for is missed, by 3.5 to
+    4 times at that load (49.2 to 57.7 MB/s in turns). The body is 17.4 MB, so 200 MB/s leaves 87 ms for the whole
+    check, and each half takes more than that alone: `schema.Validate`, which walks the JSON with encoding/json's
+    tokens for its caps and then decodes it again, 177 to 258 ms, and the canary scans 141 to 226 ms, since each of
+    the body's three forms is still built whole and scanned on its own.
