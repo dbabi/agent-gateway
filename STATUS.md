@@ -41,7 +41,8 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   Evidence: `scripts/e2e-cli.sh` and `results/e2e-cli/20261130T014605Z/`; again on main 99a4968, after the
   high-priority fixes: `results/e2e-cli/20261130T194608Z/`. Every run there was on macOS: CI's `e2e` job (#13) runs
   the script on Linux, with Claude Code from npm and Codex from its GitHub release at the pinned versions, and keeps
-  each run as the CI run's artifact. No CI run of it has happened yet.
+  each run as the CI run's artifact. No CI run of it has happened yet. Its key check deletes every run file that holds
+  a key, not just the first (`results/ci/key-scrub/e2e.txt`).
 - **The replay corpus** (`internal/schema/testdata/replay/`, 5 scrubbed requests) passes the default policy on every
   `go test`. `TestReplayPins` ties it to the CLI versions pinned in `scripts/e2e-cli.sh`, and checks that CI's `e2e`
   job reads its pins there (`results/ci/e2e/`).

@@ -645,8 +645,10 @@ Each decision, and why. Newest last.
     needs its digest too, or the job fails. npm's own integrity check covers Claude Code, whose version can't be
     published twice. The script's key fingerprint used `shasum`, which comes with perl: on a Linux box without it, the
     script stopped with exit 127 and no `FAIL` line, so it now falls back to `sha256sum`, which gives the same
-    fingerprint. A run file that holds a key is now deleted before the script fails, so no key reaches `results/` or
-    the job's public artifact. The keys are fake and made per run, as on the Mac, and every listener is on loopback.
+    fingerprint. Every run file that holds a key is now deleted, each with its `FAIL` line, before the script fails,
+    so no key reaches `results/` or the job's public artifact; at first only the first such file was, and the review
+    found a second one left (`results/ci/key-scrub/`). The keys are fake and made per run, as on the Mac, and every
+    listener is on loopback.
     Limits: the job installs no `bwrap`, which Codex's read-only sandbox uses on Linux, so there Codex's `echo hi` may
     fail while its turn still goes through the gateway; it runs on amd64 only; and no CI run of it has happened yet,
     so the first one is its evidence.

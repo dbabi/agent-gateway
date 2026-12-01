@@ -124,12 +124,14 @@ stamp=$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$OUT/$stamp"
 # the stand-in never logged a key; the CLI outputs and logs name the fake keys only by fingerprint below
 cp "$TMP/upstream.jsonl" "$TMP/audit.jsonl" "$TMP/claude.out" "$TMP/codex.out" "$TMP/gateway.err" "$OUT/$stamp/" 2>/dev/null || true
+# every file that holds a key goes, so no key stays in results/, nor in CI's upload of them; then the run fails
+held=0
 for f in "$OUT/$stamp"/*; do
   for k in "$REAL_ANTHROPIC" "$REAL_OPENAI" "$SESSION"; do
-    # the file goes, so no key stays in results/, nor in CI's upload of them
-    if grep -qF -- "$k" "$f"; then rm -f "$f"; die "$f held a key value; it is deleted"; fi
+    if grep -qF -- "$k" "$f"; then rm -f "$f"; echo "FAIL: $f held a key value; it is deleted" >&2; held=1; break; fi
   done
 done
+[ $held -eq 0 ] || exit 1
 
 {
   echo "# e2e-cli run $stamp"
