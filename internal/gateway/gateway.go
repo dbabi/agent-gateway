@@ -19,6 +19,8 @@ import (
 	"errors"
 	"io"
 	"log"
+	"maps"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -29,6 +31,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dbabi/agent-gateway/internal/audit"
 	"github.com/dbabi/agent-gateway/internal/schema"
@@ -194,18 +197,21 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, bound *session.Se
 		ok = false
 	}
 	if !ok {
-		if r.Context().Err() == nil {
-			s.deny(w, q, http.StatusServiceUnavailable, "body_slots", "", "", "")
+		if r.Context().Err() != nil {
+			panic(http.ErrAbortHandler) // the agent left: no reply at all, as for client_gone below
 		}
+		s.deny(w, q, http.StatusServiceUnavailable, "body_slots", "", "", "")
 		return
 	}
 	var c schema.Checked
 	var rj *schema.Rejection
+	var slot string
 	err := func() error {
 		defer func() { <-s.bodies; <-share }() // on a panic too: a slot not given back is lost for good
 		body, err := s.readBody(w, r, q.start)
 		if err == nil {
 			c, rj = schema.Validate(ep, body, s.Policy)
+			slot = s.requestCanary(r, q.session, ep.Vendor, c.Body) // the costliest check, so within the slot too
 		}
 		return err
 	}()
@@ -218,19 +224,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, bound *session.Se
 	case errors.Is(err, errEncoding):
 		s.deny(w, q, http.StatusBadRequest, "field", "/", "Content-Encoding: only identity and gzip are accepted", "")
 		return
-	case err != nil:
-		return // the client went away
+	case err != nil: // a body cut short, or a bad chunk; if the client left, the refusal's write fails, and its record stays
+		s.deny(w, q, http.StatusBadRequest, "field", "/", "the request body could not be read", "")
+		return
 	}
 	// the canaries first: a refusal of the betas or the schema would quote a canary used as a beta or a key name
-	if slot := s.requestCanary(r, q.session, c.Body); slot != "" {
+	if slot != "" {
 		s.deny(w, q, http.StatusForbidden, "canary", "", "", slot)
 		return
 	}
-	hdr := "anthropic-beta"
-	if ep.Vendor == "openai" {
-		hdr = "openai-beta"
-	}
-	if b := schema.CheckBetas(ep.Vendor, r.Header.Values(hdr), s.Policy); b != nil {
+	if b := schema.CheckBetas(ep.Vendor, r.Header.Values(betaHeader(ep.Vendor)), s.Policy); b != nil {
 		s.reject(w, q, b)
 		return
 	}
@@ -252,16 +255,21 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, bound *session.Se
 		return
 	}
 	resp, err := s.send(r, ep, c, up)
+	if err != nil && r.Context().Err() != nil { // the agent's leaving canceled the upstream request
+		s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "outcome": "client_gone",
+			"bytes": 0, "ms": time.Since(q.start).Milliseconds()})
+		// no reply at all: net/http cancels the context of an agent that only half-closed too, and would answer it,
+		// still reading, with an empty 200
+		panic(http.ErrAbortHandler)
+	}
 	if err != nil {
 		what := "unreachable"
 		var ne net.Error
 		if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout() {
 			what = "timeout"
 		}
-		log.Printf("%s: %s %s: %v", q.id, ep.Vendor, ep.Path, err)
-		if r.Context().Err() == nil {
-			s.deny(w, q, http.StatusBadGateway, "upstream", "", "", what)
-		}
+		log.Printf("%s: %s %s: %s", q.id, ep.Vendor, ep.Path, s.errText(err))
+		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", what)
 		return
 	}
 	defer resp.Body.Close()
@@ -291,12 +299,12 @@ func clientKey(h http.Header) string {
 	return k
 }
 
-// requestCanary is the slot of the first of the session's canaries found in what would leave for the vendor: the
+// requestCanary is the slot of the first of the session's canaries found in what would leave for vendor: the
 // forwarded headers and the checked body. Never the client's auth headers, which always hold the session key and
 // never leave.
-func (s *Server) requestCanary(r *http.Request, ss *session.Session, body []byte) string {
+func (s *Server) requestCanary(r *http.Request, ss *session.Session, vendor string, body []byte) string {
 	sc := ss.Scanner()
-	for _, k := range forwardHeaders {
+	for _, k := range forwarded(vendor) {
 		for _, v := range r.Header.Values(k) {
 			sc.Write([]byte(v + "\n"))
 		}
@@ -529,14 +537,28 @@ func nilIfEmpty(s string) any {
 	return s
 }
 
-// forwardHeaders are the client headers the gateway passes on, besides the key it injects: the API version, the
-// checked betas, and the content negotiation. Client auth never goes: the placeholder key, an Authorization header,
-// a cookie.
+// forwardHeaders are the client headers the gateway passes on to either vendor, besides the key it injects: the API
+// version and the content negotiation. Each vendor also gets its own betas, and no other's (forwarded). Client auth
+// never goes: the placeholder key, an Authorization header, a cookie. Nor does the client's Content-Type: a POST goes
+// as application/json, the one type its body was checked as.
 var (
-	forwardHeaders = []string{"Content-Type", "Accept", "Anthropic-Version", "Anthropic-Beta", "Openai-Beta", "User-Agent",
+	forwardHeaders = []string{"Accept", "Anthropic-Version", "User-Agent",
 		"X-Openai-Internal-Codex-Responses-Lite"} // Codex's request format; only "true" passes
 	reVersion = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 )
+
+// betaHeader is the header that carries vendor's betas: the one CheckBetas checks for it.
+func betaHeader(vendor string) string {
+	if vendor == "openai" {
+		return "Openai-Beta"
+	}
+	return "Anthropic-Beta"
+}
+
+// forwarded is the client headers that go to vendor: forwardHeaders, and its own betas, the only ones checked.
+func forwarded(vendor string) []string {
+	return append([]string{betaHeader(vendor)}, forwardHeaders...)
+}
 
 // send is the upstream request: the checked body, the forwarded headers and the injected key.
 func (s *Server) send(r *http.Request, ep schema.Endpoint, c schema.Checked, up Upstream) (*http.Response, error) {
@@ -551,7 +573,7 @@ func (s *Server) send(r *http.Request, ep schema.Endpoint, c schema.Checked, up 
 	if err != nil {
 		return nil, err
 	}
-	for _, k := range forwardHeaders {
+	for _, k := range forwarded(ep.Vendor) {
 		for _, v := range r.Header.Values(k) {
 			if k == "Anthropic-Version" && !reVersion.MatchString(v) || k == "X-Openai-Internal-Codex-Responses-Lite" && v != "true" {
 				continue
@@ -565,7 +587,9 @@ func (s *Server) send(r *http.Request, ep schema.Endpoint, c schema.Checked, up 
 		out.Header.Set("Authorization", "Bearer "+up.Key)
 	}
 	out.Header.Set("Accept-Encoding", "identity") // the reply is scanned as sent: no compressed bytes
-	if ep.Method != http.MethodPost {
+	if ep.Method == http.MethodPost {
+		out.Header.Set("Content-Type", "application/json")
+	} else {
 		out.ContentLength = 0
 	}
 	return s.Transport.RoundTrip(out)
@@ -589,19 +613,29 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 	}
 	m := newMatcher(key)
 	sc := q.session.Scanner()
-	for k, vs := range resp.Header {
+	// the headers in the order the agent gets them, sorted by name: as the lines it reads, "name: value", and the names
+	// and the values apart, each on a line of its own, so a secret in a name is found too, and so is one split between
+	// a name and its value, or across two names or two values, as one split across two lines of a body is
+	var lines, names, values []byte
+	for _, k := range slices.Sorted(maps.Keys(resp.Header)) {
 		if strings.HasPrefix(http.CanonicalHeaderKey(k), "Agent-Gateway-") {
 			delete(resp.Header, k)
 			continue
 		}
-		for _, v := range vs {
-			sc.Write([]byte(v + "\n"))
-			if m.contains(v) {
-				s.alert(q, "reflect", "header")
-				s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "reflect")
-				return 0, "reflect"
-			}
+		names = append(names, k+"\n"...)
+		for _, v := range resp.Header[k] {
+			lines = append(lines, k+": "+v+"\n"...)
+			values = append(values, v+"\n"...)
 		}
+	}
+	texts := [][]byte{lines, names, values}
+	if slices.ContainsFunc(texts, func(t []byte) bool { return m.contains(string(t)) }) {
+		s.alert(q, "reflect", "header")
+		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "reflect")
+		return 0, "reflect"
+	}
+	for _, t := range texts {
+		sc.Write(t)
 	}
 	if slot := sc.Hit(); slot != "" {
 		s.alert(q, "canary_reply", "header")
@@ -617,10 +651,20 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 	}
 	// a client reads two lines as one value, joined by a comma, so one line that lists two types is refused too (and
 	// so is a comma in a quoted parameter, which no vendor sends)
-	if ct := strings.Join(resp.Header.Values("Content-Type"), ","); strings.Contains(ct, ",") {
+	ct := strings.Join(resp.Header.Values("Content-Type"), ",")
+	if strings.Contains(ct, ",") {
 		log.Printf("%s: upstream sent %d Content-Type values", q.id, strings.Count(ct, ",")+1)
 		s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "content_type") // the checks read the body as one type only
 		return 0, "content_type"
+	}
+	// the checks read a reply as UTF-8, and an SDK decodes an error body by the charset its type names (httpx's
+	// Response.text), so a type that names one must name utf-8, in a value that parses
+	if strings.Contains(strings.ToLower(ct), "charset") {
+		if _, ps, err := mime.ParseMediaType(ct); err != nil || !strings.EqualFold(ps["charset"], "utf-8") {
+			log.Printf("%s: upstream sent a charset other than utf-8", q.id)
+			s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "charset")
+			return 0, "charset"
+		}
 	}
 	h := w.Header()
 	for k, vs := range resp.Header {
@@ -633,11 +677,21 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 			delete(h, k)
 		}
 	}
+	var n, seen int64
+	// abort ends the reply broken, as a break on the vendor's side would: the agent's read fails, so it can't take what
+	// it got for the whole reply. Before the head goes out, the agent gets no reply at all.
+	abort := func(outcome string) {
+		s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "status": resp.StatusCode,
+			"outcome": outcome, "bytes": n, "ms": time.Since(q.start).Milliseconds()})
+		panic(http.ErrAbortHandler)
+	}
 	// the request, not the reply's type, says how the agent reads a 2xx reply: an SDK that asked for a stream reads it
 	// as SSE whatever its type, and one that did not reads it as JSON
 	if !stream || resp.StatusCode/100 != 2 {
 		b, err := io.ReadAll(io.LimitReader(resp.Body, s.Caps.MaxReply+1))
 		switch {
+		case err != nil && ctx.Err() != nil: // the agent's leaving ended the read: no refusal, and no log line
+			abort("client_gone")
 		case err != nil:
 			clear()
 			s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "unreachable")
@@ -668,6 +722,13 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 			s.deny(w, q, http.StatusBadGateway, "canary_reply", "", "", slot)
 			return 0, "canary_reply"
 		}
+		// the checks read b as UTF-8, and so must the agent: a JSON parser that reads bytes takes a NUL for UTF-16 or
+		// UTF-32 (Python's json.loads, which httpx's Response.json calls), and JSON in UTF-8 holds none
+		if bytes.IndexByte(b, 0) >= 0 || !utf8.Valid(b) {
+			clear()
+			s.deny(w, q, http.StatusBadGateway, "upstream", "", "", "charset")
+			return 0, "charset"
+		}
 		h.Set("Content-Length", strconv.Itoa(len(b)))
 		w.WriteHeader(resp.StatusCode)
 		w.Write(b)
@@ -676,14 +737,6 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 	w.WriteHeader(resp.StatusCode)
 	rc := http.NewResponseController(w)
 	rc.Flush()
-	var n, seen int64
-	// abort ends the stream broken, as a break on the vendor's side would: the agent's read fails, so it can't take
-	// what it got for the whole reply
-	abort := func(outcome string) {
-		s.Audit.Write(map[string]any{"type": "llm_end", "id": q.id, "session": q.session.Name, "status": resp.StatusCode,
-			"outcome": outcome, "bytes": n, "ms": time.Since(q.start).Milliseconds()})
-		panic(http.ErrAbortHandler)
-	}
 	// the joined text of the delta events, what the client reads once it joins them: as each event's JSON decodes it,
 	// for text, and decoded again (jm2, js2), as a tool reads partial_json and arguments, which are JSON
 	var joined sseText
@@ -758,7 +811,7 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 				outcome := "client_gone" // the agent's leaving ended the upstream request
 				if ctx.Err() == nil {
 					outcome = "upstream_cut"
-					log.Printf("%s: stream: %v", q.id, err)
+					log.Printf("%s: stream: %s", q.id, s.errText(err))
 				}
 				abort(outcome) // what was held back stays held
 			}
@@ -767,6 +820,20 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, q *req, strea
 	}
 	return n, "ok"
 }
+
+// errText is an upstream error's text for the process log, unless it holds a secret in a form the audit log finds:
+// Go's HTTP client quotes the upstream's bytes in its errors (a malformed status line, a header line with no colon, a
+// bad chunked trailer), and an upstream may send the injected key back there. It quotes them with %q, so the text is
+// read with %q's escapes dropped too, as the canary scan drops the bytes they stand for.
+func (s *Server) errText(err error) string {
+	if t := err.Error(); !s.Audit.Holds(t) && !s.Audit.Holds(reEscape.ReplaceAllString(t, "")) {
+		return t
+	}
+	return "an error that quotes a secret value, left out"
+}
+
+// reEscape is an escape %q writes for a byte or rune it does not print as is.
+var reEscape = regexp.MustCompile(`\\(?:x[0-9a-f]{2}|u[0-9a-f]{4}|U[0-9a-f]{8}|[abfnrtv])`)
 
 // alert logs and audits a reply the gateway refused or cut: the real key reflected, a canary, too many bytes, or an
 // event the joined view can't read.

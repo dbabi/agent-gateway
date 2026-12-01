@@ -1,0 +1,25 @@
+# #58 before the fix: the body slot is given back before requestCanary, so with MaxBodies 1 and 4 requests in flight,
+# 2 (with -race) to 4 (without) goroutines scan bodies at once, while only 1 is ever in readBody or schema.Validate.
+# Each body is 224 KiB that still holds escapes after one JSON decode, so it is scanned raw and in two decoded views.
+# code: origin/main c945bf7 internal/gateway/gateway.go, with the #58 test of this commit
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 23.61 22.24 19.91, written 2026-11-30T23:04Z from the run below
+# fake keys only
+
+# go test -race -count=1 -v -run TestCanaryScanUnderBodyCap ./internal/gateway/
+=== RUN   TestCanaryScanUnderBodyCap
+    gateway_test.go:708: 2164 samples while 4 requests were in flight, 1667 of them with a goroutine in requestCanary. Most goroutines at once in requestCanary: 2; in readBody or schema.Validate: 1. The requests got [200 200 200 200]
+    gateway_test.go:719: 2 goroutines at once in requestCanary with MaxBodies 1
+--- FAIL: TestCanaryScanUnderBodyCap (0.54s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	1.100s
+FAIL
+# go test -count=1 -v -run TestCanaryScanUnderBodyCap ./internal/gateway/
+=== RUN   TestCanaryScanUnderBodyCap
+    gateway_test.go:708: 375 samples while 4 requests were in flight, 300 of them with a goroutine in requestCanary. Most goroutines at once in requestCanary: 4; in readBody or schema.Validate: 1. The requests got [200 200 200 200]
+    gateway_test.go:719: 4 goroutines at once in requestCanary with MaxBodies 1
+--- FAIL: TestCanaryScanUnderBodyCap (0.15s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.657s
+FAIL
+# go test -race -count=10 -v -run TestCanaryScanUnderBodyCap ./internal/gateway/ | grep -c -- '--- FAIL'
+10

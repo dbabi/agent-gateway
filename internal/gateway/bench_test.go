@@ -58,7 +58,7 @@ func BenchmarkRequestChecks(b *testing.B) {
 				if _, rj := schema.Validate(schema.Endpoints["/anthropic/v1/messages"], body, &schema.Policy{}); rj != nil {
 					b.Fatal(rj)
 				}
-				if e.server.requestCanary(r, ss, body) != "" {
+				if e.server.requestCanary(r, ss, "anthropic", body) != "" {
 					b.Fatal("hit")
 				}
 			}

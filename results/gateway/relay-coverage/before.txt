@@ -1,0 +1,29 @@
+# #61 before the new cases: relay is 94.6% covered, and three of its blocks never run in any test: a canary in a
+# reply header (gateway.go:594), a buffered reply whose read fails (gateway.go:629) and a stream write that fails
+# because the agent left (gateway.go:738). The audit named a fourth, upstream_cut, at ab01d90:548; #41's
+# TestUpstreamCutErrors has run it since. No test sent the OpenAI key raw in a buffered body or a header, and no
+# Responses stream went through relay.
+# code: branch issue-58-gateway-low at d0ffcef (origin/main c945bf7 plus #58, #59 and #60), without the #61 tests
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 21.28 28.32 33.10, written 2026-11-30T23:27Z from the run below
+# fake keys only
+
+# go test -count=1 -coverprofile=/tmp/agent-gateway-fix-61/before.out ./internal/gateway/
+ok  	github.com/dbabi/agent-gateway/internal/gateway	12.453s	coverage: 96.3% of statements
+# go tool cover -func=/tmp/agent-gateway-fix-61/before.out | grep -E "relay|total"
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:572:	relay		94.6%
+total:								(statements)	96.3%
+# the 0-hit blocks of gateway.go, as line.col,line.col statements hits; relay is lines 572 to 757
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:165.49,168.3 2 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:235.86,237.4 1 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:254.20,254.20 0 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:301.35,301.61 1 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:327.52,328.26 1 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:340.16,342.3 1 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:395.29,397.3 1 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:484.12,486.3 1 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:487.106,489.3 1 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:537.16,539.3 1 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:542.125,543.13 1 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:594.34,598.3 3 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:629.19,632.29 3 0
+github.com/dbabi/agent-gateway/internal/gateway/gateway.go:738.20,740.6 1 0

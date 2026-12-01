@@ -4,7 +4,7 @@
 
 > **Early alpha (v0). Do not use it to protect anything that matters yet.**
 > It has run only with fake keys and stand-in upstreams. A run with real keys is planned ([#21](https://github.com/dbabi/agent-gateway/issues/21)).
-> Bugs found by the first code audit are still open ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)). This page names each one that changes what a step does.
+> Every bug found by the first code audit is fixed ([milestone 2](https://github.com/dbabi/agent-gateway/milestone/2)).
 
 This page follows a model request, its reply and a proxy tunnel through the code.
 Each step names its function and its file. Paths are relative to the repo root.
@@ -72,7 +72,7 @@ The first step that fails answers the agent, and the vendor gets nothing.
 | 11 | [Key injection](#11-key-injection) | `Server.send` | none |
 | 12 | [Pinned dial](#12-pinned-dial) | `egress.Dialer.Transport` | 502 `upstream` |
 
-Steps 6 to 8 answer in the reverse order. `schema.Validate` runs first, while the request holds its body slot, but a canary gets its refusal first, then a beta, then the schema.
+Steps 6 to 8 answer in the reverse order. `schema.Validate` and then the canary scan run first, while the request holds its body slot, but a canary gets its refusal first, then a beta, then the schema.
 So a canary used as a JSON key name or a beta gets 403 `canary`, never a refusal that would quote it.
 
 ### Refusals
@@ -208,13 +208,9 @@ The agent's auth headers never go to the vendor, and the canary scan skips them:
 | Model requests in flight | `caps.session_requests` | 8 | One session. The slot is held until the reply ends. | 429 `session_requests`, with `X-Should-Retry: true` |
 | Bodies read and checked at once | `caps.max_bodies` | 6 | All sessions. One session holds at most half of them (at least 1). | The request waits up to 5 s, or half of `caps.body_timeout_s` if that is shorter, then gets 503 `body_slots`, with `X-Should-Retry: true`. |
 
-A request takes one of its session's share of the body slots, then a body slot, before `readBody`. It gives both back after `schema.Validate`, or when `readBody` or `schema.Validate` panics.
+A request takes one of its session's share of the body slots, then a body slot, before `readBody`. It gives both back after the canary scan, the costliest check, or when `readBody`, `schema.Validate` or the scan panics.
 `Session.Share` makes a session's share at its first request, so a session the admin socket adds later gets one too.
 So one session that stalls its bodies holds only its share, and the other sessions still get slots.
-
-| Known limit | Issue |
-|---|---|
-| The canary scan runs after the body slot is given back, so `max_bodies` does not bound it. | [#58](https://github.com/dbabi/agent-gateway/issues/58) |
 
 ### 5. Body caps
 
@@ -229,6 +225,7 @@ So one session that stalls its bodies holds only its share, and the other sessio
 `config.Parse` refuses a cap below 0 or past its most (1 GiB for bytes, a day for seconds) before it uses it, so no cap can overflow and turn itself off.
 `Content-Encoding` may be absent, `identity`, or `gzip` once.
 Anything else, or a broken gzip stream, gets 400 `field`: `Content-Encoding: only identity and gzip are accepted`.
+A body that can't be read, such as one cut short or with a bad chunk, gets 400 `field`: `the request body could not be read`. If the client has left, the refusal goes nowhere, and its audit record stays.
 The gateway checks and forwards the decoded body.
 Once the body is in, `readBody` lifts the read deadline, so a long reply is not cut.
 
@@ -288,14 +285,11 @@ Any other value gets 400 `beta_header`.
 A refused value that matches `^[a-z0-9][a-z0-9=_.-]{0,63}$` gets the vendor's own wording: `capability_rejected: beta_header:<value>`. The audit record also names it in `name`.
 Claude Code then retries without that beta. [Testing](Testing.md) covers the run that measured it.
 Any other refused value, such as one with upper case or a space, gets only the message `agent-gateway beta_header`. Its audit record has no `name`.
-
-| Known limit | Issue |
-|---|---|
-| Both vendors' beta headers go to either vendor, and only the target vendor's header is checked. | [#59](https://github.com/dbabi/agent-gateway/issues/59) |
+Only the header checked goes to the vendor: a request to `/openai` drops `anthropic-beta`, and one to `/anthropic` drops `openai-beta`.
 
 ### 8. Canary scan
 
-`Server.requestCanary` scans what would leave for the vendor:
+`Server.requestCanary` scans what would leave for the vendor, while the request still holds its body slot ([step 4](#4-slots)):
 
 1. The values of the forwarded headers ([step 11](#11-key-injection)), then the checked body, as one stream.
 2. If the body holds a backslash, the body again with its JSON escapes decoded (`unescapeJSON`). That is the body as the vendor's JSON parser reads it.
@@ -346,7 +340,8 @@ If the write fails, the request gets 503 `audit_unavailable`, and the vendor get
 - The URL: the vendor's base URL and its own path. The base URL is `upstreams.<vendor>.base_url`, by default `https://api.anthropic.com` or `https://api.openai.com`.
 - The query, only as `beta=true`.
 - The checked body.
-- These headers of the agent's request, and no others: `Content-Type`, `Accept`, `Anthropic-Version` (only as a date, `YYYY-MM-DD`), `Anthropic-Beta`, `Openai-Beta`, `User-Agent`, and `X-Openai-Internal-Codex-Responses-Lite` (only `true`, Codex's request format).
+- These headers of the agent's request, and no others: `Accept`, `Anthropic-Version` (only as a date, `YYYY-MM-DD`), `User-Agent`, `X-Openai-Internal-Codex-Responses-Lite` (only `true`, Codex's request format), and the vendor's own beta header, the one [step 7](#7-betas) checked: `Anthropic-Beta` to Anthropic, `Openai-Beta` to OpenAI.
+- `Content-Type: application/json` on a POST, whatever the agent sent: the one type the body was checked as.
 - The real key, in `x-api-key` for Anthropic or in `Authorization: Bearer` for OpenAI.
 - `Accept-Encoding: identity`, so the reply comes back uncompressed and the reply checks read it as sent.
 
@@ -378,13 +373,13 @@ A match found later cuts the stream.
 | # | Step | On a hit |
 |---|---|---|
 | 1 | Auth failure: the vendor answered 401 or 403. | 502 `upstream`, with no vendor byte |
-| 2 | Header scan: the vendor's `Agent-Gateway-*` headers are dropped. Every other header value is checked. | 502 `upstream` for the real key, 502 `canary_reply` for a canary, and an alert |
-| 3 | Encoding: `Content-Encoding` must be absent or one `identity` value, and `Content-Type` must name at most one type. A client may decode each coding listed, or read the body as any type listed. It reads two `Content-Type` lines as one value, joined by a comma, so a comma refuses the reply too. The type does not pick step 5 or 6: the request's `stream` does, since that is how the agent's SDK reads the reply. | 502 `upstream` |
+| 2 | Header scan: the vendor's `Agent-Gateway-*` headers are dropped. Every other header is checked, its name too, sorted by name as the agent gets them: as `name: value` lines, and the names and the values each on lines of their own, so a key split between a name and its value, or across two names or two values, is found. | 502 `upstream` for the real key, 502 `canary_reply` for a canary, and an alert |
+| 3 | Encoding: `Content-Encoding` must be absent or one `identity` value, and `Content-Type` must name at most one type. A client may decode each coding listed, or read the body as any type listed. It reads two `Content-Type` lines as one value, joined by a comma, so a comma refuses the reply too. A type that names a charset must name `utf-8`: the checks read the reply as UTF-8, and httpx decodes an error body by the charset its type names. The type does not pick step 5 or 6: the request's `stream` does, since that is how the agent's SDK reads the reply. | 502 `upstream` |
 | 4 | Headers out: every header passes, except the connection-level ones (such as `Connection` and `Transfer-Encoding`), `Content-Length` and `Set-Cookie`. | none |
-| 5 | A buffered reply: a 2xx to a request without `stream: true`, whatever its type, or any reply that is not a 2xx. The gateway reads it whole, then checks it. | 502 `reply_bytes`, `upstream` or `canary_reply`. A key or a canary also raises an alert. |
+| 5 | A buffered reply: a 2xx to a request without `stream: true`, whatever its type, or any reply that is not a 2xx. The gateway reads it whole, then checks it. A body with a NUL byte, or that is not UTF-8, is refused too: Python's `json.loads` reads bytes with NULs as UTF-16 or UTF-32. | 502 `reply_bytes`, `upstream` or `canary_reply`. A key or a canary also raises an alert. |
 | 6 | A stream: a 2xx to a request with `stream: true`, read as SSE whatever its type. The status line goes out first. Each read is checked before it passes. | The stream is cut, and an alert is raised. |
 
-The refusal's audit record tells the 502 `upstream` cases apart by its `name`: `auth`, `reflect` (the real key), `encoding`, `content_type`, `timeout` or `unreachable`.
+The refusal's audit record tells the 502 `upstream` cases apart by its `name`: `auth`, `reflect` (the real key), `encoding`, `content_type`, `charset`, `timeout` or `unreachable`.
 A vendor error such as a 429 reaches the agent as the vendor sent it, after the same checks.
 
 ### The reflect matcher
@@ -403,12 +398,12 @@ A vendor error such as a 429 reaches the agent as the vendor sent it, after the 
 The canary scanner holds nothing back, as for a canary: a stream that splits a form only it reads across events may pass the part before the cut.
 So a key split across two reads is caught, and every other byte passes at once.
 `rest` releases that tail when the stream ends.
-`contains` checks header values, which never stream.
+`contains` checks the header text, names and values, which never streams.
 
 ### Canary scans of the reply
 
 The reply relay scans for the session's canaries as [the request path](#8-canary-scan) does, with a fresh `canary.Set` from `Session.Scanner`.
-It reads the header values first, then the body.
+It reads the headers first, then the body.
 
 ### Two more views
 
@@ -489,7 +484,7 @@ What was held back stays held.
 
 ### How a reply ends
 
-When the vendor has answered, the request ends with an `llm_end` record. Its `outcome` says how:
+When the vendor has answered, or the agent has gone away before it did, the request ends with an `llm_end` record. Its `outcome` says how:
 
 | `outcome` | What happened |
 |---|---|
@@ -499,12 +494,13 @@ When the vendor has answered, the request ends with an `llm_end` record. Its `ou
 | `canary_reply` | The reply held a canary. |
 | `encoding` | The vendor sent a compressed reply, or more than one `Content-Encoding` value. |
 | `content_type` | The vendor sent more than one `Content-Type` value: two lines, or one line that lists two types. |
+| `charset` | The vendor's `Content-Type` named a charset other than `utf-8`, or a buffered body held a NUL byte or was not UTF-8. |
 | `reply_bytes` | The reply passed `caps.max_reply_bytes`. |
 | `event_bytes` | A stream's line, or an event's data, passed 4 MiB, more than the SSE-joined view holds. |
 | `event_lines` | A stream's event has `data:` lines that read as one text joined and as another one by one. |
 | `upstream_read` | Reading a buffered reply failed. |
 | `upstream_cut` | The vendor's stream broke, so the agent's broke too. |
-| `client_gone` | The agent stopped reading, or went away mid-stream. |
+| `client_gone` | The agent stopped reading, or went away mid-stream, or before the vendor answered, which cancels the vendor request. That last record has no `status`. An agent that went away before the head went out gets no reply at all: the connection is aborted, since net/http also takes a client that only half-closed, and may still read, for gone. |
 
 | Known limit | Issue |
 |---|---|
@@ -684,7 +680,7 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 | `start` | `serve` starts | `version`, `listeners`, `proxy_listeners`, `admin` (whether the admin socket is on) |
 | `stop` | `serve` stops | none |
 | `llm` | The gateway allows or refuses a request. | `id`, `decision`. Allow: `session`, `vendor`, `endpoint`, `model`, `stream`, `server_tools`, `body.sha256`, `body.len`. Refusal: `status`, `what`, `vendor`, and when known `endpoint`, `session`, `ptr`, `name`, and `socket` on a session's own socket. Refusals before the session check past 10 a second: only `decision` and `suppressed`, their count, with no `id`. |
-| `llm_end` | The vendor's reply ends. | `id`, `session`, `status` (the vendor's), `outcome`, `bytes` (what reached the agent), `ms` |
+| `llm_end` | The vendor's reply ends, or the agent goes away before it comes. | `id`, `session`, `status` (the vendor's, if it answered), `outcome`, `bytes` (what reached the agent), `ms` |
 | `alert` | A reply is refused or cut for the real key or a canary, or a stream for its size or an event's, or for an event that reads as two texts. Also a request on a session's own socket with another session's key or canary. | `id`, `session`, `reason` (`reflect`, `canary_reply`, `reply_bytes`, `event_bytes` or `event_lines`), `where` (`header`, `body` or `stream`). For a request on a session's own socket: `reason` `wrong_session`, `where` (`gw.sock`, with `id`, or `proxy.sock`), `socket` (its session), `owner` (the session that holds the value) and `live`, and no `session`. |
 | `connect` | The proxy allows or refuses a CONNECT. A tunnel refused at a ClientHello gets a second one, a refusal with `code` `sni_mismatch`, after its allow record. | `decision`, `session` (empty with no session key). Allow: `entry`, `addr`. Refusal: `code`, and when known `entry`, `what`. A refusal of the key on a session's own socket: `socket`, and `session` empty. |
 | `connect_end` | A tunnel closes. A tunnel refused at a ClientHello has none. | `session`, `entry`, `up` and `down` (bytes), `ms` |
@@ -707,12 +703,12 @@ These lines come from the [Docker quickstart run](../../results/docker-quickstar
 
 The process log on stderr is a separate stream.
 It has `WARNING` lines at start, a `DENY` line for each refusal of the gateway (past 10 a second, refusals before the session check share one `DENY suppressed=` line a second), an `ALERT` line for each `alert` record, and an `audit: rotated` line for each rotation of the audit log.
+A line about an upstream error leaves the error's text out if it holds a secret: Go's HTTP client quotes the upstream's bytes in it, such as a malformed status line.
 
 | Known limit | Issue |
 |---|---|
 | With no `audit_max_bytes`, the file grows with no end. The gateway's own rotation is by size only ([#85](https://github.com/dbabi/agent-gateway/issues/85)). Reopening the file on SIGHUP, so that logrotate can rotate it, is planned. | [#19](https://github.com/dbabi/agent-gateway/issues/19) |
 | Nothing shows an edited or truncated log. A hash chain over the records is planned. | [#20](https://github.com/dbabi/agent-gateway/issues/20) |
-| A body read error that is not a cap gets an empty 200 and no record. A vendor call that fails after the agent left leaves an allow record with no outcome. | [#60](https://github.com/dbabi/agent-gateway/issues/60) |
 
 ## Package map
 

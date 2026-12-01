@@ -1,0 +1,21 @@
+# #59 before the fix: the stand-in upstream gets the other vendor's beta header, with a value that vendor's own check
+# refuses, and the client's Content-Type text/plain, on every endpoint; a GET gets the Content-Type too
+# code: branch issue-58-gateway-low at 2c21382 (origin/main c945bf7 plus #58), internal/gateway/gateway.go, with the
+# #59 test of this commit
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 47.39 36.63 27.17, written 2026-11-30T23:10Z from the run below
+# fake keys only
+
+# go test -race -count=1 -v -run TestCrossVendorBetaDropped ./internal/gateway/
+=== RUN   TestCrossVendorBetaDropped
+    gateway_test.go:422: POST /anthropic/v1/messages: the upstream got Anthropic-Beta ["claude-code-20250219"], Openai-Beta ["assistants=v2"], Content-Type ["text/plain"]
+    gateway_test.go:424: POST /anthropic/v1/messages: the upstream got Anthropic-Beta ["claude-code-20250219"], Openai-Beta ["assistants=v2"], Content-Type ["text/plain"], want Anthropic-Beta ["claude-code-20250219"], Openai-Beta [], Content-Type ["application/json"]
+    gateway_test.go:422: POST /openai/v1/responses: the upstream got Openai-Beta ["responses=experimental"], Anthropic-Beta ["files-api-2025-04-14"], Content-Type ["text/plain"]
+    gateway_test.go:424: POST /openai/v1/responses: the upstream got Openai-Beta ["responses=experimental"], Anthropic-Beta ["files-api-2025-04-14"], Content-Type ["text/plain"], want Openai-Beta ["responses=experimental"], Anthropic-Beta [], Content-Type ["application/json"]
+    gateway_test.go:422: POST /openai/v1/chat/completions: the upstream got Openai-Beta ["responses=experimental"], Anthropic-Beta ["files-api-2025-04-14"], Content-Type ["text/plain"]
+    gateway_test.go:424: POST /openai/v1/chat/completions: the upstream got Openai-Beta ["responses=experimental"], Anthropic-Beta ["files-api-2025-04-14"], Content-Type ["text/plain"], want Openai-Beta ["responses=experimental"], Anthropic-Beta [], Content-Type ["application/json"]
+    gateway_test.go:422: GET /openai/v1/models: the upstream got Openai-Beta ["responses=experimental"], Anthropic-Beta ["files-api-2025-04-14"], Content-Type ["text/plain"]
+    gateway_test.go:424: GET /openai/v1/models: the upstream got Openai-Beta ["responses=experimental"], Anthropic-Beta ["files-api-2025-04-14"], Content-Type ["text/plain"], want Openai-Beta ["responses=experimental"], Anthropic-Beta [], Content-Type []
+--- FAIL: TestCrossVendorBetaDropped (0.02s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.797s
+FAIL

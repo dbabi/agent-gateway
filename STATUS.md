@@ -13,7 +13,11 @@ a build target of its own. So is #71: `scripts/e2e-cli.sh` fails if the stand-in
 item must say who ran it, and a recorded Codex search turn pins both search items). So are #64 (a DNS lookup is
 rooted, so no search domain answers for it), #65 (a listener named twice is refused) and #66 (`check` refuses a config
 that cannot serve), each with a regression test that failed before its fix, and #70 (each `TestParseRefuses` case is
-refused for its own reason). The other 5 findings are open in
+refused for its own reason). So are #58 (the body slots bound the canary scans), #59 (each vendor gets only its own
+beta header) and #60 (a body that can't be read gets 400 and a record, and an upstream error that quotes a secret
+stays off stderr), each with a regression test that failed before its fix, and the test gaps #61 (the reply tests
+cover both vendors, and every line of the reply relay) and #67 (`TestCaps` needs its 408, and a stream outlives the
+body timeout). No other finding is open in
 [milestone 2](https://github.com/dbabi/agent-gateway/milestone/2). Of what warmpool's egress needs, #85, #83, #15 and #82
 are done: the audit log rotates under `audit_max_bytes` and `audit_keep`, so its size is bounded
 (`results/audit/rotation/`); a DNS answer that is one of the box's own addresses, in the network of one of its global
@@ -43,10 +47,12 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   limits. Canaries are tested raw, split, split across
   numbered lines (`cat -n`, `nl`, `grep -n` with context lines), in `xxd` (`-e` too) and `hexdump -C` dumps (also
   after a piped command), base64, hex, JSON-escaped, in a forwarded header, in a tool input, in a reply body, and in
-  a stream. The real key is tested reflected in a body, base64, hex, the other forms the canary scan reads, a header,
-  and split across SSE events. The audit log is checked for secret values, and an audit failure fails closed, in the
-  gateway and in the proxy. The log rotates at its size cap, and a rotation that fails fails closed too
-  (`results/audit/rotation/`). Run `scripts/check.sh` (`results/check-20261130.txt`).
+  a stream. The real key is tested reflected in a body, base64, hex, the other forms the canary scan reads, a header
+  (its name too, and split across two), and split across SSE events. A buffered reply that is not UTF-8, which an
+  SDK could read as UTF-16, is refused, and so is a type with another charset. The audit log is checked for secret
+  values, and an audit failure fails closed, in the gateway and in the proxy. The log rotates at its size cap, and a
+  rotation that fails fails closed too (`results/audit/rotation/`). Run `scripts/check.sh`
+  (`results/check-20261130.txt`).
 - **The Docker quickstart from README.md, measured in a Lima VM**: Claude Code in a `--network none` container reached
   the stand-in only through the gateway's sockets, and the proxy and gateway probes all answered as expected. Re-run
   on main 99a4968 with the SNI check (#36): TLS that names the allowlisted host passes, plain HTTP in a tunnel is
