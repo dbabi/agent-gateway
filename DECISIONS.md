@@ -622,4 +622,17 @@ Each decision, and why. Newest last.
     escape, a search one byte short, and an escape still open at the end left out
     (`results/gateway/split-escape/mutants.txt`). Limit: a surrogate pair split between two reads decodes as two
     U+FFFD, not as its one rune. Neither can be part of a key or a canary, which are ASCII; only a hex dump's text
-    column, of which the canary scan reads at most 258 bytes, counts the two bytes more.
+    column, of which the canary scan reads at most 258 bytes, counts the two bytes more. The review found two more gaps,
+    each now with a test that fails without its fix (`results/gateway/review-fixes/12-mutants.txt`). No test sent a
+    clean stream with an escape split at a read's end, and the cut cases took a cut for any reason: a hold that cut such
+    a stream, or held every event to the end once an escape had been open, passed all 9 packages. Now `\n` or `\u0041`
+    split between two `partial_json` or two Chat arguments deltas, a read each, arrives as sent, both deltas before the
+    upstream's end, and each cut case ends as `reflect` for the real key and `canary_reply` for a canary. And the view
+    read a Chat call's `name` before its `arguments` in every delta (on main too), while the SDKs keep the two apart: an
+    upstream that repeats the name beside each arguments delta split the arguments in the view, and the real key or a
+    canary split across two of them reached the agent whole, uncut. Now a name counts only in a delta with no arguments
+    text, where OpenAI sends it, at the call's start; the raw and per-event checks still read every name. Names in a
+    view of their own, as the Python SDK joins them, would hold a stream to its end whenever a name ends in what could
+    start the key, as `list_files` does, since no later name need come. Limit: a value split across two names, the
+    second beside arguments, hides from the view, as across another block's deltas (37); a server sends a call's name
+    whole, in its first delta.

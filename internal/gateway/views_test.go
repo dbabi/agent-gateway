@@ -55,8 +55,10 @@ func TestSSEText(t *testing.T) {
 		`data: {"choices":[{"delta":{"content":"four "}}]}`, "",
 		`data: {"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"five"}}]}}]}`, "",
 		`data: {"choices":[{"delta":{"refusal":" six"}}]}`, "",
-		`data: {"choices":[{"delta":{"tool_calls":[{"function":{"name":" seven","arguments":" eight"}}]}}]}`, "",
-		`data: {"choices":[{"delta":{"function_call":{"name":" nine","arguments":" ten"}}}]}`, "",
+		`data: {"choices":[{"delta":{"tool_calls":[{"function":{"name":" seven","arguments":""}}]}}]}`, "",
+		`data: {"choices":[{"delta":{"tool_calls":[{"function":{"name":"x","arguments":" eight"}}]}}]}`, "", // a name beside arguments is left out
+		`data: {"choices":[{"delta":{"function_call":{"name":" nine"}}}]}`, "",
+		`data: {"choices":[{"delta":{"function_call":{"name":"x","arguments":" ten"}}}]}`, "",
 		`data: [DONE]`, ": comment", "id: 7", "data: not json", "",
 	}, "\r\n")
 	want := `one {"a":two three four five six seven eight nine ten`

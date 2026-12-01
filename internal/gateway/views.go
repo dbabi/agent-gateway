@@ -146,12 +146,12 @@ func openEscape(b []byte) int {
 const maxLine = 4 << 20
 
 // sseText is the text a client assembles from an SSE stream's delta events: Anthropic's delta.text, partial_json and
-// thinking, OpenAI Responses' delta strings, and Chat Completions' choices[].delta content, refusal, and the name
-// and arguments of each tool call and of the deprecated function_call, each block's after the text its start event
-// carries. It reads the stream as the SSE spec and the SDKs do, whatever the upstream's framing: a line ends at CR,
-// LF or CRLF, and an event's data lines are joined with LF and parsed at the empty line that ends it. A client that
-// parses each data line alone reads them too, so an event whose data lines the two read as different text fails
-// (event_lines): no one text is what both read.
+// thinking, OpenAI Responses' delta strings, and Chat Completions' choices[].delta content, refusal, and the arguments
+// of each tool call and of the deprecated function_call, and their names where no arguments come beside them, each
+// block's after the text its start event carries. It reads the stream as the SSE spec and the SDKs do, whatever the
+// upstream's framing: a line ends at CR, LF or CRLF, and an event's data lines are joined with LF and parsed at the
+// empty line that ends it. A client that parses each data line alone reads them too, so an event whose data lines the
+// two read as different text fails (event_lines): no one text is what both read.
 type sseText struct {
 	line  []byte // the line being read
 	data  []byte // the event's data lines so far, each ended by LF
@@ -250,6 +250,15 @@ func deltaText(data []byte) []byte {
 			out = append(out, str(o[n])...)
 		}
 	}
+	// a call's name counts only in a delta with no arguments text, where OpenAI sends it, at the call's start: the
+	// SDKs keep the name apart from the arguments, so one an upstream repeats beside each arguments delta would split
+	// them in the text (#12). The raw and per-event checks still read every name.
+	call := func(o map[string]json.RawMessage) {
+		if str(o["arguments"]) == "" {
+			add(o, "name")
+		}
+		add(o, "arguments")
+	}
 	out = append(out, str(ev["delta"])...)                       // OpenAI Responses
 	add(object(ev["delta"]), "text", "partial_json", "thinking") // Anthropic
 	for _, c := range array(ev["choices"]) {                     // Chat Completions
@@ -257,9 +266,9 @@ func deltaText(data []byte) []byte {
 		add(d, "content", "refusal") // the SDKs join refusal into message.refusal, as content into message.content
 		// a tool call's function, and the deprecated function_call: the SDKs join their arguments across deltas,
 		// and the Python SDK their names too
-		add(object(d["function_call"]), "name", "arguments")
+		call(object(d["function_call"]))
 		for _, t := range array(d["tool_calls"]) {
-			add(object(object(t)["function"]), "name", "arguments")
+			call(object(object(t)["function"]))
 		}
 	}
 	// the SDKs start a block's text with the one its start event carries, and append the block's deltas to it. Only

@@ -31,6 +31,8 @@ write (`results/session/deny-bounds/`). Its `hello` lists `admin`, `body_shares`
 with `session_dir`, and `deny_bounds` with `audit_max_bytes` too: every feature warmpool's egress design asks of it.
 Of milestone 3, #12 is fixed: the joined stream view decodes a JSON escape split across two `partial_json` deltas,
 and holds the events while one is open (`results/gateway/split-escape/`).
+Its review's two fixes: a clean stream with a split escape must arrive whole, before its end, and a Chat call's name
+repeated beside each arguments delta no longer splits them (`results/gateway/review-fixes/12-mutants.txt`).
 Work is tracked in issues and on the project board; the wiki is synced from `docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)
