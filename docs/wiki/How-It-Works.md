@@ -680,6 +680,7 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 - With `audit_max_bytes` and `audit_keep` set, `Write` rotates the file before a line that would take it past `audit_max_bytes`, under the same lock. It renames `<audit_log>.<audit_keep-1>` onto `.<audit_keep>`, which drops the oldest, and so on down to `<audit_log>`, which becomes `.1`, then opens a new `<audit_log>`. A rename or open that fails fails the `Write`, and the line goes into no file. The next `Write` tries again, and moves no file if `<audit_log>` is already gone. Each shift logs one line to stderr, `audit: rotated <audit_log>`, which names the oldest file and its size when the shift drops it. [Configuration](Configuration.md#audit_max_bytes-and-audit_keep) has the bound.
 - On `SIGHUP`, `serve` calls `Log.Reopen`, for an outside rotator such as logrotate that moved the file ([#19](https://github.com/dbabi/agent-gateway/issues/19)). It opens `<audit_log>` again, under the same lock as `Write`, so each line goes whole into the moved file or the new one, and counts the bytes already there, so the log's own rotation goes on. If the open fails, every `Write` tries it first and fails until it works, so no line goes to a file the rotator may compress or remove.
 - `Write` adds `ts`, the time in UTC to the millisecond, and writes the line under a lock.
+- `Write` also adds `seq`, one more than the line before, and `prev`, the hex SHA-256 of that line without its newline ([#20](https://github.com/dbabi/agent-gateway/issues/20)), so the records are one hash chain, from file to file across a rotation or a reopen. At start, `audit.Open` reads the file's last line and goes on from it; an empty file starts a chain at seq 1, with 64 zeros as `prev`. A line that is not written whole leaves the chain where it was. `agent-gateway audit verify` (`audit.Files` and `audit.Verify` in [internal/audit/chain.go](../../internal/audit/chain.go)) reads the files oldest first and reports the first line where the chain breaks.
 - At start, `serve` passes every real key, session key and decoy to `Forbid`. The admin socket forbids an added session's values just before its add, and `Unforbid`s them when `Store.Sweep` drops its tomb, or at once if the add is refused. A reload forbids the file's sessions' values before `Store.Reload` can make them found, then undoes that once for each value an old config session held too, and at once for all of them if the reload is refused. Each `Forbid` of a value counts, and the value stays forbidden until every one is undone, so an add refused for a value that another session holds leaves it forbidden. A record that holds one, raw or JSON-escaped, becomes an `audit_redacted` line, and `Write` returns an error. For a value that is a valid canary (every session key and decoy), the check also runs its canary scanner over the line, so a value split by other bytes, such as the `/` between `ptr` segments, or in base64 or hex, is found too.
 - `Holds` runs the same check on any text. `Server.deny` uses it to leave out a `ptr`, name or wording that holds a value, before it writes the record and the `DENY` line.
 - The gateway writes its `llm` allow record before it connects to the vendor. If that write fails, the request gets 503 `audit_unavailable`, and the vendor gets nothing.
@@ -687,7 +688,7 @@ A `connect_end` record then gives the bytes sent up and down, and the time in ms
 - A failure to write any other record does not stop the request.
 - Records hold fixed words, names, sizes and hashes. A request body appears only as its SHA-256 and its length.
 
-| `type` | Written when | Fields besides `ts` and `type` |
+| `type` | Written when | Fields besides `ts`, `seq`, `prev` and `type` |
 |---|---|---|
 | `start` | `serve` starts | `version`, `listeners`, `proxy_listeners`, `admin` (whether the admin socket is on) |
 | `stop` | `serve` stops | none |
@@ -721,7 +722,7 @@ A line about an upstream error leaves the error's text out if it holds a secret:
 
 | Known limit | Issue |
 |---|---|
-| Nothing shows an edited or truncated log. A hash chain over the records is planned. | [#20](https://github.com/dbabi/agent-gateway/issues/20) |
+| The hash chain has no key, and the gateway seals no file: anyone who can write the files can rewrite them whole, with new hashes, and `verify` passes. An edit of the last record, or a cut after it, shows only once the gateway writes its next record, or against a seq and hash that `verify` printed earlier and that someone kept elsewhere. Lines from before the chain are skipped, and the first record read is taken as given, since the log's own rotation drops the oldest files. | — |
 
 ## Package map
 
@@ -744,8 +745,9 @@ A line about an upstream error leaves the error's text out if it holds a secret:
 | [internal/egress/dial.go](../../internal/egress/dial.go) | DNS in the process, and pinned dialing | `Dialer.Addrs`, `Dialer.Dial`, `Dialer.Transport` |
 | [internal/egress/proxy.go](../../internal/egress/proxy.go) | The CONNECT proxy | `Proxy.Serve`, `Proxy.ServeSession`, `Proxy.serveConn`, `proxyKey`, `tunnel`, `refuse` |
 | [internal/egress/hello.go](../../internal/egress/hello.go) | A tunnel's first record and its SNI, and whether the server asks for a retry. New code, not from agentbox. | `peekRecord`, `helloSNI`, `helloRetry`, `tlsReader` |
-| [internal/audit/audit.go](../../internal/audit/audit.go) | The audit log | `Open`, `Forbid`, `Unforbid`, `Write`, `ErrSecret` |
+| [internal/audit/audit.go](../../internal/audit/audit.go) | The audit log | `Open`, `Forbid`, `Unforbid`, `Write`, `Reopen`, `ErrSecret` |
 | [internal/audit/quota.go](../../internal/audit/quota.go) | A token bucket on one source's records, which counts those past it ([#97](https://github.com/dbabi/agent-gateway/issues/97)) | `Quota`, `NewQuota`, `Quota.Allow`, `Quota.Flush` |
+| [internal/audit/chain.go](../../internal/audit/chain.go) | The hash chain: where a restart goes on from, and `audit verify`'s check of the files | `tail`, `Verify`, `Files`, `Break` |
 | [scripts/](../../scripts/) | `check.sh`, `e2e-cli.sh`, `docker-quickstart.sh`, `bench.sh`, and the Lima VM config in `vm/` | |
 | [examples/docker/](../../examples/docker/) | The Docker quickstart's config, agent image and entrypoint | |
 

@@ -194,6 +194,26 @@ The path of the audit log. It is required: `config: audit_log is required`.
 - If the reopen can't open `<audit_log>`, every record fails until one can, and the requests they are for get 503 `audit_unavailable`, as on a full disk: the tool may compress or remove the moved file, so no record goes there. stderr gets `audit: reopen <audit_log>: <error>; every record fails until it opens`. Each record tries the open again.
 - For logrotate, use `create 0600` with the gateway's user (or `nocreate`), `delaycompress` if it compresses, and `postrotate` that sends `SIGHUP` to `serve`. Do not use `copytruncate`: it loses the records written between its copy and its truncate.
 
+### The hash chain and `audit verify`
+
+Each record holds `seq`, one more than the record before it, and `prev`, the hex SHA-256 of that record's line without its newline ([#20](https://github.com/dbabi/agent-gateway/issues/20)).
+The chain runs from file to file, across the gateway's own rotation, a reopen and a restart, which goes on from the file's last line.
+A start on an empty file begins a new chain, at `seq` 1 with 64 zeros as `prev`.
+Each record is about 85 bytes longer for it.
+
+```sh
+agent-gateway audit verify /var/lib/agent-gateway/audit.jsonl
+```
+
+- With one path, it reads the gateway's own old files first, `<audit_log>.<n>` down to `<audit_log>.1`, then the log. A number missing between them is an error that names the file.
+- With more paths, it reads exactly those, oldest first, such as the files logrotate made: `agent-gateway audit verify audit.jsonl-20261130 audit.jsonl-20261201 audit.jsonl`.
+- It prints `audit verify: ok: <n> records in <k> files, seq <first> to <last>; the last record's sha256 is <hash>`, and exits 0.
+- At the first break it prints the file, the line and why, and exits 1: `agent-gateway: audit verify: audit.jsonl:6: its prev is not the hash of the line before it: one of the two was changed`, or `seq 6 after seq 4: a record was removed, added or moved before it, or the file was cut there`, or `cut short: the file ends inside this line`. It quotes nothing of the line.
+- The first record it reads is taken as given, since the gateway's rotation drops the oldest files. Lines from before the chain, at its head, are counted and skipped.
+- It reads the files as they are. On a log the gateway is writing, a record in the middle of its write can read as cut short: run it again.
+
+Limits: the chain has no key, so anyone who can write the files can write a new chain over them. An edit of the last record, or a cut after it, shows only once the gateway writes its next record. Keep the last `seq` and hash that `verify` prints where the gateway's user can't write them: later, the record whose `seq` is one more holds that hash as its `prev`.
+
 ### `audit_max_bytes` and `audit_keep`
 
 The log rotates by size ([#85](https://github.com/dbabi/agent-gateway/issues/85)).

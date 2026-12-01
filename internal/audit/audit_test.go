@@ -25,7 +25,7 @@ func TestWrite(t *testing.T) {
 	if err := l.Write(map[string]any{"type": "llm", "n": 1}); err != nil {
 		t.Fatal(err)
 	}
-	if got := b.String(); got != `{"n":1,"ts":"2026-11-29T00:02:03.004Z","type":"llm"}`+"\n" {
+	if got := b.String(); got != `{"n":1,"prev":"`+zeroHash+`","seq":1,"ts":"2026-11-29T00:02:03.004Z","type":"llm"}`+"\n" {
 		t.Fatalf("line %q", got)
 	}
 }
@@ -202,7 +202,8 @@ func TestRotate(t *testing.T) {
 		if err := l.Write(map[string]any{"type": "t", "i": i}); err != nil {
 			t.Fatal(err)
 		}
-		b, _ := json.Marshal(map[string]any{"type": "t", "i": i, "ts": "2026-11-30T00:00:00.000Z"}) // every ts is 24 bytes
+		// every ts is 24 bytes, and every prev 64; seq goes on across the restarts
+		b, _ := json.Marshal(map[string]any{"type": "t", "i": i, "ts": "2026-11-30T00:00:00.000Z", "seq": i + 1, "prev": zeroHash})
 		written += int64(len(b)) + 1
 	}
 	l.Close()

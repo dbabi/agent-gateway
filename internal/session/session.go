@@ -262,11 +262,11 @@ func (st *Store) Revoke(name string) (revoked bool, err error) {
 // Reload makes from's sessions, a config file's (NewStore), the store's config sessions in place of the ones it holds,
 // and from's caps every session's (#17). The sessions the admin socket added stay, and so do the tombs. A config
 // session that from holds unchanged, by its name, key and canaries, stays as it is, with what it has in flight; any
-// other ends, as a revoke ends a session, and leaves a tomb for the values from no longer holds. A name an added session
-// holds, or a value an added session or a tomb holds, refuses the whole reload, and nothing changes. held are the
-// values of from that the store's config sessions held too: the caller forbade every value of from in the audit log
-// before the call, so a session's values are forbidden before it can be found, and undoes that once for each of held,
-// so each value stays forbidden once for each session, live or in its tomb, that holds it.
+// other ends, as a revoke ends a session, and leaves a tomb for the values from no longer holds. A name an added
+// session holds, or a value an added session or a tomb holds, refuses the whole reload, and nothing changes. held are
+// the values of from that the store's config sessions held too: the caller forbade every value of from in the audit
+// log before the call, so a session's values are forbidden before it can be found, and undoes that once for each of
+// held, so each value stays forbidden once for each session, live or in its tomb, that holds it.
 func (st *Store) Reload(from *Store) (held []string, err error) {
 	from.mu.RLock()
 	defer from.mu.RUnlock()

@@ -283,6 +283,7 @@ After step 7, the last two records are Codex's last request, which passed, and i
 - A record holds names, sizes and hashes. The log refuses to write a line that holds a real key, a session key or a canary, and writes an `audit_redacted` line instead. It finds a session key or canary split by other bytes, or in base64 or hex, too ([How It Works](How-It-Works.md#the-audit-log)).
 - A refused request's `ptr`, the path of the refused field, is built from its own JSON key names. A `ptr` that holds a key or canary, even split across its parts, is left out of the record and the `DENY` line.
 - With no `audit_max_bytes` and `audit_keep`, the log grows without limit. With them, it rotates at that size ([Configuration](Configuration.md#audit_max_bytes-and-audit_keep)). logrotate can rotate it too: a `SIGHUP` after the move reopens the file, with no record lost ([#19](https://github.com/dbabi/agent-gateway/issues/19), [Configuration](Configuration.md#audit_log)).
+- Each record holds the hash of the one before it. `agent-gateway audit verify <audit_log>` checks the chain and names the first line where it breaks ([#20](https://github.com/dbabi/agent-gateway/issues/20), [Configuration](Configuration.md#the-hash-chain-and-audit-verify)).
 
 ## Part 2: the Docker quickstart
 

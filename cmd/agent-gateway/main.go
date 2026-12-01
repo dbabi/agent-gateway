@@ -6,6 +6,8 @@
 //	agent-gateway mint                      print a fresh session key (also a canary)
 //	agent-gateway forward -listen 127.0.0.1:18120 -to unix:/run/agent-gateway/gw.sock
 //	                                        relay TCP on loopback to the gateway's socket, for a container with no network
+//	agent-gateway audit verify audit.jsonl  check the audit log's hash chain, its own old files first, and report the
+//	                                        first break; or name the files, oldest first
 //	agent-gateway version
 package main
 
@@ -50,6 +52,7 @@ const usage = `usage:
   agent-gateway check -config gw.json
   agent-gateway mint
   agent-gateway forward -listen 127.0.0.1:18120 -to unix:/path/gw.sock
+  agent-gateway audit verify audit.jsonl | oldest.jsonl ... newest.jsonl
   agent-gateway version`
 
 func run(args []string, out io.Writer) error {
@@ -107,8 +110,39 @@ func run(args []string, out io.Writer) error {
 	case "version":
 		fmt.Fprintln(out, "agent-gateway", version)
 		return nil
+	case "audit":
+		if len(args) < 3 || args[1] != "verify" {
+			return errors.New(usage)
+		}
+		return verify(args[2:], out)
 	}
 	return errors.New(usage)
+}
+
+// verify checks the audit log's hash chain (#20): one path is the log and its own rotation's old files, read oldest
+// first, and more paths are exactly those files, oldest first, as an outside rotator names them.
+func verify(paths []string, out io.Writer) error {
+	files := paths
+	if len(paths) == 1 {
+		var err error
+		if files, err = audit.Files(paths[0]); err != nil {
+			return fmt.Errorf("audit verify: %w", err)
+		}
+	}
+	v, err := audit.Verify(files)
+	if err != nil {
+		return fmt.Errorf("audit verify: %w", err)
+	}
+	fmt.Fprintf(out, "audit verify: ok: %d records in %d files, seq %d to %d; the last record's sha256 is %s", v.Records, v.Files,
+		v.First, v.Last, v.LastHash)
+	if v.Unchained > 0 {
+		fmt.Fprintf(out, "; %d lines before the chain, unchecked", v.Unchained)
+	}
+	if v.Restarts > 0 {
+		fmt.Fprintf(out, "; the chain starts again %d times, at the first line of a file", v.Restarts)
+	}
+	fmt.Fprintln(out)
+	return nil
 }
 
 // listening reports each listener once it is bound: the serve test's hook.

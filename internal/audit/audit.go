@@ -1,7 +1,9 @@
 // Package audit is the gateway's one audit log: JSON lines, one record per decision, appended to a file that rotates
-// at a size cap if one is set (Open), and that an outside rotator may move, then have the log open again (Reopen). A record never holds a secret value: callers put only closed-vocabulary words,
-// names, sizes and hashes in it, and the log itself refuses to write a line that holds any value it was told is
-// secret (Forbid), as a second line of defence, until every Forbid of that value is undone (Unforbid).
+// at a size cap if one is set (Open), and that an outside rotator may move, then have the log open again (Reopen).
+// Each record holds the hash of the one before it, so an edit, a removal or a cut shows (Verify). A record never holds
+// a secret value: callers put only closed-vocabulary words, names, sizes and hashes in it, and the log itself refuses
+// to write a line that holds any value it was told is secret (Forbid), as a second line of defence, until every Forbid
+// of that value is undone (Unforbid).
 package audit
 
 import (
@@ -32,6 +34,9 @@ type Log struct {
 	size, max int64
 	keep      int
 	reopen    bool // a Reopen whose open failed: every Write tries it first, and fails until it works
+	// the chain (#20), under mu: the last line's seq and hash, across rotations, reopens and, through tail, restarts
+	seq  uint64
+	prev string
 }
 
 // forbidden is one forbidden value: the Forbids of it not yet undone, and its scanner if it is a valid canary (nil
@@ -43,13 +48,20 @@ type forbidden struct {
 
 // Open appends to the file at path, creating it 0600. With maxBytes > 0 the log rotates: a line that would take the
 // file past maxBytes goes to a new file, the full one becomes path.1, path.1 becomes path.2, and so on, and only keep
-// (at least 1) old files stay. So the files hold at most (keep+1)*maxBytes, unless one line alone is longer.
+// (at least 1) old files stay. So the files hold at most (keep+1)*maxBytes, unless one line alone is longer. The chain
+// goes on from the file's last line.
 func Open(path string, maxBytes int64, keep int) (*Log, error) {
 	f, n, err := openFile(path)
 	if err != nil {
 		return nil, err
 	}
-	return &Log{w: f, c: f, secret: map[string]*forbidden{}, now: time.Now, path: path, size: n, max: maxBytes, keep: keep}, nil
+	seq, prev, err := tail(path, n)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return &Log{w: f, c: f, secret: map[string]*forbidden{}, now: time.Now, path: path, size: n, max: maxBytes, keep: keep,
+		seq: seq, prev: prev}, nil
 }
 
 // openFile opens path to append, creating it 0600, and returns its size.
@@ -66,8 +78,10 @@ func openFile(path string) (*os.File, int64, error) {
 	return f, st.Size(), nil
 }
 
-// New appends to w.
-func New(w io.Writer) *Log { return &Log{w: w, secret: map[string]*forbidden{}, now: time.Now} }
+// New appends to w, and starts a chain.
+func New(w io.Writer) *Log {
+	return &Log{w: w, secret: map[string]*forbidden{}, now: time.Now, prev: zeroHash}
+}
 
 // Forbid adds values no line may hold: the real keys, the session keys and canaries. Values shorter than 8 bytes are
 // ignored, since they would match ordinary text. A value that is a valid canary is also found in the forms the canary
@@ -105,17 +119,20 @@ func (l *Log) Unforbid(values ...string) {
 // ErrSecret is Write's error for a record that held a forbidden value; the log got a redacted line instead.
 var ErrSecret = errors.New("audit: a record held a secret value; it was redacted")
 
-// Write appends rec with a "ts" member (RFC 3339, milliseconds, UTC). It returns an error when the line could not be
-// written, so a caller that must audit before acting can refuse instead. A rotation or a reopen that fails is such an
-// error: the line goes to no file, and the next Write tries again.
+// Write appends rec with a "ts" member (RFC 3339, milliseconds, UTC), and, for the chain (#20), "seq", one more than
+// the last line's, and "prev", the hex SHA-256 of that line without its newline. It returns an error when the line
+// could not be written, so a caller that must audit before acting can refuse instead. A rotation or a reopen that
+// fails is such an error: the line goes to no file, and the next Write tries again. A line not written whole leaves
+// the chain where it was.
 func (l *Log) Write(rec map[string]any) error {
-	out := make(map[string]any, len(rec)+1)
+	out := make(map[string]any, len(rec)+3)
 	for k, v := range rec {
 		out[k] = v
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	out["ts"] = l.now().UTC().Format("2006-01-02T15:04:05.000Z07:00")
+	out["seq"], out["prev"] = l.seq+1, l.prev
 	b, err := json.Marshal(out)
 	if err != nil {
 		return err
@@ -123,7 +140,8 @@ func (l *Log) Write(rec map[string]any) error {
 	var leak error
 	if l.holds(string(b)) {
 		leak = ErrSecret
-		b, _ = json.Marshal(map[string]any{"ts": out["ts"], "type": "audit_redacted", "of": out["type"]})
+		b, _ = json.Marshal(map[string]any{"ts": out["ts"], "type": "audit_redacted", "of": out["type"], "seq": out["seq"],
+			"prev": l.prev})
 		log.Printf("audit: a %v record held a secret value; wrote a redacted line", out["type"])
 	}
 	b = append(b, '\n')
@@ -143,6 +161,7 @@ func (l *Log) Write(rec map[string]any) error {
 	if err != nil {
 		return err
 	}
+	l.seq, l.prev = l.seq+1, lineHash(b[:len(b)-1])
 	return leak
 }
 

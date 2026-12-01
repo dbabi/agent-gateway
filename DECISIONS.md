@@ -648,3 +648,25 @@ Each decision, and why. Newest last.
     `results/audit/reopen/` (8 writers through 20 moves and reopens, every record whose write returned nil in exactly
     one file, whole; through the whole binary, no file came back at the path in 5 s on the base; 7 mutants, each
     caught by a named test). Limits: logrotate sends the signal and goes on, so it can't know when the reopen is done.
+62. **Each record holds the hash of the one before it, and `audit verify` names the first break** (#20). Anyone who
+    could write the file could edit, remove or cut records, and nothing showed. Now `Write` adds `seq`, one more than
+    the line before, and `prev`, the hex SHA-256 of that line without its newline, as agentbox's chain does
+    (`internal/audit/chain.go` there). The log keeps both in memory, so the chain runs from file to file across its own
+    rotation and a reopen, and `Open` reads the file's last line, so a restart goes on from it. An empty file starts a
+    chain at seq 1 with 64 zeros as `prev`; a last line with no `seq`, from before the chain, gives seq 1 and that
+    line's hash. A line not written whole leaves the chain where it was, so a refused write is no gap, and a redacted
+    line is in the chain too. `agent-gateway audit verify` reads files oldest first: with one path, the log's own old
+    files and then the log, and a missing number is an error; with more, those, as logrotate names them. It takes the
+    first record as given, since rotation drops the oldest files, skips lines from before the chain at its head, and
+    then wants each line to be a record with the next seq and the previous line's hash, or a new chain, at seq 1 with
+    the zero hash, only at a file's first line. The first line where that fails is the break, named by file and line,
+    with nothing of the line quoted, and the command exits 1. There is no marker at each file's start: one would show a
+    cut at the oldest file's head, which rotation's drop of whole files makes look the same anyway. Agentbox seals its
+    segments, which needs root; a key for the chain would sit on the box next to the files. Evidence:
+    `results/audit/chain/` (tests for an edit, a deletion, a truncation at a line's end and inside one, a swap and a
+    missing file; on the base the records hold no chain and the binary has no `audit verify`; 16 mutants, each caught
+    by a named test; a record costs about 0.8 us and 85 bytes more, `bench.txt`). Limits: whoever can write the files
+    can write a new chain over them, so the chain shows only edits by someone who does not, or, against a seq and hash
+    kept elsewhere, any rewrite: the record after that seq holds that hash as its `prev`. An edit of the last record,
+    or a cut after it, shows only once the gateway writes its next record. `verify` reads a live file as it is, so a
+    record in the middle of its write can read as cut short.

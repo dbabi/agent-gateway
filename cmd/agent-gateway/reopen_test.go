@@ -138,4 +138,9 @@ func TestHangupReopensAuditLog(t *testing.T) {
 	if st, err := os.Stat(logPath); err != nil || st.Mode().Perm() != 0o600 {
 		t.Errorf("the new file: %v %v, want mode 0600", st.Mode(), err)
 	}
+	// the records are one hash chain across the reopen (#20)
+	var out bytes.Buffer
+	if err := run([]string{"audit", "verify", moved, logPath}, &out); err != nil || !strings.HasPrefix(out.String(), "audit verify: ok: ") {
+		t.Errorf("audit verify of the moved file and the new one: %v %q", err, out.String())
+	}
 }

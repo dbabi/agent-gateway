@@ -1,0 +1,40 @@
+# BenchmarkWrite, one allow record as the gateway writes it, checked for 4 forbidden values, on the base and on this
+# branch in turns, 3 rounds of 4 runs each, so the load hits both alike (the -bench pattern also named
+# BenchmarkWriteForbidden/64, which, split at its "/", matched nothing):
+#   base:   go test -run '^$' -bench '^(BenchmarkWrite|BenchmarkWriteForbidden/64)$' -benchmem -count 4 -overlay /tmp/agent-gateway-fix-ops/before20/bench-overlay.json ./internal/audit/
+#   (the overlay puts back internal/audit/audit.go and audit_test.go as at 41e0ae8, and removes chain.go and chain_test.go)
+#   branch: go test -run '^$' -bench '^(BenchmarkWrite|BenchmarkWriteForbidden/64)$' -benchmem -count 4 ./internal/audit/
+# Apple M5 Pro, go1.26.11 darwin/arm64, on a host shared with other agents' builds.
+# Read: the base takes 5.0 to 7.4 us a record, the branch 6.3 to 11.4 us (medians 6.5 and 7.3): the chain adds about
+# 0.8 us, for a SHA-256 of the line and the marshal and the scan of its 82 to 88 more bytes ("prev" and "seq"), and
+# 537 bytes in 8 more allocations.
+## round 1, base, load averages  46.00 60.34 70.89 
+BenchmarkWrite-18    	  213012	      6809 ns/op	    3123 B/op	      48 allocs/op
+BenchmarkWrite-18    	  221395	      5239 ns/op	    3123 B/op	      48 allocs/op
+BenchmarkWrite-18    	  204748	      6412 ns/op	    3123 B/op	      48 allocs/op
+BenchmarkWrite-18    	  228002	      5436 ns/op	    3123 B/op	      48 allocs/op
+## round 1, branch, load averages  44.00 59.68 70.60 
+BenchmarkWrite-18    	  166593	      7382 ns/op	    3660 B/op	      56 allocs/op
+BenchmarkWrite-18    	  177658	      6302 ns/op	    3659 B/op	      56 allocs/op
+BenchmarkWrite-18    	  192808	      6749 ns/op	    3659 B/op	      56 allocs/op
+BenchmarkWrite-18    	  154543	      6790 ns/op	    3660 B/op	      56 allocs/op
+## round 2, base, load averages  41.11 58.83 70.23 
+BenchmarkWrite-18    	  242234	      4963 ns/op	    3123 B/op	      48 allocs/op
+BenchmarkWrite-18    	  246742	      6461 ns/op	    3123 B/op	      48 allocs/op
+BenchmarkWrite-18    	  229500	      5925 ns/op	    3123 B/op	      48 allocs/op
+BenchmarkWrite-18    	  179962	      6487 ns/op	    3123 B/op	      48 allocs/op
+## round 2, branch, load averages  40.22 58.35 70.00 
+BenchmarkWrite-18    	  169790	      7425 ns/op	    3660 B/op	      56 allocs/op
+BenchmarkWrite-18    	  190068	      7208 ns/op	    3659 B/op	      56 allocs/op
+BenchmarkWrite-18    	  144334	      8121 ns/op	    3660 B/op	      56 allocs/op
+BenchmarkWrite-18    	  133174	      8409 ns/op	    3660 B/op	      56 allocs/op
+## round 3, base, load averages  37.48 57.48 69.62 
+BenchmarkWrite-18    	  195164	      6784 ns/op	    3123 B/op	      48 allocs/op
+BenchmarkWrite-18    	  158973	      7335 ns/op	    3123 B/op	      48 allocs/op
+BenchmarkWrite-18    	  164965	      7387 ns/op	    3123 B/op	      48 allocs/op
+BenchmarkWrite-18    	  153843	      7257 ns/op	    3123 B/op	      48 allocs/op
+## round 3, branch, load averages  35.44 56.72 69.28 
+BenchmarkWrite-18    	  162639	      7234 ns/op	    3660 B/op	      56 allocs/op
+BenchmarkWrite-18    	  179131	      7056 ns/op	    3660 B/op	      56 allocs/op
+BenchmarkWrite-18    	  138022	     11385 ns/op	    3660 B/op	      56 allocs/op
+BenchmarkWrite-18    	  114861	      9737 ns/op	    3660 B/op	      56 allocs/op

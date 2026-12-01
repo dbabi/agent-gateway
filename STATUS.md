@@ -29,9 +29,11 @@ on Linux, an admin socket adds, revokes and lists sessions while the gateway run
 take only its key (`results/session/session-sockets/`); and those sockets bound the records their refusals and alerts
 write (`results/session/deny-bounds/`). Its `hello` lists `admin`, `body_shares` and `own_addrs`, then `session_sockets`
 with `session_dir`, and `deny_bounds` with `audit_max_bytes` too: every feature warmpool's egress design asks of it.
-Of the operations work, #17 and #19 are done: a `SIGHUP` reloads the config file's sessions, policy, caps and proxy
-allowlist, while live streams and tunnels run on and the admin socket's sessions stay (`results/config/reload/`), and
-it first reopens the audit log, so logrotate can rotate it with no lost line (`results/audit/reopen/`).
+Of the operations work, #17, #19 and #20 are done: a `SIGHUP` reloads the config file's sessions, policy, caps and
+proxy allowlist, while live streams and tunnels run on and the admin socket's sessions stay (`results/config/reload/`),
+and it first reopens the audit log, so logrotate can rotate it with no lost line (`results/audit/reopen/`); and the
+audit records are hash-chained, across rotation and reopen, and `agent-gateway audit verify` reports the first break
+(`results/audit/chain/`).
 Work is tracked in issues and on the project board; the wiki is synced from `docs/wiki`.
 
 ## What works (each item measured, with evidence under results/)
@@ -94,6 +96,12 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   the log rotated itself stayed under its cap. A reopen that can't open the file fails every record until it can.
   Through the whole binary, the records after the `SIGHUP`, its reload's first, go to the new file. Evidence:
   `results/audit/reopen/` (on the base, no file came back at the path in 5 s; 7 mutants each caught).
+- **A hash chain over the audit log** (#20): each record holds a `seq` and the SHA-256 of the line before it, across
+  the log's own rotation, a reopen and a restart, and `agent-gateway audit verify` reads the files oldest first and
+  names the first break: an edited record, a removed one, records swapped, a file cut at a line's end and then written
+  again, a file cut inside a line, a missing old file. It costs about 85 bytes and 0.8 us a record. Evidence:
+  `results/audit/chain/` (on the base the records hold no chain and there is no `audit verify`; 16 mutants each
+  caught; `bench.txt`). Limit: the chain has no key, so whoever can write the files can write a new one.
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks of a
   16 MiB body that still holds an escape after one JSON decode, so gets a third scan
   ([#32](https://github.com/dbabi/agent-gateway/issues/32)), run at 29 to 58 MB/s on a host at load average 47 to 69,
