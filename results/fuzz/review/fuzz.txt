@@ -1,0 +1,18 @@
+# The review of #11: FuzzSSEText, with its reference SDK reader, and FuzzProxyHead, with its new checks, 2 minutes each on
+# 4 workers, on this branch with the fixes, from the corpus of the runs before them. Lines of fuzz progress are left out,
+# but for each run's last two. Apple M5 Pro, go1.26.11 darwin/arm64, a host shared with other agents' builds.
+#
+# load before: 76.07 68.71 50.64
+== go test -run='^$' -fuzz='^FuzzSSEText$' -fuzztime=2m -parallel=4 ./internal/gateway
+fuzz: elapsed: 2m0s, execs: 4258982 (22328/sec), new interesting: 277 (total: 701)
+fuzz: elapsed: 2m0s, execs: 4258982 (0/sec), new interesting: 277 (total: 701)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	121.020s
+exit 0
+== go test -run='^$' -fuzz='^FuzzProxyHead$' -fuzztime=2m -parallel=4 ./internal/egress
+fuzz: elapsed: 2m0s, execs: 3591389 (30666/sec), new interesting: 54 (total: 443)
+fuzz: elapsed: 2m2s, execs: 3591389 (0/sec), new interesting: 54 (total: 443)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/egress	122.639s
+exit 0
+# load after: 86.55 81.64 62.67

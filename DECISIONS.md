@@ -611,12 +611,18 @@ Each decision, and why. Newest last.
     in `go test`, and the SSE view, `unescapeJSON` and the proxy's request head had none. Three new ones check what the
     code is for, not just that it holds up: `FuzzUnescapeJSON` holds the view to `encoding/json`, as the client reads
     (a string's body decodes as it does, and a document holds each of its strings whole in the view), and checks the
-    view is never longer than its bytes; `FuzzSSEText` checks that the joined text, and why the view stops, are the
-    same however the stream is cut into reads, and that the bytes past `end`, which the relay holds back, have given no
-    text; `FuzzProxyHead` feeds a connection's first bytes to the proxy, on a shared listener and on a session's own
-    socket, and checks that a head that parses gets one answer, that each refusal is byte for byte what `answer`
-    writes for a code on its list, that a 200 goes only to a CONNECT with a session's key to a listed entry that is no
-    vendor, and that no record holds a key. Its inputs say `{key}` where the session key goes, so a crasher holds none.
+    view is never longer than its bytes; `FuzzSSEText` checks that the text an SDK reads by its own line rules, with a
+    BOM at a line's start dropped and kept (`sdkText`, apart from the view's code), is a start of the view's text
+    unless the view fails, that the joined text, and why the view stops, are the same however the stream is cut into
+    reads, and that the bytes past `end`, which the relay holds back, have given no text; `FuzzProxyHead` feeds a
+    connection's first bytes to the proxy, on a shared listener and on a session's own socket, and checks that a head
+    that parses gets one answer, that each refusal is byte for byte what `answer` writes for a code on its list, that
+    a 200 goes only to a CONNECT with a session's key to a listed entry that is no vendor, that no record holds a key,
+    nor any the proxy writes, which the audit log would swap for `audit_redacted`, and that no log line holds one. Its
+    inputs say `{key}` where the session key goes, and `{hexkey}` for its hex in DNS labels, so a crasher holds none.
+    The review found the first and the last of those checks blind: `FuzzSSEText` held the view only to itself, and
+    `FuzzProxyHead` read records the audit log had already swapped, and sent the proxy's log lines nowhere. Each now
+    fails on the bug the review found with it (63, 64), and on 7 mutants (`results/fuzz/review/`).
     `.github/workflows/fuzz.yml` lists the fuzz tests with `go test -list`, so a new one joins with no edit, and fuzzes
     each for 30 minutes, 5 jobs at once, from the corpus the last night saved in the Actions cache. `go test` exits 1
     on a crash, which fails the job and uploads the package's `testdata/fuzz/<target>/`, and 0 once the time is up.
@@ -626,8 +632,8 @@ Each decision, and why. Newest last.
     it fuzzes, all 7 at their seeds (`results/fuzz/mutants.txt`), and fuzzed for 2 minutes on 4 workers on this
     branch with no crash (`results/fuzz/new-targets.txt`); the workflow's commands exit 1 on a crash and 0 at the time
     with none (`results/fuzz/exit-codes.txt`). Limits: the fuzzers check properties, so a bug that keeps them, such as
-    a misread line end that every chunking reads the same, is left to the unit tests; and no nightly run has happened
-    yet, so the first one is the evidence of the workflow itself.
+    a misread field, which `sdkText` reads with the view's own `deltaText`, is left to the unit tests; and no nightly
+    run has happened yet, so the first one is the evidence of the workflow itself.
 61. **CI runs the e2e run on Linux, with the CLIs the script pins** (#13). `scripts/e2e-cli.sh` ran only on the
     owner's Mac. Now CI's `e2e` job, after `test`, greps the pins out of the script, installs Claude Code with
     `npm install -g` and Codex from its GitHub release, `codex-x86_64-unknown-linux-musl.tar.gz`, runs the script with
@@ -657,3 +663,24 @@ Each decision, and why. Newest last.
     not run here, only its new lines in a fake repo with a fake `docker` (they read the repo, copy the five paths and
     pick `sudo` or not as they should); the job runs on amd64 only; and no CI run of it has happened yet, so the first
     one is its evidence.
+63. **A stream line that starts with a BOM cuts the stream** (#11's review). The joined view read a line's field by
+    its exact name, so a `data:` line behind a UTF-8 BOM (EF BB BF) was no data line for it, and a line of only a BOM
+    no empty line. Claude Code 2.1.333's SSE reader drops one BOM at a line's start, and so do the TypeScript SDKs,
+    which decode each line with a `TextDecoder` call of its own; the Python SDKs keep it, and read no field there
+    (`results/fuzz/review/sse-readers.txt`). So an upstream could split the injected key, or a canary, across two
+    text deltas and put a BOM before the second one's `data:`: the stream passed the reflect and canary checks whole,
+    with no alert, and Claude Code joined the key, on main too. A line of only a BOM, which ends an event for Claude
+    Code, did the same to a delta on two `data:` lines that a junk line after it made no JSON for the view. Now any
+    line that starts with a BOM cuts the stream, `event_lines`, as an event that two clients read as two texts does
+    (37): no vendor sends one. Reading each line both ways would keep a stream no vendor sends, for a second reading
+    of every event, and the two readings group lines into events apart. Through the gateway with the fix, the real
+    Claude Code got its two streams cut, asked again with no stream, and its output never held the key; on 8ddaaf8
+    the stream passed and its output held the key whole (`results/fuzz/review/bom-e2e.txt`).
+64. **A proxy refusal's record leaves out a target that holds a key or a canary** (#11's review). A CONNECT's target
+    passes the host grammar, then is named in its refusal's record, and a host may spell the session key's hex in its
+    labels: the audit log swapped that 403's deny record for an `audit_redacted` line, which names no session and no
+    code. Now `refuse` asks the audit log (`Holds`) about the entry and leaves it out, as the model API's `deny`
+    leaves out request bytes that hold a secret (23), so the record is written whole, with its session and code. No
+    log line names a refused target. `FuzzProxyHead` could not see this (60): it now fails on an `audit_redacted`
+    line, and on a log line in which `Holds` finds a key, and its `{hexkey}` input builds such a host
+    (`results/fuzz/review/`). The e2e run with this and 63 passed: `results/e2e-cli/20261201T083325Z/`.

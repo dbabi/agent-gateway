@@ -97,10 +97,12 @@ func eachString(v any, fn func(string)) {
 	}
 }
 
-// FuzzSSEText holds sseText to what the stream relay needs of it. The text and why it stops are the same however the
-// stream is cut into reads, so the upstream's framing can't hide a key from the joined view. After the reads, end is
-// just past an event's end, a line's end, and the bytes up to it give the whole text: the bytes past it, which the
-// relay holds back, have given none. A prefix of a stream is a stream too, so this holds after every read.
+// FuzzSSEText holds sseText to what the stream relay needs of it. Unless the view fails, the text an SDK reads by its
+// own line rules (sdkText), with a BOM at a line's start dropped and kept, is a start of the view's text, so the
+// upstream's framing can't hide a key from the joined view. The text and why it stops are the same however the stream
+// is cut into reads. After the reads, end is just past an event's end, a line's end, and the bytes up to it give the
+// whole text: the bytes past it, which the relay holds back, have given none. A prefix of a stream is a stream too, so
+// this holds after every read.
 func FuzzSSEText(f *testing.F) {
 	for _, s := range []string{
 		"event: content_block_delta\r\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"one \"}}\r\n\r\n",
@@ -109,10 +111,22 @@ func FuzzSSEText(f *testing.F) {
 		"data: {\"a\":\ndata: {\"delta\":\"x\"}\ndata: }\n\n",
 		"data: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"text\",\"text\":\"a\"}}\r\n\r",
 		"data: {\"type\":\"response.output_item.added\",\"item\":{\"arguments\":\"a\"}}\n\ndata: {\"delta\":\"b\"",
+		// a BOM before a data line, read by an SDK that drops it and not by one that keeps it, and a line that is only a
+		// BOM, which ends the event for an SDK that drops it
+		"data: {\"delta\":\"x\"}\n\n\xef\xbb\xbfdata: {\"delta\":\"y\"}\n\ndata: {\"delta\":\"z\"}\n\n",
+		"data: {\"delta\":\"x\"}\n\ndata: {\"delta\":\ndata: \"y\"}\n\xef\xbb\xbf\ndata: z\n\n",
 	} {
 		f.Add([]byte(s), []byte{0, 2, 16})
 	}
 	f.Fuzz(func(t *testing.T, b, cuts []byte) {
+		// the relay reads a last line or event with no end too
+		if vtext, vwhy, _ := sseFeed(append(b[:len(b):len(b)], "\n\n"...), nil); vwhy == "" {
+			for _, drop := range []bool{false, true} {
+				if st := sdkText(b, drop); !bytes.HasPrefix(vtext, st) {
+					t.Fatalf("%q: the view reads %q, an SDK that drops a BOM (%v) %q", b, vtext, drop, st)
+				}
+			}
+		}
 		text, why, s := sseFeed(b, nil)
 		ctext, cwhy, cs := sseFeed(b, cuts)
 		if cwhy != why || !bytes.Equal(ctext, text) || why == "" && cs.end != s.end {
@@ -149,6 +163,46 @@ func sseFeed(b, cuts []byte) ([]byte, string, *sseText) {
 	return text, "", &s
 }
 
+// sdkText is the delta text an SDK reads from stream b by its own line rules, apart from sseText's code: a line ends at
+// CR, LF or CRLF, and the last one is read with no end too; a data line's value, one space after the colon dropped,
+// joins the event's others with LF; an empty line ends the event. dropBOM drops one BOM at a line's start, as Claude
+// Code 2.1.333's reader (Ku in its claude.exe) and the TypeScript SDKs' TextDecoder do; the Python SDKs keep it. Data
+// that is not one JSON document fails the SDK's parse, and its stream: the text ends there.
+func sdkText(b []byte, dropBOM bool) []byte {
+	var text, data []byte
+	lines := 0
+	for len(b) > 0 {
+		i := bytes.IndexAny(b, "\r\n")
+		if i < 0 {
+			i = len(b)
+		}
+		line := b[:i]
+		if i+1 < len(b) && b[i] == '\r' && b[i+1] == '\n' {
+			i++
+		}
+		b = b[min(i+1, len(b)):]
+		if dropBOM {
+			line = bytes.TrimPrefix(line, []byte("\xef\xbb\xbf"))
+		}
+		if len(line) > 0 {
+			if name, value, _ := bytes.Cut(line, []byte(":")); string(name) == "data" {
+				data = append(append(data, bytes.TrimPrefix(value, []byte(" "))...), '\n')
+				lines++
+			}
+			continue
+		}
+		if lines > 0 {
+			d := data[:len(data)-1]
+			if !json.Valid(d) {
+				return text
+			}
+			text = append(text, deltaText(d)...)
+		}
+		data, lines = data[:0], 0
+	}
+	return text
+}
+
 // The joined delta text of each vendor's stream, whatever the chunking.
 func TestSSEText(t *testing.T) {
 	stream := strings.Join([]string{
@@ -178,6 +232,11 @@ func TestSSEText(t *testing.T) {
 		"a delta on three data lines, none JSON alone":      {multi, "", "event_lines"},
 		"a delta line inside a document that has no delta":  {"data: {\"a\":\ndata: {\"delta\":\"x\"}\ndata: }\n\n", "", "event_lines"},
 		"a delta line inside a document with another delta": {"data: {\"delta\":\"x\",\"a\":\ndata: {\"delta\":\"y\"}\ndata: }\n\n", "", "event_lines"},
+		// Claude Code and the TypeScript SDKs drop a BOM at a line's start, and the Python SDKs keep it: the line is a
+		// data line, or the end of an event, for one and no field for the other
+		"a data line behind a BOM":    {"data: {\"delta\":\"x\"}\n\n\xef\xbb\xbfdata: {\"delta\":\"y\"}\n\n", "", "event_lines"},
+		"a line that is only a BOM":   {"data: {\"delta\":\ndata: \"x\"}\n\xef\xbb\xbf\ndata: y\n\n", "", "event_lines"},
+		"a BOM at the stream's start": {"\xef\xbb\xbfdata: {\"delta\":\"x\"}\n\n", "", "event_lines"},
 	} {
 		for _, n := range []int{1, 3, 17, len(c.stream)} {
 			var s sseText

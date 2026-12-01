@@ -91,7 +91,10 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
   (`FuzzUnescapeJSON`) and the proxy's request head (`FuzzProxyHead`). Each new one caught a mutant of the code it
   fuzzes, and fuzzed for 2 minutes on 4 workers with no crash (`results/fuzz/`). `.github/workflows/fuzz.yml` fuzzes
   every one for 30 minutes a night from the last night's corpus: a crash fails the run and uploads its input. Its first
-  nightly run is still to come.
+  nightly run is still to come. The review found two holes they could not see, now fixed: a stream line behind a BOM,
+  which Claude Code reads and the view did not, so a key split around one reached it whole, now cuts the stream; and a
+  proxy refusal whose target spells a key keeps its record, without the target. Each fuzzer now fails on its hole
+  (`results/fuzz/review/`).
 - **Benchmarks** (`scripts/bench.sh`, `results/bench/`): about 0.1 ms added per small request. Request checks of a
   16 MiB body that still holds an escape after one JSON decode, so gets a third scan
   ([#32](https://github.com/dbabi/agent-gateway/issues/32)), run at 29 to 58 MB/s on a host at load average 47 to 69,

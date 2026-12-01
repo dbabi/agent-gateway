@@ -1,0 +1,62 @@
+# The review of #11: a mutant of the code each check guards, applied to this branch's tree with the fixes, then the
+# tests that guard it, at their seeds. Each was caught. E1 is the review's own mutant, which FuzzProxyHead passed
+# before its new checks (`--- PASS: FuzzProxyHead`). The file was put back after each mutant; no fuzz input was
+# written. Messages name the keys {key}, {hexkey} and {other}, never a key; each line is cut at 300 bytes, and of a
+# fuzz test's failing seeds only the two shortest messages are kept. Apple M5 Pro, go1.26.11 darwin/arm64.
+#
+#   go test -count=1 -run '^(<tests>)$' ./<package>
+#
+== E1-key-in-a-record-and-a-log-line (the review's) (internal/egress/proxy.go), go test -run '^(FuzzProxyHead)$' ./internal/egress: exit 1
+--- FAIL: FuzzProxyHead (0.01s)
+        egress_test.go:1605: "CONNECT 127.0.0.1:22 HTTP/1.1\r\nHost: 127.0.0.1:22\r\nProxy-Authorization: Bearer {key}\r\n\r\n": a record holds a session key, or held one the audit log redacted
+        egress_test.go:1605: "CONNECT 127.0.0.1:22 HTTP/1.1\r\nHost: 127.0.0.1:22\r\nProxy-Authorization: Bearer {key}\r\n\r\n": a record holds a session key, or held one the audit log redacted
+    (18 of its seeds failed)
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.768s
+== E2-key-in-a-log-line (internal/egress/proxy.go), go test -run '^(FuzzProxyHead)$' ./internal/egress: exit 1
+--- FAIL: FuzzProxyHead (0.01s)
+        egress_test.go:1608: "CONNECT 127.0.0.1:22 HTTP/1.1\r\nHost: 127.0.0.1:22\r\nProxy-Authorization: Bearer {key}\r\n\r\n": a log line holds a session key
+        egress_test.go:1608: "CONNECT 127.0.0.1:22 HTTP/1.1\r\nHost: 127.0.0.1:22\r\nProxy-Authorization: Bearer {key}\r\n\r\n": a log line holds a session key
+    (18 of its seeds failed)
+FAIL	github.com/dbabi/agent-gateway/internal/egress	1.006s
+== E3-refused-entry-in-a-log-line (internal/egress/proxy.go), go test -run '^(FuzzProxyHead)$' ./internal/egress: exit 1
+--- FAIL: FuzzProxyHead (0.01s)
+        egress_test.go:1608: "CONNECT {hexkey}.example:443 HTTP/1.1\r\nHost: {hexkey}.example:443\r\nProxy-Authorization: Bearer {key}\r\n\r\n": a log line holds a session key
+        egress_test.go:1608: "CONNECT {hexkey}.example:443 HTTP/1.1\r\nHost: {hexkey}.example:443\r\nProxy-Authorization: Bearer {key}\r\n\r\n": a log line holds a session key
+    (2 of its seeds failed)
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.666s
+== E4-entry-kept-though-it-holds-a-key (the fix undone) (internal/egress/proxy.go), go test -run '^(FuzzProxyHead|TestProxyRefusals)$' ./internal/egress: exit 1
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:585: audit entries: {"code":"proxy_auth","decision":"deny","session":"","ts":"2026-12-01T07:59:30.862Z","type":"connect"}
+--- FAIL: FuzzProxyHead (0.00s)
+        egress_test.go:1605: "CONNECT {hexkey}.example:443 HTTP/1.1\r\nHost: {hexkey}.example:443\r\nProxy-Authorization: Bearer {key}\r\n\r\n": a record holds a session key, or held one the audit log redacted
+        egress_test.go:1605: "CONNECT {hexkey}.example:443 HTTP/1.1\r\nHost: {hexkey}.example:443\r\nProxy-Authorization: Bearer {key}\r\n\r\n": a record holds a session key, or held one the audit log redacted
+    (2 of its seeds failed)
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.755s
+== G1-no-BOM-check (the fix undone) (internal/gateway/views.go), go test -run '^(FuzzSSEText|TestSSEText|TestReplyChecks)$' ./internal/gateway: exit 1
+--- FAIL: TestReplyChecks (2.15s)
+    gateway_test.go:1659: an Anthropic stream that splits the real key across two deltas, the second's data line behind a BOM: 200, cut false, outcome ok, and 52 bytes of the secret in a row reached the agent; want 200, cut true, outcome event_lines, and fewer than 8
+    gateway_test.go:1659: an Anthropic stream that splits a canary across two deltas, the second's data line behind a BOM: 200, cut false, outcome ok, and 20 bytes of the secret in a row reached the agent; want 200, cut true, outcome event_lines, and fewer than 8
+    gateway_test.go:1659: an Anthropic stream that splits the real key across two deltas, the second ended by a line of only a BOM: 200, cut false, outcome ok, and 52 bytes of the secret in a row reached the agent; want 200, cut true, outcome event_lines, and fewer than 8
+    gateway_test.go:1668: 13 alerts for the table, want 16:
+--- FAIL: TestSSEText (0.00s)
+    views_test.go:251: a data line behind a BOM, chunks of 1: "x", ""; want "", "event_lines"
+--- FAIL: FuzzSSEText (0.00s)
+        views_test.go:126: "data: {\"delta\":\"x\"}\n\ndata: {\"delta\":\ndata: \"y\"}\n\ufeff\ndata: z\n\n": the view reads "x", an SDK that drops a BOM (true) "xy"
+        views_test.go:126: "data: {\"delta\":\"x\"}\n\n\ufeffdata: {\"delta\":\"y\"}\n\ndata: {\"delta\":\"z\"}\n\n": the view reads "xz", an SDK that drops a BOM (true) "xyz"
+    (2 of its seeds failed)
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	2.800s
+== G2-a-BOM-cuts-only-a-data-line (internal/gateway/views.go), go test -run '^(FuzzSSEText|TestSSEText|TestReplyChecks)$' ./internal/gateway: exit 1
+--- FAIL: TestReplyChecks (2.06s)
+    gateway_test.go:1659: an Anthropic stream that splits the real key across two deltas, the second ended by a line of only a BOM: 200, cut false, outcome ok, and 52 bytes of the secret in a row reached the agent; want 200, cut true, outcome event_lines, and fewer than 8
+    gateway_test.go:1668: 15 alerts for the table, want 16:
+--- FAIL: TestSSEText (0.00s)
+    views_test.go:251: a line that is only a BOM, chunks of 1: "", ""; want "", "event_lines"
+--- FAIL: FuzzSSEText (0.00s)
+        views_test.go:126: "data: {\"delta\":\"x\"}\n\ndata: {\"delta\":\ndata: \"y\"}\n\ufeff\ndata: z\n\n": the view reads "x", an SDK that drops a BOM (true) "xy"
+    (1 of its seeds failed)
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	2.898s
+== G3-the-BOM-dropped-not-cut (internal/gateway/views.go), go test -run '^(FuzzSSEText)$' ./internal/gateway: exit 1
+--- FAIL: FuzzSSEText (0.00s)
+        views_test.go:126: "data: {\"delta\":\"x\"}\n\n\ufeffdata: {\"delta\":\"y\"}\n\ndata: {\"delta\":\"z\"}\n\n": the view reads "xyz", an SDK that drops a BOM (false) "xz"
+    (1 of its seeds failed)
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	0.772s

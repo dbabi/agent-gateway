@@ -1,0 +1,58 @@
+# The review of #11: FuzzSSEText could not see a stream line behind a BOM, and FuzzProxyHead's check that no record
+# holds a key could not fail. The new tests and seeds (TestSSEText's BOM cases, three TestReplyChecks rows,
+# FuzzSSEText's reference SDK reader and its two BOM seeds, a TestProxyRefusals row and FuzzProxyHead's {hexkey}
+# seed and its checks of the records and the log lines), run on the code of 8ddaaf8, then with the fixes. The
+# inputs name the keys {key}, {hexkey} and {other}, so no key is in an input or a message. Apple M5 Pro, go1.26.11
+# darwin/arm64. Lines of the PASSing seeds, and the audit log the alert count failure prints, are left out.
+#
+#   go test -count=1 -run 'TestSSEText$|TestReplyChecks$|FuzzSSEText$' -v ./internal/gateway
+#   go test -count=1 -run 'TestProxyRefusals$|FuzzProxyHead$' -v ./internal/egress
+
+## before: internal/gateway/views.go and internal/egress/proxy.go as at 8ddaaf8
+    gateway_test.go:1659: an Anthropic stream that splits the real key across two deltas, the second's data line behind a BOM: 200, cut false, outcome ok, and 52 bytes of the secret in a row reached the agent; want 200, cut true, outcome event_lines, and fewer than 8
+    gateway_test.go:1659: an Anthropic stream that splits a canary across two deltas, the second's data line behind a BOM: 200, cut false, outcome ok, and 20 bytes of the secret in a row reached the agent; want 200, cut true, outcome event_lines, and fewer than 8
+    gateway_test.go:1659: an Anthropic stream that splits the real key across two deltas, the second ended by a line of only a BOM: 200, cut false, outcome ok, and 52 bytes of the secret in a row reached the agent; want 200, cut true, outcome event_lines, and fewer than 8
+    gateway_test.go:1668: 13 alerts for the table, want 16:
+--- FAIL: TestReplyChecks (0.62s)
+    views_test.go:251: a data line behind a BOM, chunks of 1: "x", ""; want "", "event_lines"
+--- FAIL: TestSSEText (0.00s)
+    views_test.go:126: "data: {\"delta\":\"x\"}\n\n\ufeffdata: {\"delta\":\"y\"}\n\ndata: {\"delta\":\"z\"}\n\n": the view reads "xz", an SDK that drops a BOM (true) "xyz"
+    views_test.go:126: "data: {\"delta\":\"x\"}\n\ndata: {\"delta\":\ndata: \"y\"}\n\ufeff\ndata: z\n\n": the view reads "x", an SDK that drops a BOM (true) "xy"
+--- FAIL: FuzzSSEText (0.00s)
+    --- FAIL: FuzzSSEText/seed#6 (0.00s)
+    --- FAIL: FuzzSSEText/seed#7 (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	1.334s
+FAIL
+    egress_test.go:585: audit entries: {"code":"proxy_auth","decision":"deny","session":"","ts":"2026-12-01T08:09:59.842Z","type":"connect"}
+        {"code":"proxy_auth","decision":"deny","session":"","ts":"2026-12-01T08:09:59.843Z","type":"connect"}
+        {"code":"not_allowlisted","decision":"deny","session":"s1","ts":"2026-12-01T08:09:59.844Z","type":"connect"}
+        {"code":"not_allowlisted","decision":"deny","session":"s1","ts":"2026-12-01T08:09:59.844Z","type":"connect"}
+        {"code":"llm_vendor","decision":"deny","entry":"api.anthropic.com:443","session":"s1","ts":"2026-12-01T08:09:59.844Z","type":"connect"}
+        {"code":"not_allowlisted","decision":"deny","entry":"evil.example:443","session":"s1","ts":"2026-12-01T08:09:59.845Z","type":"connect"}
+        {"of":"connect","ts":"2026-12-01T08:09:59.845Z","type":"audit_redacted"}
+        {"code":"not_allowlisted","decision":"deny","entry":"pub.example:80","session":"s1","ts":"2026-12-01T08:09:59.846Z","type":"connect"}
+        {"code":"non_public","decision":"deny","entry":"mixed.example:443","session":"s1","ts":"2026-12-01T08:09:59.847Z","type":"connect"}
+        {"code":"non_public","decision":"deny","entry":"own4.example:443","session":"s1","ts":"2026-12-01T08:09:59.847Z","type":"connect"}
+        {"code":"resolve_failed","decision":"deny","entry":"none.example:443","session":"s1","ts":"2026-12-01T08:09:59.847Z","type":"connect","what":"no_such_name"}
+        {"code":"plain_http","decision":"deny","session":"s1","ts":"2026-12-01T08:09:59.848Z","type":"connect"}
+--- FAIL: TestProxyRefusals (0.01s)
+    egress_test.go:1605: "CONNECT {hexkey}.example:443 HTTP/1.1\r\nHost: {hexkey}.example:443\r\nProxy-Authorization: Bearer {key}\r\n\r\n": a record holds a session key, or held one the audit log redacted
+    egress_test.go:1605: "CONNECT {hexkey}.example:443 HTTP/1.1\r\nHost: {hexkey}.example:443\r\nProxy-Authorization: Bearer {key}\r\n\r\n": a record holds a session key, or held one the audit log redacted
+--- FAIL: FuzzProxyHead (0.00s)
+    --- FAIL: FuzzProxyHead/seed#16 (0.00s)
+    --- FAIL: FuzzProxyHead/seed#17 (0.00s)
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.580s
+FAIL
+
+## after: a line behind a BOM cuts the stream (event_lines), and a refusal's record leaves out an entry that holds a key
+--- PASS: TestReplyChecks (0.85s)
+--- PASS: TestSSEText (0.01s)
+--- PASS: FuzzSSEText (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	1.492s
+--- PASS: TestProxyRefusals (0.01s)
+--- PASS: FuzzProxyHead (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/egress	0.382s
