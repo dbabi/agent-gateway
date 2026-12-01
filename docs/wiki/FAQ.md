@@ -99,10 +99,11 @@ To replace a leaked key:
 | 1. Mint a new key | `agent-gateway mint` |
 | 2. Put it in the session's `key` | Edit `gw.json`. |
 | 3. Check the config | `agent-gateway check -config gw.json` |
-| 4. Reload the config. Live streams and tunnels run on, and the old key is refused from then on. | `kill -HUP <pid of serve>` ([#17](https://github.com/dbabi/agent-gateway/issues/17)) |
-| 5. Restart the agent with the new key | For Claude Code, in `ANTHROPIC_API_KEY`. |
+| 4. Reload the config. The old key is refused from then on, for every new request and tunnel. A request it began whose body is still coming is refused once the body is in. | `kill -HUP <pid of serve>` ([#17](https://github.com/dbabi/agent-gateway/issues/17)) |
+| 5. If someone else may hold the old key, restart `serve` too. A reload lets the streams and tunnels the old key opened before it run on, and a tunnel stays open for as long as bytes move. A restart cuts them, and every other session's. | Restart the service, such as `docker restart agent-gateway`. |
+| 6. Restart the agent with the new key | For Claude Code, in `ANTHROPIC_API_KEY`. |
 
-A session in the config file has no revoke: it needs these steps. The old key stays taken, and forbidden in the audit log, for an hour, as a revoked one does. On Linux, a session added over the [admin socket](Configuration.md#the-admin-socket) is revoked there with `session.revoke`, and its key is refused at once ([#15](https://github.com/dbabi/agent-gateway/issues/15)). Then add a new session with a new key.
+A session in the config file has no revoke: it needs these steps. The old key stays taken, and forbidden in the audit log, for an hour, as a revoked one does. On Linux, a session added over the [admin socket](Configuration.md#the-admin-socket) is revoked there with `session.revoke`, and its key is refused at once ([#15](https://github.com/dbabi/agent-gateway/issues/15)). On its own sockets ([`session_dir`](Configuration.md#session-sockets-session_dir-and-relay_uids)), the revoke also closes its streams and tunnels. On the shared listeners, they run on, as after a reload. Then add a new session with a new key.
 
 To see what was tried, search the file that `audit_log` names. A canary refusal names the slot that matched (`key`, or `canaries[0]` and so on), never the value. The `alert` records include replies that held the real key or a canary.
 

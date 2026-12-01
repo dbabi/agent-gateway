@@ -136,9 +136,11 @@ func (s *Server) share(ss *session.Session) chan struct{} {
 	return ss.Share(max(n/2, 1))
 }
 
-// Reload makes p and c the policy and the caps of each request that starts after it (#17). A request in flight keeps
-// the ones it started with, its reply cap too, and gives a body slot it holds back to the slots it took it from, so
-// for as long as its body takes, a max_bodies that the reload lowered can leave more bodies in flight than it allows.
+// Reload makes c the caps of each request that starts after it, and p the policy of each request whose body is in
+// after it (#17): the policy plays no part once a request is forwarded, and read at the start, it would hold for a
+// body that trickles in for up to body_timeout_s after a reload that tightened it. A request in flight keeps the caps
+// it started with, its reply cap too, and gives a body slot it holds back to the slots it took it from, so for as long
+// as its body takes, a max_bodies that the reload lowered can leave more bodies in flight than it allows.
 func (s *Server) Reload(p *schema.Policy, c Caps) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -154,9 +156,9 @@ type req struct {
 	vendor  string
 	path    string
 	session *session.Session
-	own     *own // the session's own socket the request came on, or nil on a shared listener
-	policy  *schema.Policy
-	caps    Caps // the policy and caps at the request's start, which it keeps to its end
+	own     *own           // the session's own socket the request came on, or nil on a shared listener
+	policy  *schema.Policy // the policy once the body is in
+	caps    Caps           // the caps at the request's start, which it keeps to its end
 	start   time.Time
 	read    bool // the body was read whole: only then may the connection serve another request
 }
@@ -177,7 +179,7 @@ func vendorOf(p string) string {
 // serve answers one request. o is the session's own socket it came on, or nil on a shared listener.
 func (s *Server) serve(w http.ResponseWriter, r *http.Request, o *own) {
 	s.mu.Lock()
-	q := &req{id: newID(), vendor: vendorOf(r.URL.Path), path: r.URL.Path, own: o, policy: s.Policy, caps: s.Caps, start: time.Now()}
+	q := &req{id: newID(), vendor: vendorOf(r.URL.Path), path: r.URL.Path, own: o, caps: s.Caps, start: time.Now()}
 	bodies := s.bodies
 	s.mu.Unlock()
 	if r.Method == http.MethodHead && r.URL.Path == schema.Hello && r.URL.RawQuery == "" && r.ContentLength == 0 {
@@ -239,6 +241,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, o *own) {
 		defer func() { <-bodies; <-share }() // on a panic too: a slot not given back is lost for good
 		body, err := s.readBody(w, r, q)
 		if err == nil {
+			s.mu.Lock()
+			q.policy = s.Policy
+			s.mu.Unlock()
 			c, rj = schema.Validate(ep, body, q.policy)
 			slot = s.requestCanary(r, q.session, ep.Vendor, c.Body) // the costliest check, so within the slot too
 		}
@@ -273,6 +278,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, o *own) {
 	up, ok := s.Upstreams[ep.Vendor]
 	if !ok || up.Key == "" {
 		s.deny(w, q, http.StatusBadGateway, "upstream_key", "", "", "")
+		return
+	}
+	// the key must still find a live session: a revoke, a TTL or a reload may have ended it while the body came, and a
+	// body held back would carry a dead key's request to the vendor
+	if s.Sessions.Find(k) == nil {
+		s.deny(w, q, http.StatusUnauthorized, "session", "", "", "")
 		return
 	}
 	sum := sha256.Sum256(c.Body)

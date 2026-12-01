@@ -89,8 +89,11 @@ Work is tracked in issues and on the project board; the wiki is synced from `doc
 - **Config reload on `SIGHUP`** (#17): the file's sessions, policy, proxy allowlist and caps but `max_conns` and
   `session_sockets_conns` apply to what starts after it. A stream and a tunnel opened before it run on, the stream past
   the reply cap the reload lowered, and a session added over the admin socket is served throughout, on its own sockets
-  too. A file that is no JSON, changes `max_conns`, or names the added session is refused whole. Evidence:
-  `results/config/reload/` (`TestReload` timed out waiting for the reload on the base; 16 mutants each caught).
+  too. The policy applies to every body that is in after it, and a request whose session ended while its body came
+  is refused before the vendor gets it. A file that is no JSON, changes `max_conns`, or names the added session is
+  refused whole. Evidence: `results/config/reload/` (`TestReload` timed out waiting for the reload on the base; 16
+  mutants each caught; the review's fixes, 10 mutants each caught, `review-fixes.txt`). Limit: a reload that replaces
+  a leaked key lets the streams and tunnels it opened run on, so the FAQ's steps restart `serve` too.
 - **The audit log reopens on `SIGHUP`** (#19), for logrotate: 8 writers wrote through 20 moves and reopens, with the
   log's own rotation on and off, and every record whose write returned nil was in exactly one file, whole; the files
   the log rotated itself stayed under its cap. A reopen that can't open the file fails every record until it can.

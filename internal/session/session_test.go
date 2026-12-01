@@ -284,13 +284,15 @@ func TestStoreTTL(t *testing.T) {
 
 // Reload (#17) puts a config file's sessions in place of the store's own, and its caps on every session. A config
 // session the file holds unchanged stays as it is, what it has in flight included. One whose canaries changed is a new
-// session with its key, and the canary it dropped stays in a tomb; one the file drops ends, as a revoke ends one, with
-// a tomb. An added session stays. held names each value the old config sessions held that the file holds too. A name
-// an added session holds, and a value an added session or a tomb holds, refuse the whole reload, with no value quoted.
+// session with its key, which counts what the old one has in flight against its caps and shares its body slots, and
+// the canary it dropped stays in a tomb; one the file drops ends, as a revoke ends one, with a tomb, and so does one
+// the file gives a new key, whose new session counts nothing the old key has in flight. An added session stays. held
+// names each value the old config sessions held that the file holds too. A name an added session holds, and a value
+// an added session or a tomb holds, refuse the whole reload, with no value quoted.
 func TestStoreReload(t *testing.T) {
-	keep, chg, drop, decoy, added := canary.Mint(), canary.Mint(), canary.Mint(), canary.Mint(), canary.Mint()
+	keep, chg, drop, decoy, added, old := canary.Mint(), canary.Mint(), canary.Mint(), canary.Mint(), canary.Mint(), canary.Mint()
 	st, err := NewStore([]Session{{Name: "keep", Key: keep}, {Name: "chg", Key: chg, Canaries: []string{decoy}},
-		{Name: "drop", Key: drop}}, 2, 2)
+		{Name: "drop", Key: drop}, {Name: "rekey", Key: old}}, 2, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,9 +301,13 @@ func TestStoreReload(t *testing.T) {
 	if ok, err := st.Add(Session{Name: "wp-1", Key: added}, 0); !ok || err != nil {
 		t.Fatalf("Add: %v %v", ok, err)
 	}
-	kept, wp := st.Find(keep), st.Find(added)
+	kept, wp, changed := st.Find(keep), st.Find(added), st.Find(chg)
 	r1, _ := kept.TryLLM()
 	r2, _ := kept.TryLLM()
+	r3, _ := changed.TryLLM() // in flight across the reload that changes its canaries
+	changed.TryConn()
+	share := changed.Share(2)
+	st.Find(old).TryLLM() // the old key's request, in flight across the reload that gives its session a new key
 	for what, f := range map[string][]Session{
 		"an added session's name":  {{Name: "wp-1", Key: canary.Mint()}},
 		"an added session's value": {{Name: "x", Key: added}},
@@ -317,8 +323,9 @@ func TestStoreReload(t *testing.T) {
 	if st.Find(drop) == nil || len(st.tombs) != 0 || st.llm.Load() != 2 {
 		t.Fatal("a refused reload changed the store")
 	}
-	fresh := canary.Mint()
-	from, err := NewStore([]Session{{Name: "keep", Key: keep}, {Name: "chg", Key: chg}, {Name: "new", Key: fresh}}, 1, 3)
+	fresh, rekey := canary.Mint(), canary.Mint()
+	from, err := NewStore([]Session{{Name: "keep", Key: keep}, {Name: "chg", Key: chg}, {Name: "new", Key: fresh},
+		{Name: "rekey", Key: rekey}}, 1, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,13 +336,40 @@ func TestStoreReload(t *testing.T) {
 	if slices.Sort(held); !slices.Equal(held, slices.Sorted(slices.Values([]string{keep, chg}))) {
 		t.Errorf("held %d values, want the kept key and the changed session's key", len(held))
 	}
-	if st.Find(keep) != kept || st.Find(added) != wp || st.Find(chg) == nil || st.Find(fresh) == nil || st.Find(drop) != nil {
+	if st.Find(keep) != kept || st.Find(added) != wp || st.Find(chg) == nil || st.Find(fresh) == nil || st.Find(drop) != nil ||
+		st.Find(old) != nil {
 		t.Fatal("after the reload: a kept or added session was replaced, a new one is missing, or the dropped one is found")
 	}
-	for v, want := range map[string]string{decoy: "chg", drop: "drop"} {
+	for v, want := range map[string]string{decoy: "chg", drop: "drop", old: "rekey"} {
 		if name, live, ok := st.Owner(v); name != want || live || !ok {
 			t.Errorf("a value the reload dropped: Owner = %q %v %v, want %s's tomb", name, live, ok, want)
 		}
+	}
+	// the session whose canaries changed is new, with its key, and what the old one has in flight still counts: a
+	// request under the new cap of 1, a tunnel of the 3, and its share of the body slots
+	if c := st.Find(chg); c == changed {
+		t.Error("the session whose canaries changed is the same session")
+	} else {
+		if _, ok := c.TryLLM(); ok {
+			t.Error("the session whose canaries changed took a request slot while the old one holds the one its cap allows")
+		}
+		r3()
+		if _, ok := c.TryLLM(); !ok {
+			t.Error("the session whose canaries changed: no request slot once the old one's ended")
+		}
+		n := 0
+		for ; n < 4; n++ {
+			if _, ok := c.TryConn(); !ok {
+				break
+			}
+		}
+		if n != 2 || c.Share(2) != share {
+			t.Errorf("the session whose canaries changed: %d tunnel slots, want 2 of the 3 besides the old one's; the same "+
+				"share of the body slots: %v", n, c.Share(2) == share)
+		}
+	}
+	if _, ok := st.Find(rekey).TryLLM(); !ok {
+		t.Error("the session given a new key: no request slot, while only its old key has one in flight")
 	}
 	// the caps are the file's now, for every session: keep holds 2 of a cap now 1, so it takes none until both end
 	if _, ok := kept.TryLLM(); ok {
@@ -371,7 +405,7 @@ func TestStoreReload(t *testing.T) {
 		}
 	}
 	now = now.Add(TombTTL)
-	if _, dropped := st.Sweep(); !slices.Equal(slices.Sorted(slices.Values(dropped)), slices.Sorted(slices.Values([]string{decoy, drop}))) {
-		t.Errorf("the Sweep after TombTTL dropped %d values, want the two the reload dropped", len(dropped))
+	if _, dropped := st.Sweep(); !slices.Equal(slices.Sorted(slices.Values(dropped)), slices.Sorted(slices.Values([]string{decoy, drop, old}))) {
+		t.Errorf("the Sweep after TombTTL dropped %d values, want the three the reload dropped", len(dropped))
 	}
 }

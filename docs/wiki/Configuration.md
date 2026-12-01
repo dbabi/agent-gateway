@@ -80,10 +80,12 @@ Open bug: this check misses a stray `}` or `]` after the object, and anything th
 Run `check` on the new file first: a reload that fails is refused.
 
 - A reload applies `sessions`, `session_requests` and `session_conns` to every session, `policy`, `proxy.allow`, and the caps `max_body_bytes`, `max_reply_bytes`, `max_bodies`, `body_timeout_s` and `proxy_idle_s`.
-- They apply to the requests, tunnels and sessions that start after it. A request or stream in flight keeps the policy and caps it started with, its reply cap included. A tunnel open stays open, with its idle timeout, even if the reload took its entry off `proxy.allow`.
+- They apply to the requests, tunnels and sessions that start after it. A request or stream in flight keeps the caps it started with, its reply cap included. A tunnel open stays open, with its idle timeout, even if the reload took its entry off `proxy.allow`.
+- The policy applies to every request whose body is in after the reload, one that began before it too: the policy plays no part once a request is forwarded, and a body that trickles in for up to `body_timeout_s` would otherwise be checked under the policy the reload replaced.
 - A session's requests and tunnels in flight count against its new `session_requests` and `session_conns`: a lower cap holds back new ones until enough of them end.
 - The sessions the admin socket added stay, with their own sockets, and so do the tombs.
-- A config session that the file still holds, with the same key and canaries, stays as it is. One that the file drops or changes ends, as a revoke ends an added session: its key is refused at once, and its tomb keeps its values taken, and forbidden in the audit log, for an hour. On a shared listener, its requests and tunnels in flight run on.
+- A config session that the file still holds, with the same key and canaries, stays as it is. One whose canaries change and whose key stays is served on: its key still works, what it has in flight counts against its caps, and the canaries the file drops stay in a tomb.
+- One that the file drops, or gives a new key, ends, as a revoke ends an added session: its old key is refused at once, and its tomb keeps its values taken, and forbidden in the audit log, for an hour. A request of the old key whose body is still coming is refused once the body is in, with 401 `session`. On a shared listener, its streams and tunnels in flight run on: for a leaked key, restart `serve` too ([FAQ](FAQ.md#what-if-an-agent-leaks-its-session-key)).
 - Everything else needs a restart: `listen`, `proxy_listen`, `socket_mode`, `audit_log`, `audit_max_bytes`, `audit_keep`, `upstreams` (a new key in a `key_file` too), `unsafe_test_hosts`, `deny_prefixes`, `proxy.nat64_prefixes`, `proxy.require_session`, `admin_listen`, `admin_uids`, `session_dir`, `relay_uids`, `caps.max_conns` and `caps.session_sockets_conns`.
 
 A reload is all or nothing.

@@ -1077,6 +1077,144 @@ func TestAddedSession(t *testing.T) {
 	}
 }
 
+// held posts body with key, all but its last byte, and waits until the request holds a body slot, so its head is in
+// and its body is being read. last sends that byte; got then has the answer's status and what.
+func (e *env) held(t *testing.T, key, body string) (last func(), got <-chan string) {
+	t.Helper()
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { pw.Close() })
+	ch := make(chan string, 1)
+	go func() {
+		r, _ := http.NewRequest("POST", e.gw.URL+"/anthropic/v1/messages", pr)
+		r.Header.Set("X-Api-Key", key)
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			ch <- err.Error()
+			return
+		}
+		status, what, _ := denial(t, resp)
+		ch <- strings.TrimSpace(fmt.Sprintf("%d %s", status, what))
+	}()
+	e.server.mu.Lock()
+	bodies := e.server.bodies
+	e.server.mu.Unlock()
+	n := len(bodies)
+	pw.Write([]byte(body[:len(body)-1]))
+	for deadline := time.Now().Add(5 * time.Second); len(bodies) == n; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("after 5 s, the request holds no body slot")
+		}
+	}
+	return func() { pw.Write([]byte(body[len(body)-1:])); pw.Close() }, ch
+}
+
+// A reload's max_bodies and body_timeout_s apply to the requests that start after it (#17). max_bodies makes new body
+// slots, and each session's share of them, made at a request before the reload, is made again at its next one: from
+// a max_bodies of 1, a session's second body is read while its first is held back, where with the old slot, or the old
+// share of 1, it would wait and get 503 body_slots. A body held back past the new body_timeout_s gets 408.
+func TestReloadCaps(t *testing.T) {
+	e := newEnv(t, func(s *Server) { s.Caps.MaxBodies, s.Caps.BodyTimeout = 1, 30*time.Second })
+	if status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("hi"), nil)); status != 200 {
+		t.Fatalf("before the reload: %d %s", status, what) // s1's share, of 1, is made here
+	}
+	c := DefaultCaps
+	c.MaxBodies, c.BodyTimeout = 4, 3*time.Second // a session's share is 2, and a wait for a slot ends at 1.5 s
+	e.server.Reload(e.server.Policy, c)
+	last, first := e.held(t, e.key, msg("hi"))
+	if status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("hi"), nil)); status != 200 {
+		t.Errorf("s1's second request, while its first body is held back: %d %s, want 200", status, what)
+	}
+	last()
+	if got := <-first; got != "200" {
+		t.Errorf("the held request, once its body is in: %s", got)
+	}
+	_, got := e.held(t, e.key, msg("hi")) // its last byte never comes
+	select {
+	case g := <-got:
+		if g != "408 read_timeout" {
+			t.Errorf("a body held back past the reloaded body_timeout_s of 3 s: %s, want 408 read_timeout", g)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("a body held back for 10 s got no answer: the reload did not lower body_timeout_s from 30 s")
+	}
+}
+
+// A reload's policy applies to every body that is in after it (#17), though its request began before: the policy
+// plays no part once a request is forwarded, and a request held at its start would keep the old policy for up to
+// body_timeout_s. A URL image whose body comes in after a reload that turns URL images off is refused, and the vendor
+// gets nothing.
+func TestReloadPolicy(t *testing.T) {
+	e := newEnv(t, func(s *Server) { s.Policy = &schema.Policy{URLImages: true} })
+	image := `{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":[{"type":"image","source":` +
+		`{"type":"url","url":"https://x/a.png"}}]}]}`
+	last, got := e.held(t, e.key, image)
+	e.server.Reload(&schema.Policy{}, e.server.Caps)
+	last()
+	if g := <-got; g != "403 url_field" || e.up.n() != 0 {
+		t.Errorf("a URL image whose body came in after the reload turned URL images off: %s, and the vendor got %d requests; "+
+			"want 403 url_field and none", g, e.up.n())
+	}
+}
+
+// A request whose session ends while its body comes is refused once the body is in, before anything goes to the vendor
+// (#17): a reload that gives the session a new key, and a revoke of an added session, refuse the key at once, and a
+// body held back must not carry it to the vendor afterwards. Its record names the session. A reload that changes only
+// the session's decoys keeps its key, and its request goes on.
+func TestSessionEndsDuringBody(t *testing.T) {
+	e := newEnv(t, nil)
+	k := canary.Mint()
+	e.server.Audit.Forbid(k) // as the admin socket does
+	if added, err := e.server.Sessions.Add(session.Session{Name: "wp-1", Key: k}, 0); !added || err != nil {
+		t.Fatalf("Add: %v %v", added, err)
+	}
+	reload := func(ss ...session.Session) {
+		t.Helper()
+		from, err := session.NewStore(ss, 4, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range ss {
+			e.server.Audit.Forbid(s.Secrets()...)
+		}
+		if _, err := e.server.Sessions.Reload(from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	decoy := "ghp_" + strings.Repeat("N3wD", 9)
+	for _, tc := range []struct {
+		what, key, want string
+		vendor          int // the requests the vendor gets
+		end             func()
+	}{
+		{"a reload that changes s1's decoys", e.key, "200", 1, func() { reload(session.Session{Name: "s1", Key: e.key, Canaries: []string{decoy}}) }},
+		{"a reload that gives s1 a new key", e.key, "401 session", 0, func() { reload(session.Session{Name: "s1", Key: canary.Mint()}) }},
+		{"a revoke of wp-1", k, "401 session", 0, func() { e.server.Sessions.Revoke("wp-1") }},
+	} {
+		n := e.up.n()
+		last, got := e.held(t, tc.key, msg("hi"))
+		tc.end()
+		last()
+		if g := <-got; g != tc.want || e.up.n()-n != tc.vendor {
+			t.Errorf("after %s, a request whose body was held back: %s, and the vendor got %d requests; want %s and %d", tc.what,
+				g, e.up.n()-n, tc.want, tc.vendor)
+		}
+	}
+	type rec struct {
+		Type, Decision, What, Session string
+		Status                        int
+	}
+	var denied []string
+	for _, ln := range strings.Split(e.log.String(), "\n") {
+		var r rec
+		if json.Unmarshal([]byte(ln), &r) == nil && r.Decision == "deny" && r.What == "session" && r.Status == 401 {
+			denied = append(denied, r.Session)
+		}
+	}
+	if !slices.Equal(denied, []string{"s1", "wp-1"}) {
+		t.Errorf("the refusals' records name %q, want s1 and wp-1", denied)
+	}
+}
+
 // A session's own socket (#82) takes only its key. Another session's key or canary, live or in its tomb, a config
 // session's too, gets 403 wrong_session, which names no session, and an alert record that names both; its deny record
 // has the socket and no session. Any other key gets 401 session and no alert: a minted key, the real key, the socket's

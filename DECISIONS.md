@@ -364,9 +364,10 @@ Each decision, and why. Newest last.
     record. Evidence: `results/session/admin-socket/` (#15's tests, six mutants each caught, `TestAddedSession` before
     and after, and a macOS run that refuses every peer) and the e2e run `results/e2e-cli/20261201T041459Z/`, after the merge with #83 and #85. Limits:
     Linux only, for `SO_PEERCRED`. Added sessions and tombs live in memory only, so after a restart the caller adds its
-    sessions again. Requests and tunnels already in flight on the shared listeners outlive a revoke (#82). An ended
-    key's refusal is the plain 401 `session` or 407 `proxy_auth`, under the quota of 10 records a second (21). Once its
-    tomb is gone, a dead key may reach a record, and an add may use it again. A config session can't be revoked.
+    sessions again. Streams and tunnels already in flight on the shared listeners outlive a revoke (#82), and since 60
+    a request whose body is still coming is refused once it is in. An ended key's refusal is the plain 401 `session`
+    or 407 `proxy_auth`, under the quota of 10 records a second (21). Once its tomb is gone, a dead key may reach a
+    record, and an add may use it again. A config session can't be revoked.
 
 ## 2026-11-30: fixes from the first audit
 
@@ -615,24 +616,34 @@ Each decision, and why. Newest last.
     reflection, so a field added later is one a reload refuses until it is named as reloadable; a change to one, such as
     a listener, `deny_prefixes`, `require_session` or a new key in a `key_file`, refuses the whole reload, as a file
     that fails a check does. Applying part of a file would leave the running config matching no file, and a restart
-    would later apply the rest by surprise; the refusal names the field and never its value. A request reads the policy
-    and the caps once, at its start, and keeps them, so a stream in flight is never cut by a reply cap a reload
-    lowered; a CONNECT reads the allowlist and the idle timeout when its request comes, and a tunnel open stays open
-    though its entry is gone. `Store.Reload` swaps the config sessions under the store's lock: one the file holds
-    unchanged stays the same session, with what it has in flight; any other ends as a revoke ends a session (45), with
-    a tomb for the values the file drops, which a sweep now runs for with no admin socket too. The added sessions and
-    the tombs stay, and a file that uses an added session's name, or a value of an added session or a tomb, is refused.
+    would later apply the rest by surprise; the refusal names the field and never its value. A request reads the caps
+    once, at its start, and keeps them, so a stream in flight is never cut by a reply cap a reload lowered, and the
+    policy once its body is in: the policy plays no part once the request is forwarded, and read at the start, it held
+    for a body that trickled in for up to `body_timeout_s` after a reload that tightened it. A CONNECT reads the
+    allowlist and the idle timeout when its request comes, and a tunnel open stays open though its entry is gone.
+    `Store.Reload` swaps the config sessions under the store's lock: one the file holds unchanged stays the same
+    session, with what it has in flight; one whose canaries alone changed is a new session with its key, which takes
+    over what the old one has in flight, its share of the body slots too, so its caps hold; any other ends as a revoke
+    ends a session (45), with a tomb for the values the file drops, which a sweep now runs for with no admin socket
+    too. A session given a new key starts with nothing in flight: the old key's requests may be someone else's. A
+    request whose key finds no live session once its body is in, after a reload, a revoke or a TTL, gets 401
+    `session` before anything goes to the vendor: a body held back carried an ended key's request there. The added
+    sessions and the tombs stay, and a file that uses an added session's name, or a value of an added session or a
+    tomb, is refused.
     The file's values are forbidden in the audit log before the store can find them, as an add's are, and the count
     is undone once for each value an old config session held too. A session's caps were the room in two channels made
     at its insert, so a reload could not change them for a session in flight; each session now counts its requests and
     tunnels against a most that its whole store shares, which the reload sets, so a lower cap holds back new ones until
     enough end, and a higher one applies at once, to the added sessions too. Each reload writes a `reload` record, with
     `outcome` `applied` or `refused`; the reason goes to stderr. Evidence: `results/config/reload/` (`TestReload` timed
-    out waiting for the reload on the base; 16 mutants, each caught by a named test). Limits: a lowered `max_bodies`
-    leaves the bodies in flight in the slots they took, so for as long as those take, more may be read at once than
-    the new cap, and a session's share of the slots is made again at its next request. The HTTP servers' own read
-    timeout, a last bound on a body no handler reads, stays the `body_timeout_s` at start. A dropped config session's
-    requests and tunnels in flight on the shared listeners run on, as a revoked one's do.
+    out waiting for the reload on the base; 16 mutants, each caught by a named test; the review's fixes, 10 mutants
+    each caught, `review-fixes.txt`). Limits: a lowered `max_bodies` leaves the bodies in flight in the slots they
+    took, so for as long as those take, more may be read at once than the new cap, and a session's share of the slots
+    is made again at its next request. The HTTP servers' own read timeout, a last bound on a body no handler reads,
+    stays the `body_timeout_s` at start. A dropped config session's streams and tunnels in flight on the shared
+    listeners run on, as a revoked one's do, and a tunnel stays open for as long as bytes move: a leaked key needs a
+    restart too, as the FAQ's steps say. Ending them would need the proxy and the gateway to track each session's
+    connections on the shared listeners, as the session sockets do theirs.
 61. **`SIGHUP` reopens the audit log, and a reopen that can't open it fails closed** (#19). An outside rotator such as
     logrotate moves the file and then asks the program to open it again, and the gateway never did, so it kept writing
     the moved file, which the rotator compresses or removes later. Now the same `SIGHUP` that reloads the config (60)

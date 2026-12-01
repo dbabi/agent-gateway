@@ -68,7 +68,7 @@ The first step that fails answers the agent, and the vendor gets nothing.
 | 7 | [Betas](#7-betas) | `schema.CheckBetas` | 400 `beta_header` |
 | 8 | [Canary scan](#8-canary-scan) | `Server.requestCanary` | 403 `canary` |
 | 9 | [Vendor key](#9-vendor-key) | `Server.serve` | 502 `upstream_key` |
-| 10 | [Audit record](#10-audit-record) | `audit.Log.Write` | 503 `audit_unavailable` |
+| 10 | [Audit record](#10-audit-record) | `session.Store.Find` again, then `audit.Log.Write` | 401 `session`, 503 `audit_unavailable` |
 | 11 | [Key injection](#11-key-injection) | `Server.send` | none |
 | 12 | [Pinned dial](#12-pinned-dial) | `egress.Dialer.Transport` | 502 `upstream` |
 
@@ -192,7 +192,9 @@ The [admin socket](Configuration.md#the-admin-socket) adds and revokes sessions 
 - A session added with a TTL is refused from the moment it runs out. Once a second, `Store.Sweep` ends it, and `serve` writes a `session_expire` record.
 - An ended session leaves a tomb for `session.TombTTL`, an hour, and at most `session.MaxTombs`, 128, are kept. While a tomb lasts, its values stay taken: an add that uses one gets `is used twice`. When `Sweep` drops a tomb, it returns the tomb's values, and `serve` stops forbidding them in the audit log.
 
-A `SIGHUP` reloads the config file ([#17](https://github.com/dbabi/agent-gateway/issues/17)). `reload` in [cmd/agent-gateway/main.go](../../cmd/agent-gateway/main.go) runs `config.Load` again, and `Config.Reloadable` refuses a file that changes any field but the sessions, the policy, the proxy allowlist and the caps other than `max_conns` and `session_sockets_conns`. Then `Store.Reload` puts the file's sessions in place of the config sessions: one the file holds unchanged stays as it is, another ends as a revoke ends one, with a tomb for the values the file drops, and the added sessions stay. A name or value of an added session or a tomb refuses the reload, and nothing changes. The file's `session_requests` and `session_conns` become every session's at once: each session counts what it has in flight against a cap the whole store shares. `Server.Reload` and `Proxy.Reload` set the new policy, caps, allowlist and idle timeout. Each request reads the policy and the caps once, at its start, and keeps them to its end, so a reload never cuts a stream in flight; each CONNECT reads the allowlist and the idle timeout when its request comes.
+A `SIGHUP` reloads the config file ([#17](https://github.com/dbabi/agent-gateway/issues/17)). `reload` in [cmd/agent-gateway/main.go](../../cmd/agent-gateway/main.go) runs `config.Load` again, and `Config.Reloadable` refuses a file that changes any field but the sessions, the policy, the proxy allowlist and the caps other than `max_conns` and `session_sockets_conns`. Then `Store.Reload` puts the file's sessions in place of the config sessions: one the file holds unchanged stays as it is, one whose canaries alone changed is a new session with its key that takes over what the old one has in flight, another ends as a revoke ends one, with a tomb for the values the file drops, and the added sessions stay. A name or value of an added session or a tomb refuses the reload, and nothing changes. The file's `session_requests` and `session_conns` become every session's at once: each session counts what it has in flight against a cap the whole store shares. `Server.Reload` and `Proxy.Reload` set the new policy, caps, allowlist and idle timeout. Each request reads the caps once, at its start, and keeps them to its end, so a reload never cuts a stream in flight, and the policy once its body is in, so a reload that tightens it applies to a body still on its way; each CONNECT reads the allowlist and the idle timeout when its request comes.
+
+A session can end while a request's body is still coming: a revoke, a TTL or a reload. Once the body is in and checked, `Server.serve` looks the key up again, just before the audit record, and a key that no longer finds a live session gets 401 `session`, with a record that names the session. So a body held back can't carry an ended key's request to the vendor. Streams and tunnels already open run on.
 
 On a session's own socket ([#82](https://github.com/dbabi/agent-gateway/issues/82)), `Server.SessionHandler` serves the route, bound to that session:
 
@@ -338,6 +340,7 @@ At start, `config.Parse` warns about each vendor with an empty key.
 
 ### 10. Audit record
 
+First the key must still find a live session: one that ended while the body came, by a revoke, its TTL or a reload, gets 401 `session` ([3. Session](#3-session)).
 The gateway writes an `llm` record with `decision: allow` before anything goes out.
 It holds the session, vendor, endpoint, model, `stream` and server tools, and the SHA-256 and length of the forwarded body.
 If the write fails, the request gets 503 `audit_unavailable`, and the vendor gets nothing.
