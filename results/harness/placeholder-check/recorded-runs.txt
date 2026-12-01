@@ -1,0 +1,8 @@
+# for f in results/e2e-cli/*/upstream.jsonl; do jq -c 'select(.vendor == "anthropic" and .authorization or .vendor == "openai" and (.headers | any(. == "x-api-key")))' "$f"; done
+# the recorded runs' requests that carried the other vendor's auth header; their placeholder check needs a new run:
+# the runs kept no bodies.jsonl, and their stand-in had no -placeholder
+results/e2e-cli/20261130T014252Z-codex-tool_search-refused/upstream.jsonl: 2 requests, 0 with the other vendor's auth header
+results/e2e-cli/20261130T014605Z/upstream.jsonl: 4 requests, 0 with the other vendor's auth header
+results/e2e-cli/20261130T020643Z/upstream.jsonl: 4 requests, 0 with the other vendor's auth header
+results/e2e-cli/20261130T194608Z/upstream.jsonl: 4 requests, 0 with the other vendor's auth header
+results/e2e-cli/20261130T225330Z/upstream.jsonl: 4 requests, 0 with the other vendor's auth header

@@ -273,13 +273,28 @@ Each decision, and why. Newest last.
     whole (37), so each batch that goes out, and the rest at the stream's end, is now checked first with its JSON
     escapes decoded once and twice, by the reflect matcher and a canary scanner, as a buffered reply is. It needs no
     hold-back of its own: no byte goes out before its event is checked, and a JSON escape never spans two lines.
-41. **The body slots bound the canary scans too** (#58). A request gave its body slot back after `schema.Validate`,
+41. **The gateway image holds the gateway alone** (#69). The Dockerfile copied `fake-upstream` into the final stage, so
+    the image was not the one static binary README.md names, and its 5.4 MB (Docker's figure) covered both binaries.
+    Now the stand-in has a stage of its own, `fake-upstream`, which holds it alone and runs as uid 10001, so it can
+    log into the gateway's audit volume as before. The default target, the last stage, holds the gateway, the CA
+    roots and its two directories. The build stage still builds both, so a default build compiles a stand-in it does
+    not ship. CI's docker job lists the image's files and fails if `fake-upstream` is one of them. On disk the
+    gateway is 6.8 MB for linux/arm64 and 7.3 MB for amd64 (`results/docker/image-contents/`).
+42. **The e2e run checks the session key upstream itself** (#71). README.md says no upstream request carried the
+    placeholder, but the script checked only the stand-in's key verdict, so the claim rested on the gateway's own canary
+    scan, the code under test. Now the stand-in, which sees every byte, gets the session key (`-placeholder`) and logs
+    for each request whether it carried it raw: in any header value, the auth headers included, which its record leaves
+    out, the host, the path and query, or the body. Its log never holds the key: where a request put it in a field the
+    log copies, such as the query, the line has `<placeholder>`. The script fails on a request so flagged, or with no
+    flag at all, on the key in a recorded request, and on an Anthropic request with `Authorization` or an OpenAI one with
+    `x-api-key`. Limit: only the raw key counts, and a header name is not read (net/http changes its case).
+43. **The body slots bound the canary scans too** (#58). A request gave its body slot back after `schema.Validate`,
     before `requestCanary`, the costliest check: a pass over the body raw and one over each JSON-decoded copy of it.
     So the scans at once were bounded by sessions times `session_requests`, not by `max_bodies`: with `max_bodies` 1,
     4 requests of one session scanned at once (results/gateway/body-cap-scan/). The scan now runs while the request
     holds its slot, given back by the same defer, so `max_bodies` bounds the bodies read and checked at once, as
     README.md says. A slot is held longer, so a request may wait longer for one, up to the same 5 s.
-42. **Each vendor gets only its own beta header, and every POST goes as `application/json`** (#59). `send` passed both
+44. **Each vendor gets only its own beta header, and every POST goes as `application/json`** (#59). `send` passed both
     `anthropic-beta` and `openai-beta` to either vendor, while `CheckBetas` checks only the header of the vendor the
     request goes to. So `/openai` took any `anthropic-beta` value to OpenAI, and `/anthropic` any `openai-beta` value to
     Anthropic, both unchecked. A vendor ignores the other's header today, but `base_url` may name any upstream, and one
@@ -287,7 +302,7 @@ Each decision, and why. Newest last.
     checked; the other is dropped, not refused, since it means nothing to the vendor the request goes to. The client's
     `Content-Type` stayed as sent too, though the body is checked only as UTF-8 JSON: a POST now goes with
     `Content-Type: application/json`, and a GET with none (results/gateway/cross-vendor-beta/).
-43. **A body that can't be read is refused and recorded, and an agent that leaves before the vendor answers ends as
+45. **A body that can't be read is refused and recorded, and an agent that leaves before the vendor answers ends as
     `client_gone`** (#60). `serve` took any body read error that was not a cap or an encoding for the client gone,
     and wrote nothing, so `net/http` answered `200 OK` with an empty body: a still-connected client that sent a bad
     chunk got that, and the request, its session known, left no audit record. Now any such error gets 400 `field` at

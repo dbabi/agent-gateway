@@ -4,9 +4,9 @@
 #
 #   limactl shell agent-gateway bash /src/scripts/docker-quickstart.sh /tmp/agent-gateway-quickstart
 #
-# It builds the gateway and agent images, runs the gateway with fake-upstream in its network namespace, then runs
-# Claude Code in a --network none container whose only ways out are the gateway's two sockets. Every key is fake and
-# every request stays inside the VM.
+# It builds the gateway, stand-in and agent images, runs the gateway with the stand-in (fake-upstream, from the
+# Dockerfile's own stage for it) in its network namespace, then runs Claude Code in a --network none container whose
+# only ways out are the gateway's two sockets. Every key is fake and every request stays inside the VM.
 set -euo pipefail
 OUT=${1:?usage: docker-quickstart.sh OUTDIR}
 mkdir -p "$OUT"
@@ -26,8 +26,11 @@ SRC=$(mktemp -d /tmp/agent-gateway-src.XXXXXX)
 cp -r /src/go.mod /src/cmd /src/internal /src/Dockerfile /src/examples "$SRC"/
 t0=$(date +%s)
 docker build -q -t agent-gateway "$SRC" >/dev/null
+docker build -q --target fake-upstream -t agent-gateway-fake-upstream "$SRC" >/dev/null
 docker build -q -t agent-gateway-agent -f "$SRC/examples/docker/Dockerfile.agent" "$SRC/examples/docker" >/dev/null
-echo "images built in $(( $(date +%s) - t0 ))s; gateway image $(docker image inspect agent-gateway --format '{{.Size}}') bytes" | tee "$OUT/build.txt"
+size() { docker image inspect "$1" --format '{{.Size}}'; }
+echo "images built in $(( $(date +%s) - t0 ))s; gateway image $(size agent-gateway) bytes, stand-in image $(size agent-gateway-fake-upstream) bytes" |
+  tee "$OUT/build.txt"
 
 REAL_ANTHROPIC="sk-ant-api03-FAKEREAL$(openssl rand -hex 24)AA"
 REAL_OPENAI="sk-proj-FAKEREAL$(openssl rand -hex 24)"
@@ -46,7 +49,7 @@ docker run -d --name agent-gateway-gw -v agent-gateway-sock:/run/agent-gateway -
   -v agent-gateway-conf:/etc/agent-gateway:ro -e ANTHROPIC_API_KEY="$REAL_ANTHROPIC" -e OPENAI_API_KEY="$REAL_OPENAI" \
   agent-gateway serve -config /etc/agent-gateway/gw.json >/dev/null
 docker run -d --name agent-gateway-up --network container:agent-gateway-gw -v agent-gateway-audit:/var/lib/agent-gateway \
-  --entrypoint /usr/local/bin/fake-upstream agent-gateway -listen 127.0.0.1:18129 \
+  agent-gateway-fake-upstream -listen 127.0.0.1:18129 \
   -keys "anthropic=$REAL_ANTHROPIC,openai=$REAL_OPENAI" -log /var/lib/agent-gateway/upstream.jsonl >/dev/null
 sleep 1
 

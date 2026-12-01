@@ -4,9 +4,11 @@
 // reply). A CLI's first turn gets a tool call (see toolTurn), so a recorded corpus holds a tool turn of each CLI.
 // Test fixture: never shipped.
 //
-//	fake-upstream -listen 127.0.0.1:18129 -keys anthropic=K1,openai=K2 -log requests.jsonl [-record bodies.jsonl]
+//	fake-upstream -listen 127.0.0.1:18129 -keys anthropic=K1,openai=K2 -log requests.jsonl [-record bodies.jsonl] [-placeholder P]
 //
 // -record keeps what the CLIs sent, auth headers left out, for the replay corpus (go run ./cmd/replay-record).
+// -placeholder P, the session's placeholder key, marks each log line with whether its request carried P: in a header
+// (an auth header too), the URL or the body. The log never holds P.
 //
 // Adapted from agentbox hack/keys-gate/upstream (github.com/dbabi/agentbox, Apache-2.0, same owner): plain HTTP
 // instead of TLS from a test CA, a log file instead of a control path, the vendor told by path.
@@ -40,6 +42,8 @@ type state struct {
 	log    *os.File
 	record *os.File
 	seq    int
+
+	placeholder string // -placeholder: each log line says whether its request carried it
 }
 
 func main() {
@@ -47,11 +51,12 @@ func main() {
 	keys := flag.String("keys", "", "vendor=key,... accepted")
 	logf := flag.String("log", "", "append one JSON line per request: path, vendor, key verdict, header names")
 	record := flag.String("record", "", "append every request, body included and auth headers left out, to this file")
+	placeholder := flag.String("placeholder", "", "the session's placeholder key: each log line says whether the request carried it")
 	flag.Parse()
 	if ap, err := netip.ParseAddrPort(*listen); err != nil || !ap.Addr().IsLoopback() {
 		log.Fatalf("%s: must be a loopback address:port", *listen)
 	}
-	s := &state{keys: map[string][]string{}}
+	s := &state{keys: map[string][]string{}, placeholder: *placeholder}
 	for _, kv := range strings.Split(*keys, ",") {
 		if v, k, ok := strings.Cut(kv, "="); ok {
 			s.keys[v] = append(s.keys[v], k)
@@ -96,10 +101,18 @@ func (s *state) vendor() http.Handler {
 		e := map[string]any{"method": r.Method, "path": p, "query": r.URL.RawQuery, "vendor": vendor, "auth": auth, "mode": mode,
 			"beta": r.Header.Values("anthropic-beta"), "authorization": r.Header.Get("Authorization") != "", "len": len(body),
 			"sha256": hex.EncodeToString(sum[:]), "headers": names(r.Header)}
+		if s.placeholder != "" {
+			e["placeholder"] = s.carries(r, body)
+		}
 		s.mu.Lock()
 		s.seq++
 		e["n"] = s.seq
 		line, _ := json.Marshal(e)
+		// the log never holds the placeholder, even in a field the request chose (the query, a beta): a minted key is all
+		// bytes that JSON keeps as they are
+		if s.placeholder != "" {
+			line = bytes.ReplaceAll(line, []byte(s.placeholder), []byte("<placeholder>"))
+		}
 		if s.log != nil {
 			s.log.Write(append(line, '\n'))
 		}
@@ -129,6 +142,23 @@ func orNull(b []byte) []byte {
 	}
 	q, _ := json.Marshal(string(b))
 	return q
+}
+
+// carries reports whether r holds the placeholder anywhere a gateway could put it: the host, the path and query, any
+// header value (the auth headers too, which the record leaves out) or the body. Raw only: the e2e run's claim is that no
+// request carried the session key.
+func (s *state) carries(r *http.Request, body []byte) bool {
+	if strings.Contains(r.Host, s.placeholder) || strings.Contains(r.RequestURI, s.placeholder) || bytes.Contains(body, []byte(s.placeholder)) {
+		return true
+	}
+	for _, vs := range r.Header {
+		for _, v := range vs {
+			if strings.Contains(v, s.placeholder) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func names(h http.Header) []string {
