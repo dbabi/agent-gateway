@@ -426,6 +426,8 @@ func TestRefusals(t *testing.T) {
 		{"max_tokens", "/anthropic/v1/messages", `{"model":"claude-haiku-4-5","max_tokens":64001,"messages":[]}`, nil, 403, "max_tokens", "at most 64000"},
 		{"not JSON", "/anthropic/v1/messages", `{"model":`, nil, 400, "field", ""},
 		{"too deep", "/anthropic/v1/messages", strings.Repeat(`{"a":`, 70) + "1" + strings.Repeat("}", 70), nil, 400, "field", "deeper than 64"},
+		{"too many values", "/anthropic/v1/messages", "[" + strings.Repeat("0,", schema.MaxValues-1) + "0]", nil, 400, "field",
+			"more than 262144 JSON values"}, // MaxValues+1: the array and its elements
 		{"a bad encoding", "/anthropic/v1/messages", msg("hi"), map[string]string{"Content-Encoding": "br"}, 400, "field", "Content-Encoding"},
 		{"a broken gzip", "/anthropic/v1/messages", "not gzip", map[string]string{"Content-Encoding": "gzip"}, 400, "field", "Content-Encoding"},
 	} {
@@ -537,7 +539,7 @@ func TestSessionRequests(t *testing.T) {
 	}
 	// A request takes its session slot before its body slots, so once the 4 hold 4 body slots they hold the session's
 	// 4 slots. A TryLLM probe would hold a slot itself, and a request that tried for one then would get 429.
-	share := e.server.shares[e.server.Sessions.Find(e.key)]
+	share := e.server.share(e.server.Sessions.Find(e.key))
 	for deadline := time.Now().Add(5 * time.Second); len(share) < 4; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("after 5 s, %d of the 4 requests hold a body slot", len(share))
@@ -612,6 +614,88 @@ func TestCrossSessionBodySlots(t *testing.T) {
 	}
 	if want := map[string]int{"503 body_slots retry=true": 3, "400 field retry=false": 3}; !maps.Equal(got, want) {
 		t.Errorf("s1's requests: %v, want %v", got, want)
+	}
+}
+
+// With MaxBodies 1, a second body waits for the one body slot until the first is read (#68). Each session's share is
+// 1 too, so the second request is another session's: it takes its share and waits for the slot, not for a share. A
+// wait that runs out first gets 503 body_slots and gives the share back: a share it kept would be lost for good, so
+// with the default share of 3, three such waits would lock the session out with 503 body_slots.
+func TestBodySlotWait(t *testing.T) {
+	other := canary.Mint()
+	e := newEnv(t, func(s *Server) {
+		s1 := s.Sessions.All()[0]
+		st, err := session.NewStore([]session.Session{{Name: "s1", Key: s1.Key, Canaries: s1.Canaries}, {Name: "s2", Key: other}}, 4, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Sessions = st
+		s.Audit.Forbid(other)
+		s.Caps.MaxBodies = 1
+		s.Caps.BodyTimeout = 2 * time.Second // a wait for a slot ends at 1 s
+	})
+	post := func(key string, body io.Reader) <-chan string {
+		got := make(chan string, 1)
+		go func() {
+			r, _ := http.NewRequest("POST", e.gw.URL+"/anthropic/v1/messages", body)
+			r.Header.Set("X-Api-Key", key)
+			resp, err := http.DefaultClient.Do(r)
+			if err != nil {
+				got <- err.Error()
+				return
+			}
+			status, what, _ := denial(t, resp)
+			got <- strings.TrimSpace(fmt.Sprintf("%d %s", status, what))
+		}()
+		return got
+	}
+	until := func(what string, ok func() bool) {
+		for deadline := time.Now().Add(5 * time.Second); !ok(); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("after 5 s: %s", what)
+			}
+		}
+	}
+	b := msg("hi")
+	// hold has s1 hold the body slot with a body that lacks its last byte; last sends that byte
+	hold := func() (last func(), got <-chan string) {
+		pr, pw := io.Pipe()
+		t.Cleanup(func() { pw.Close() })
+		got = post(e.key, pr)
+		pw.Write([]byte(b[:len(b)-1])) // all but its last byte: its body is being read
+		until("the first request holds no body slot", func() bool { return len(e.server.bodies) == 1 })
+		return func() { pw.Write([]byte(b[len(b)-1:])); pw.Close() }, got
+	}
+	last, first := hold()
+	second := post(other, strings.NewReader(msg("hi")))
+	share := e.server.share(e.server.Sessions.Find(other))
+	until("the second request holds no share", func() bool { return len(share) == 1 || len(second) == 1 })
+	select {
+	case got := <-second:
+		t.Fatalf("the second request, while the first body is read: %s", got)
+	case <-time.After(300 * time.Millisecond):
+	}
+	last()
+	if got := <-first; got != "200" {
+		t.Errorf("the first request: %s", got)
+	}
+	if got := <-second; got != "200" {
+		t.Errorf("the second request, once the first body was read: %s", got)
+	}
+	// s2's wait runs out while s1's body is still being read
+	last, first = hold()
+	if got := <-post(other, strings.NewReader(msg("hi"))); got != "503 body_slots" {
+		t.Errorf("s2's request, while s1's body takes longer than the 1 s wait: %s, want 503 body_slots", got)
+	}
+	if len(share) != 0 {
+		t.Errorf("s2's wait for the body slot ran out, and its share is still held")
+	}
+	last()
+	if got := <-first; got != "200" {
+		t.Errorf("s1's request: %s", got)
+	}
+	if got := <-post(other, strings.NewReader(msg("hi"))); got != "200" {
+		t.Errorf("s2's next request, once s1's body was read: %s, want 200", got)
 	}
 }
 
@@ -696,7 +780,7 @@ func TestBodySlotReleasedOnPanic(t *testing.T) {
 	}
 	held := func() string {
 		return fmt.Sprintf("%d of %d body slots held, s1's share %d of 1, s2's %d of 1", len(e.server.bodies),
-			cap(e.server.bodies), len(e.server.shares[e.server.Sessions.Find(e.key)]), len(e.server.shares[e.server.Sessions.Find(other)]))
+			cap(e.server.bodies), len(e.server.share(e.server.Sessions.Find(e.key))), len(e.server.share(e.server.Sessions.Find(other))))
 	}
 	for _, k := range []string{e.key, other} {
 		if resp, err := post(k, true); err == nil { // net/http recovers the panic and drops the connection
@@ -738,6 +822,48 @@ func TestBodySlotReleasedOnPanic(t *testing.T) {
 	t.Logf("Close: %v", took.Round(time.Millisecond))
 	if took > time.Second {
 		t.Errorf("Close took %v", took)
+	}
+}
+
+// A session added after Handler, as the admin socket adds one, gets its share of the body slots at its first request
+// (#15). The shares were made once, in Handler, so an added session had none: each of its requests waited out the slot
+// wait for 503 body_slots. Once it is revoked, its key gets what an unknown key gets, 401 session, with a deny record.
+func TestAddedSession(t *testing.T) {
+	e := newEnv(t, nil)
+	k := canary.Mint()
+	e.server.Audit.Forbid(k) // as the admin socket does
+	if added, err := e.server.Sessions.Add(session.Session{Name: "wp-1", Key: k}, 0, realAnthropic, realOpenAI); !added || err != nil {
+		t.Fatalf("Add: %v %v", added, err)
+	}
+	t0 := time.Now()
+	status, what, _ := denial(t, e.post(t, "/anthropic/v1/messages", msg("hi"), map[string]string{"X-Api-Key": k}))
+	took := time.Since(t0)
+	got := strings.TrimSpace(fmt.Sprintf("%d %s", status, what))
+	t.Logf("the added session's request: %s in %v", got, took.Round(time.Millisecond))
+	if status != 200 || took > time.Second {
+		t.Fatalf("the added session's request: %s in %v, want 200 within 1 s", got, took.Round(time.Millisecond))
+	}
+	if revoked, err := e.server.Sessions.Revoke("wp-1"); !revoked || err != nil {
+		t.Fatalf("Revoke: %v %v", revoked, err)
+	}
+	if status, what, _ = denial(t, e.post(t, "/anthropic/v1/messages", msg("hi"), map[string]string{"X-Api-Key": k})); status != 401 || what != "session" {
+		t.Fatalf("the revoked key: %d %s, want 401 session", status, what)
+	}
+	type rec struct {
+		Type, Decision, What, Session string
+		Status                        int
+	}
+	denied := false
+	for _, ln := range strings.Split(e.log.String(), "\n") {
+		var r rec
+		json.Unmarshal([]byte(ln), &r)
+		denied = denied || r == rec{"llm", "deny", "session", "", 401}
+	}
+	if !denied {
+		t.Errorf("the revoked key's refusal has no deny record")
+	}
+	if strings.Contains(e.log.String(), k) || strings.Contains(e.stderr.String(), k) {
+		t.Error("the audit log or stderr holds the added key")
 	}
 }
 

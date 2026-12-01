@@ -1,0 +1,224 @@
+# Mutants of #83's code, each a copy of one file put in place with go test -overlay, then the tests that should
+# catch it. The tree is branch issue-83-own-addrs, on main at 6e5aaa8, with the code and tests of the commit that
+# adds this file. Every mutant below fails its tests. Not covered: main.go's one line that passes deny_prefixes to
+# the Dialer (as for nat64_prefixes, no test runs serve with a name to check).
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 61.14 54.58 65.13
+
+## ownAddrs keeps IPv4 in its 16-byte form (no Unmap)
+# @@ -139 +138,0 @@
+# -				ip = ip.Unmap() // Go gives IPv4 in its 16-byte form
+# go test -overlay <a mutant check.go> -race -count=1 -run '^TestOwnAddrs$' ./internal/egress/
+--- FAIL: TestOwnAddrs (0.00s)
+    egress_test.go:289: entry 0 of 16: valid true, IPv4-mapped true
+    egress_test.go:289: entry 10 of 16: valid true, IPv4-mapped true
+    egress_test.go:289: entry 15 of 16: valid true, IPv4-mapped true
+    egress_test.go:295: 16 interface addresses: 0 IPv4, 16 IPv6
+    egress_test.go:297: no 127.0.0.1/8 among the 16 entries
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.655s
+FAIL
+# exit 1
+
+## ownCheck takes an IPv6 network as it is, with no widening to /64
+# @@ -167,3 +166,0 @@
+# -		if p.Addr().Is6() && p.Bits() > 64 {
+# -			p = netip.PrefixFrom(p.Addr(), 64)
+# -		}
+# go test -overlay <a mutant check.go> -race -count=1 -run '^TestAddrsOwn$' ./internal/egress/
+--- FAIL: TestAddrsOwn (0.00s)
+    egress_test.go:218: addr4.example  93.184.215.99                  "own_address"
+    egress_test.go:218: mapped.example ::ffff:93.184.215.99           "own_address"
+    egress_test.go:218: addr6.example  2600:ffff:200::abcd            "own_address"
+    egress_test.go:218: lan4.example   93.184.215.7                   "own_prefix"
+    egress_test.go:218: lan6.example   2600:ffff:200::99              "own_prefix"
+    egress_test.go:218: dhcp6.example  2600:ffff:300::77              ""
+    egress_test.go:218: dhcp6.example answering [2600:ffff:300::77]: "" [2600:ffff:300::77], want "own_prefix"
+    egress_test.go:218: nat64.example  64:ff9b::5db8:d763             "wraps 93.184.215.99 own_address"
+    egress_test.go:218: own64.example  2a00:1:64::5db8:d763           "wraps 93.184.215.99 own_address"
+    egress_test.go:218: 6to4.example   2002:5db8:d707::1              "wraps 93.184.215.7 own_prefix"
+    egress_test.go:218: mixed.example  93.184.216.34 93.184.215.7     "own_prefix"
+    egress_test.go:218: pub.example    93.184.216.34                  ""
+    egress_test.go:218: next6.example  2600:ffff:201::99              ""
+    egress_test.go:246: no interface list: pub.example    [] resolve unavailable: interface addresses: netlink: permission denied
+    egress_test.go:246: no interface list: none.example   [] resolve no_such_name: lookup none.example: no such host
+    egress_test.go:246: no interface list: stand-in.test  [127.0.0.1] <nil>
+    egress_test.go:246: no interface list: 93.184.215.99  [] resolve non_public: an IP literal is no name
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.748s
+FAIL
+# exit 1
+
+## hostCheck skips the IPv4 addresses that NAT64 and 6to4 answers carry
+# @@ -208 +208 @@
+# -	for _, v4 := range wrapped4(a, nat64s) {
+# +	for _, v4 := range wrapped4(a, nat64s)[:0] {
+# go test -overlay <a mutant check.go> -race -count=1 -run '^(TestAddrsOwn|TestAddrsDeny)$' ./internal/egress/
+--- FAIL: TestAddrsOwn (0.00s)
+    egress_test.go:218: addr4.example  93.184.215.99                  "own_address"
+    egress_test.go:218: mapped.example ::ffff:93.184.215.99           "own_address"
+    egress_test.go:218: addr6.example  2600:ffff:200::abcd            "own_address"
+    egress_test.go:218: lan4.example   93.184.215.7                   "own_prefix"
+    egress_test.go:218: lan6.example   2600:ffff:200::99              "own_prefix"
+    egress_test.go:218: dhcp6.example  2600:ffff:300::77              "own_prefix"
+    egress_test.go:218: nat64.example  64:ff9b::5db8:d763             ""
+    egress_test.go:218: nat64.example answering [64:ff9b::5db8:d763]: "" [64:ff9b::5db8:d763], want "wraps 93.184.215.99 own_address"
+    egress_test.go:218: own64.example  2a00:1:64::5db8:d763           ""
+    egress_test.go:218: own64.example answering [2a00:1:64::5db8:d763]: "" [2a00:1:64::5db8:d763], want "wraps 93.184.215.99 own_address"
+    egress_test.go:218: 6to4.example   2002:5db8:d707::1              ""
+    egress_test.go:218: 6to4.example answering [2002:5db8:d707::1]: "" [2002:5db8:d707::1], want "wraps 93.184.215.7 own_prefix"
+    egress_test.go:218: mixed.example  93.184.216.34 93.184.215.7     "own_prefix"
+    egress_test.go:218: pub.example    93.184.216.34                  ""
+    egress_test.go:218: next6.example  2600:ffff:201::99              ""
+    egress_test.go:246: no interface list: pub.example    [] resolve unavailable: interface addresses: netlink: permission denied
+    egress_test.go:246: no interface list: none.example   [] resolve no_such_name: lookup none.example: no such host
+    egress_test.go:246: no interface list: stand-in.test  [127.0.0.1] <nil>
+    egress_test.go:246: no interface list: 93.184.215.99  [] resolve non_public: an IP literal is no name
+--- FAIL: TestAddrsDeny (0.00s)
+    egress_test.go:258: wire.example   168.63.129.16                  "deny_prefixes"
+    egress_test.go:258: mapped.example ::ffff:168.63.129.16           "deny_prefixes"
+    egress_test.go:258: dead.example   2a00:1:dead:1::1               "deny_prefixes"
+    egress_test.go:258: nat64.example  64:ff9b::a83f:8110             ""
+    egress_test.go:258: nat64.example answering [64:ff9b::a83f:8110]: "" [64:ff9b::a83f:8110], want "wraps 168.63.129.16 deny_prefixes"
+    egress_test.go:258: 6to4.example   2002:a83f:8110::1              ""
+    egress_test.go:258: 6to4.example answering [2002:a83f:8110::1]: "" [2002:a83f:8110::1], want "wraps 168.63.129.16 deny_prefixes"
+    egress_test.go:258: next4.example  168.63.129.17                  ""
+    egress_test.go:258: next6.example  2a00:1:deaf::1                 ""
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.706s
+FAIL
+# exit 1
+
+## hostCheck has no deny_prefixes check
+# @@ -200,3 +199,0 @@
+# -		if inAny(v, deny) {
+# -			return "deny_prefixes"
+# -		}
+# go test -overlay <a mutant check.go> -race -count=1 -run '^TestAddrsDeny$' ./internal/egress/
+--- FAIL: TestAddrsDeny (0.00s)
+    egress_test.go:258: wire.example   168.63.129.16                  ""
+    egress_test.go:258: wire.example answering [168.63.129.16]: "" [168.63.129.16], want "deny_prefixes"
+    egress_test.go:258: mapped.example ::ffff:168.63.129.16           ""
+    egress_test.go:258: mapped.example answering [::ffff:168.63.129.16]: "" [168.63.129.16], want "deny_prefixes"
+    egress_test.go:258: dead.example   2a00:1:dead:1::1               ""
+    egress_test.go:258: dead.example answering [2a00:1:dead:1::1]: "" [2a00:1:dead:1::1], want "deny_prefixes"
+    egress_test.go:258: nat64.example  64:ff9b::a83f:8110             ""
+    egress_test.go:258: nat64.example answering [64:ff9b::a83f:8110]: "" [64:ff9b::a83f:8110], want "wraps 168.63.129.16 deny_prefixes"
+    egress_test.go:258: 6to4.example   2002:a83f:8110::1              ""
+    egress_test.go:258: 6to4.example answering [2002:a83f:8110::1]: "" [2002:a83f:8110::1], want "wraps 168.63.129.16 deny_prefixes"
+    egress_test.go:258: next4.example  168.63.129.17                  ""
+    egress_test.go:258: next6.example  2a00:1:deaf::1                 ""
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.692s
+FAIL
+# exit 1
+
+## ParseDeny takes an IPv4-mapped prefix
+# @@ -223,2 +222,0 @@
+# -	case p.Addr().Is4In6():
+# -		return netip.Prefix{}, fmt.Errorf("%q is IPv4-mapped: write an IPv4 prefix as IPv4", s)
+# go test -overlay <a mutant check.go> -race -count=1 -run '^(TestAddrsDeny|TestParseRefuses)$' ./internal/egress/ ./internal/config/
+--- FAIL: TestAddrsDeny (0.00s)
+    egress_test.go:258: wire.example   168.63.129.16                  "deny_prefixes"
+    egress_test.go:258: mapped.example ::ffff:168.63.129.16           "deny_prefixes"
+    egress_test.go:258: dead.example   2a00:1:dead:1::1               "deny_prefixes"
+    egress_test.go:258: nat64.example  64:ff9b::a83f:8110             "wraps 168.63.129.16 deny_prefixes"
+    egress_test.go:258: 6to4.example   2002:a83f:8110::1              "wraps 168.63.129.16 deny_prefixes"
+    egress_test.go:258: next4.example  168.63.129.17                  ""
+    egress_test.go:258: next6.example  2a00:1:deaf::1                 ""
+    egress_test.go:274: ::ffff:168.63.129.16/128: accepted as ::ffff:168.63.129.16/128
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.917s
+--- FAIL: TestParseRefuses (0.00s)
+    config_test.go:117: deny_prefixes "::ffff:168.63.129.16/128": <nil>, want config: deny_prefixes: "::ffff:168.63.129.16/128" is IPv4-mapped: write an IPv4 prefix as IPv4
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/config	0.601s
+FAIL
+# exit 1
+
+## Addrs reads the interfaces first, before Fixed and the IP-literal check
+# @@ -80,0 +81,8 @@
+# +	own := ownAddrs
+# +	if d.own != nil {
+# +		own = d.own
+# +	}
+# +	box, err := own() // at each lookup, never cached: SLAAC, DHCP and a VPN change them
+# +	if err != nil {
+# +		return nil, &Refused{Reason: Unresolved, Err: fmt.Errorf("interface addresses: %w", err)}
+# +	}
+# @@ -103,8 +110,0 @@
+# -	own := ownAddrs
+# -	if d.own != nil {
+# -		own = d.own
+# -	}
+# -	box, err := own() // at each lookup, never cached: SLAAC, DHCP and a VPN change them
+# -	if err != nil {
+# -		return nil, &Refused{Reason: Unresolved, Err: fmt.Errorf("interface addresses: %w", err)}
+# -	}
+# go test -overlay <a mutant dial.go> -race -count=1 -run '^TestAddrsOwn$' ./internal/egress/
+--- FAIL: TestAddrsOwn (0.00s)
+    egress_test.go:218: addr4.example  93.184.215.99                  "own_address"
+    egress_test.go:218: mapped.example ::ffff:93.184.215.99           "own_address"
+    egress_test.go:218: addr6.example  2600:ffff:200::abcd            "own_address"
+    egress_test.go:218: lan4.example   93.184.215.7                   "own_prefix"
+    egress_test.go:218: lan6.example   2600:ffff:200::99              "own_prefix"
+    egress_test.go:218: dhcp6.example  2600:ffff:300::77              "own_prefix"
+    egress_test.go:218: nat64.example  64:ff9b::5db8:d763             "wraps 93.184.215.99 own_address"
+    egress_test.go:218: own64.example  2a00:1:64::5db8:d763           "wraps 93.184.215.99 own_address"
+    egress_test.go:218: 6to4.example   2002:5db8:d707::1              "wraps 93.184.215.7 own_prefix"
+    egress_test.go:218: mixed.example  93.184.216.34 93.184.215.7     "own_prefix"
+    egress_test.go:218: pub.example    93.184.216.34                  ""
+    egress_test.go:218: next6.example  2600:ffff:201::99              ""
+    egress_test.go:246: no interface list: pub.example    [] resolve unavailable: interface addresses: netlink: permission denied
+    egress_test.go:246: no interface list: none.example   [] resolve unavailable: interface addresses: netlink: permission denied
+    egress_test.go:248: no interface list: none.example: [] resolve unavailable: interface addresses: netlink: permission denied, want "no_such_name"
+    egress_test.go:246: no interface list: stand-in.test  [] resolve unavailable: interface addresses: netlink: permission denied
+    egress_test.go:248: no interface list: stand-in.test: [] resolve unavailable: interface addresses: netlink: permission denied, want ""
+    egress_test.go:246: no interface list: 93.184.215.99  [] resolve unavailable: interface addresses: netlink: permission denied
+    egress_test.go:248: no interface list: 93.184.215.99: [] resolve unavailable: interface addresses: netlink: permission denied, want "non_public"
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	0.630s
+FAIL
+# exit 1
+
+## Addrs reads the interfaces before the lookup, so NXDOMAIN reads them too
+# @@ -86,0 +87,8 @@
+# +	own := ownAddrs
+# +	if d.own != nil {
+# +		own = d.own
+# +	}
+# +	box, err := own() // at each lookup, never cached: SLAAC, DHCP and a VPN change them
+# +	if err != nil {
+# +		return nil, &Refused{Reason: Unresolved, Err: fmt.Errorf("interface addresses: %w", err)}
+# +	}
+# @@ -103,8 +110,0 @@
+# -	own := ownAddrs
+# -	if d.own != nil {
+# -		own = d.own
+# -	}
+# -	box, err := own() // at each lookup, never cached: SLAAC, DHCP and a VPN change them
+# -	if err != nil {
+# -		return nil, &Refused{Reason: Unresolved, Err: fmt.Errorf("interface addresses: %w", err)}
+# -	}
+# go test -overlay <a mutant dial.go> -race -count=1 -run '^TestAddrsOwn$' ./internal/egress/
+--- FAIL: TestAddrsOwn (0.00s)
+    egress_test.go:218: addr4.example  93.184.215.99                  "own_address"
+    egress_test.go:218: mapped.example ::ffff:93.184.215.99           "own_address"
+    egress_test.go:218: addr6.example  2600:ffff:200::abcd            "own_address"
+    egress_test.go:218: lan4.example   93.184.215.7                   "own_prefix"
+    egress_test.go:218: lan6.example   2600:ffff:200::99              "own_prefix"
+    egress_test.go:218: dhcp6.example  2600:ffff:300::77              "own_prefix"
+    egress_test.go:218: nat64.example  64:ff9b::5db8:d763             "wraps 93.184.215.99 own_address"
+    egress_test.go:218: own64.example  2a00:1:64::5db8:d763           "wraps 93.184.215.99 own_address"
+    egress_test.go:218: 6to4.example   2002:5db8:d707::1              "wraps 93.184.215.7 own_prefix"
+    egress_test.go:218: mixed.example  93.184.216.34 93.184.215.7     "own_prefix"
+    egress_test.go:218: pub.example    93.184.216.34                  ""
+    egress_test.go:218: next6.example  2600:ffff:201::99              ""
+    egress_test.go:246: no interface list: pub.example    [] resolve unavailable: interface addresses: netlink: permission denied
+    egress_test.go:246: no interface list: none.example   [] resolve unavailable: interface addresses: netlink: permission denied
+    egress_test.go:248: no interface list: none.example: [] resolve unavailable: interface addresses: netlink: permission denied, want "no_such_name"
+    egress_test.go:246: no interface list: stand-in.test  [127.0.0.1] <nil>
+    egress_test.go:246: no interface list: 93.184.215.99  [] resolve non_public: an IP literal is no name
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/egress	2.698s
+FAIL
+# exit 1

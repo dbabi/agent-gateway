@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -17,16 +18,18 @@ var (
 	k2 = canary.Mint()
 )
 
-// sessions is base's sessions field, whole.
+// listen and sessions are base()'s members of those names, which a case may replace whole.
+const listen = `"listen":["unix:/tmp/gw.sock","127.0.0.1:18120","[::1]:18120"]`
+
 func sessions() string {
 	return `"sessions":[{"name":"one","key":"` + k1 + `","canaries":["ghp_` + strings.Repeat("Ab", 18) + `"]},{"name":"two","key":"` + k2 + `"}]`
 }
 
 func base() string {
-	return `{"listen":["unix:/tmp/gw.sock","127.0.0.1:18120","[::1]:18120"],"proxy_listen":["127.0.0.1:18121"],
-	"audit_log":"/tmp/audit.jsonl",
+	return `{` + listen + `,"proxy_listen":["127.0.0.1:18121"],
+	"audit_log":"/tmp/audit.jsonl","audit_max_bytes":1073741824,"audit_keep":1000,
 	"upstreams":{"anthropic":{"key_env":"A_KEY"},"openai":{"base_url":"http://stand-in.test:18129/v1x","key_env":"O_KEY"}},
-	"unsafe_test_hosts":{"stand-in.test":["127.0.0.1"]},
+	"unsafe_test_hosts":{"stand-in.test":["127.0.0.1"]},"deny_prefixes":["168.63.129.16/32","2a00:1:dead::/48"],
 	` + sessions() + `,
 	"policy":{"server_tools":["web_search"],"url_images":true},
 	"caps":{"max_body_bytes":1024,"session_requests":2,"proxy_idle_s":9},
@@ -66,6 +69,16 @@ func TestParse(t *testing.T) {
 	if len(c.NAT64) != 1 || c.NAT64[0].String() != "2a00:1:64::/96" {
 		t.Errorf("nat64_prefixes %v", c.NAT64)
 	}
+	if len(c.Deny) != 2 || c.Deny[0].String() != "168.63.129.16/32" || c.Deny[1].String() != "2a00:1:dead::/48" {
+		t.Errorf("deny_prefixes %v", c.Deny)
+	}
+	if c.AuditMaxBytes != 1<<30 || c.AuditKeep != 1000 { // each at its most
+		t.Errorf("audit rotation %d %d", c.AuditMaxBytes, c.AuditKeep)
+	}
+	least := strings.Replace(base(), `"audit_max_bytes":1073741824,"audit_keep":1000`, `"audit_max_bytes":1048576,"audit_keep":1`, 1)
+	if c, err := Parse([]byte(least), env); err != nil || c.AuditMaxBytes != 1<<20 || c.AuditKeep != 1 {
+		t.Errorf("audit rotation at its least: %v", err)
+	}
 	if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "unsafe_test_hosts") {
 		t.Errorf("warnings %v", c.Warnings)
 	}
@@ -85,6 +98,11 @@ func TestParseRefuses(t *testing.T) {
 		"no port":                  {`"127.0.0.1:18120"`, `"127.0.0.1"`, `listen: "127.0.0.1": want unix:/path or a loopback`},
 		"a socket open to others":  {`"audit_log"`, `"socket_mode":"0666","audit_log"`, `socket_mode "0666": want octal like 0600 or 0660, never open to others`},
 		"no audit log":             {`"audit_log":"/tmp/audit.jsonl",`, ``, `audit_log is required`},
+		"audit_max_bytes < 1 MiB":  {`"audit_max_bytes":1073741824`, `"audit_max_bytes":1048575`, `audit_max_bytes: 1048575: want 0 (no rotation) or 1048576 to 1073741824`},
+		"audit_max_bytes > 1 GiB":  {`"audit_max_bytes":1073741824`, `"audit_max_bytes":1073741825`, `audit_max_bytes: 1073741825: want 0 (no rotation) or 1048576 to 1073741824`},
+		"audit_keep 0":             {`"audit_keep":1000`, `"audit_keep":0`, `audit_keep: 0: want 1 to 1000 with audit_max_bytes, and 0 without`},
+		"audit_keep 1001":          {`"audit_keep":1000`, `"audit_keep":1001`, `audit_keep: 1001: want 1 to 1000 with audit_max_bytes, and 0 without`},
+		"audit_keep alone":         {`"audit_max_bytes":1073741824,`, ``, `audit_keep: 1000: want 1 to 1000 with audit_max_bytes, and 0 without`},
 		"plain http upstream":      {`"key_env":"A_KEY"`, `"base_url":"http://api.anthropic.com","key_env":"A_KEY"`, `upstreams.anthropic.base_url: https only`},
 		"an unknown vendor":        {`"openai":{`, `"gemini":{`, `upstreams: "gemini": only anthropic and openai`},
 		"no key source":            {`{"key_env":"A_KEY"}`, `{}`, `upstreams.anthropic: key_env or key_file is required`},
@@ -107,6 +125,10 @@ func TestParseRefuses(t *testing.T) {
 		"a NAT64 prefix of /33":    {`"2a00:1:64::/96"`, `"2a00:1:64::/33"`, `proxy.nat64_prefixes: "2a00:1:64::/33": a NAT64 prefix is /32`},
 		"an IPv4 NAT64 prefix":     {`"2a00:1:64::/96"`, `"10.0.0.0/8"`, `proxy.nat64_prefixes: "10.0.0.0/8" is no IPv6 prefix`},
 		"a NAT64 address, no /len": {`"2a00:1:64::/96"`, `"2a00:1:64::1"`, `proxy.nat64_prefixes: netip.ParsePrefix("2a00:1:64::1")`},
+		"a TCP admin_listen":       {`"audit_log"`, `"admin_listen":"127.0.0.1:18122","admin_uids":[0],"audit_log"`, `admin_listen: "127.0.0.1:18122": want unix:/path: the admin socket checks its peer's uid`},
+		"a relative admin socket":  {`"audit_log"`, `"admin_listen":"unix:admin.sock","admin_uids":[0],"audit_log"`, `admin_listen: "unix:admin.sock": a Unix socket needs an absolute path`},
+		"admin_listen, no uids":    {`"audit_log"`, `"admin_listen":"unix:/tmp/admin.sock","audit_log"`, `admin_uids: at least one uid is required with admin_listen`},
+		"a negative admin uid":     {`"audit_log"`, `"admin_listen":"unix:/tmp/admin.sock","admin_uids":[-1],"audit_log"`, `json: cannot unmarshal number -1 into Go struct field File.admin_uids`},
 	} {
 		b := strings.Replace(base(), k.old, k.new, 1)
 		if b == base() {
@@ -116,6 +138,22 @@ func TestParseRefuses(t *testing.T) {
 		t.Logf("%-24s %v", name+":", err)
 		if err == nil || !strings.HasPrefix(err.Error(), "config: "+k.want) {
 			t.Errorf("%s: %v, want %q", name, err, "config: "+k.want)
+		}
+	}
+	// no sessions: the sessions check, not an unknown field, refuses it (#70's case)
+	if _, err := Parse([]byte(strings.Replace(base(), sessions(), `"sessions":[]`, 1)), env); err == nil ||
+		err.Error() != "config: sessions: at least one session is required" {
+		t.Errorf("no sessions: %v", err)
+	}
+	// a deny prefix with host bits, an IPv4-mapped one (answers are checked unmapped) and one with no /len, each with
+	// the error Configuration.md quotes
+	for edit, want := range map[string]string{
+		`"168.63.129.16/24"`:         `config: deny_prefixes: "168.63.129.16/24" has bits set past /24`,
+		`"::ffff:168.63.129.16/128"`: `config: deny_prefixes: "::ffff:168.63.129.16/128" is IPv4-mapped: write an IPv4 prefix as IPv4`,
+		`"168.63.129.16"`:            `config: deny_prefixes: netip.ParsePrefix("168.63.129.16"): no '/'`,
+	} {
+		if _, err := Parse([]byte(strings.Replace(base(), `"168.63.129.16/32"`, edit, 1)), env); err == nil || err.Error() != want {
+			t.Errorf("deny_prefixes %s: %v, want %s", edit, err, want)
 		}
 	}
 	// a real key reused as a session key
@@ -135,7 +173,8 @@ func TestParseRefuses(t *testing.T) {
 // ".." folded: after a symlink, /opt/bin/.. need not be /opt. An address is compared with its IPv4-mapped form unmapped
 // and its zone dropped. Port 0 is never a repeat: each such listener gets a port of its own. Each listener is kept in
 // the form serve binds: a path as written, which the kernel reads through its symlinks, and an address unmapped with no
-// zone, which listenLoopback takes. So the sun_path check (#66) measures the path that binds.
+// zone, which listenLoopback takes. So the sun_path check (#66) measures the path that binds. The admin socket's path
+// counts as a listener's.
 func TestDuplicateListeners(t *testing.T) {
 	proxy := `"proxy_listen":["127.0.0.1:18121"]`
 	for _, k := range []struct{ proxyListen, want string }{
@@ -162,6 +201,12 @@ func TestDuplicateListeners(t *testing.T) {
 	t.Logf("listen [unix:/tmp/gw.sock 127.0.0.1:18120 127.0.0.1:18120]: %v", err)
 	if err == nil || !strings.Contains(err.Error(), `config: listen: "127.0.0.1:18120": 127.0.0.1:18120 is already a listener`) {
 		t.Errorf("a repeat within listen: %v", err)
+	}
+	// the admin socket (#15) binds after the others, so a listener at its path is a repeat too
+	_, err = Parse([]byte(strings.Replace(base(), `"audit_log"`, `"admin_listen":"unix:/tmp//gw.sock","admin_uids":[0],"audit_log"`, 1)), env)
+	t.Logf("admin_listen unix:/tmp//gw.sock: %v", err)
+	if err == nil || !strings.Contains(err.Error(), `config: listen: "unix:/tmp/gw.sock": /tmp/gw.sock is already a listener`) {
+		t.Errorf("a listener at the admin socket's path: %v", err)
 	}
 	// the forms serve binds: each path as written, each address unmapped with no zone
 	c, err := Parse([]byte(strings.Replace(base(), `"listen":["unix:/tmp/gw.sock","127.0.0.1:18120","[::1]:18120"],`+proxy,
@@ -228,6 +273,27 @@ func TestCheckRejectsUnservable(t *testing.T) {
 		t.Logf("models %s, no openai upstream: %v", models, err)
 		if err == nil || !strings.Contains(err.Error(), "policy.models: it names no model of a vendor in upstreams") {
 			t.Errorf("models %s, no openai upstream: %v", models, err)
+		}
+	}
+}
+
+// The admin socket (#15): with admin_listen and admin_uids, listen and sessions may be empty, and the store starts
+// empty. Without admin_listen, each is required again, each by its own check.
+func TestParseAdmin(t *testing.T) {
+	bare := strings.Replace(strings.Replace(base(), listen, `"listen":[]`, 1), sessions(), `"sessions":[]`, 1)
+	c, err := Parse([]byte(strings.Replace(bare, `"audit_log"`, `"admin_listen":"unix:/tmp/admin.sock","admin_uids":[0,1000],"audit_log"`, 1)), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.AdminListen != "/tmp/admin.sock" || !slices.Equal(c.AdminUIDs, []uint32{0, 1000}) || len(c.Listen) != 0 || len(c.Sessions.All()) != 0 {
+		t.Errorf("admin_listen %q, admin_uids %v, %d listeners, %d sessions", c.AdminListen, c.AdminUIDs, len(c.Listen), len(c.Sessions.All()))
+	}
+	for _, tc := range []struct{ cfg, want string }{
+		{bare, "config: listen: at least one listener is required"},
+		{strings.Replace(base(), sessions(), `"sessions":[]`, 1), "config: sessions: at least one session is required"},
+	} {
+		if _, err := Parse([]byte(tc.cfg), env); err == nil || err.Error() != tc.want {
+			t.Errorf("no admin_listen: %v, want %q", err, tc.want)
 		}
 	}
 }

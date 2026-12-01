@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -49,5 +50,75 @@ func TestVendor(t *testing.T) {
 	}
 	if strings.Contains(string(l), "secret") || strings.Contains(string(r), "ka-secret") || strings.Contains(string(r), "Bearer") {
 		t.Fatal("a key reached the log or the record")
+	}
+	if strings.Contains(string(l), `"placeholder"`) {
+		t.Fatal("a placeholder verdict with no -placeholder")
+	}
+}
+
+// With -placeholder, each log line says whether its request carried the session's placeholder anywhere a leaky gateway
+// could put it, the auth headers the record leaves out included, and no line holds the placeholder itself (#71).
+func TestPlaceholder(t *testing.T) {
+	const ph = "agw-placeholder-0123456789abcdef"
+	f, _ := os.Create(filepath.Join(t.TempDir(), "log"))
+	s := &state{keys: map[string][]string{"anthropic": {"ka-secret-123"}, "openai": {"ko-secret-456"}}, placeholder: ph, log: f}
+	srv := httptest.NewServer(s.vendor())
+	defer srv.Close()
+	ka, ko := [2]string{"X-Api-Key", "ka-secret-123"}, [2]string{"Authorization", "Bearer ko-secret-456"}
+	cases := []struct {
+		name, path, body string
+		hdr              [][2]string
+		want             bool
+	}{
+		{"a clean request", "/v1/messages", `{"model":"m"}`, [][2]string{ka}, false},
+		{"in the body", "/v1/messages", `{"model":"m","x":"` + ph + `"}`, [][2]string{ka}, true},
+		{"in a forwarded header", "/v1/messages", `{}`, [][2]string{ka, {"User-Agent", "cli " + ph}}, true},
+		{"in a second x-api-key", "/v1/messages", `{}`, [][2]string{ka, {"X-Api-Key", ph}}, true},
+		{"in Authorization to anthropic", "/v1/messages", `{}`, [][2]string{ka, {"Authorization", "Bearer " + ph}}, true},
+		{"in x-api-key to openai", "/v1/responses", `{}`, [][2]string{ko, {"X-Api-Key", ph}}, true},
+		{"in the query", "/v1/messages?beta=" + ph, `{}`, [][2]string{ka}, true},
+		{"a clean openai request", "/v1/responses", `{"model":"m"}`, [][2]string{ko}, false},
+	}
+	for _, c := range cases {
+		r, _ := http.NewRequest("POST", srv.URL+c.path, strings.NewReader(c.body))
+		for _, h := range c.hdr {
+			r.Header.Add(h[0], h[1])
+		}
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	f.Close()
+	l, _ := os.ReadFile(f.Name())
+	if strings.Contains(string(l), ph) {
+		t.Fatal("the log holds the placeholder")
+	}
+	lines := strings.Split(strings.TrimSpace(string(l)), "\n")
+	for i, c := range cases {
+		var e struct{ Placeholder *bool }
+		if i >= len(lines) || json.Unmarshal([]byte(lines[i]), &e) != nil || e.Placeholder == nil || *e.Placeholder != c.want {
+			t.Errorf("%s: log line %q, want placeholder %v", c.name, lines[min(i, len(lines)-1)], c.want)
+		}
+	}
+}
+
+// A Codex that offers a client tool_search gets a search first, and its command once it sent the search's output
+// back (#63), so a recorded corpus holds both search items.
+func TestSearchTurn(t *testing.T) {
+	s := &state{keys: map[string][]string{}}
+	turn := func(input string) string {
+		body := `{"model":"gpt-5.5","stream":true,"tools":[{"type":"function","name":"exec_command"},{"type":"tool_search","execution":"client"}],
+			"input":[` + input + `]}`
+		w := httptest.NewRecorder()
+		s.reply(w, httptest.NewRequest("POST", "/v1/responses", nil), "openai", "/v1/responses", []byte(body), "", "")
+		return w.Body.String()
+	}
+	if b := turn(""); !strings.Contains(b, `"type":"tool_search_call"`) || !strings.Contains(b, `"execution":"client"`) {
+		t.Errorf("first turn: want a client tool_search_call\n%s", b)
+	}
+	if b := turn(`{"type":"tool_search_call"},{"type":"tool_search_output"}`); !strings.Contains(b, `"name":"exec_command"`) {
+		t.Errorf("after the search: want exec_command\n%s", b)
 	}
 }

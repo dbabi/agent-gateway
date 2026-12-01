@@ -1,0 +1,133 @@
+# Mutants of the code #85's tests cover. Each is applied with sed to a copy of its file, which go test -overlay
+# swaps in, so the tree is untouched; then the tests that should catch it run. Each is caught: FAIL. Temp paths
+# are shown as $TMPDIR.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 50.23 57.42 70.89
+
+## no rotation
+# sed -e 's/if l.max > 0 && l.size > 0 && l.size+int64(len(b)) > l.max {/if false {/' internal/audit/audit.go
+# 107c107
+# < 	if l.max > 0 && l.size > 0 && l.size+int64(len(b)) > l.max {
+# ---
+# > 	if false {
+# go test -count=1 -run 'TestRotate' ./internal/audit/
+--- FAIL: TestRotate (0.02s)
+    audit_test.go:156: 1 files, want 4
+    audit_test.go:167: stat $TMPDIR/TestRotate2818509784/001/audit.jsonl.3: no such file or directory
+--- FAIL: TestRotateFailClosed (0.00s)
+    audit_test.go:214: before: path.1 "", path "{\"i\":1,\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"ts\":\"2026-12-01T03:18:10.732Z\",\"type\":\"t\"}\n{\"i\":2,\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"ts\":\"2026-12-01T03:18:10.732Z\",\"type\":\"t\"}\n"
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.262s
+FAIL
+
+## keep+1 old files
+# sed -e 's/for i := l.keep - 1; i >= 0; i-- {/for i := l.keep; i >= 0; i-- {/' internal/audit/audit.go
+# 127c127
+# < 		for i := l.keep - 1; i >= 0; i-- {
+# ---
+# > 		for i := l.keep; i >= 0; i-- {
+# go test -count=1 -run 'TestRotate' ./internal/audit/
+--- FAIL: TestRotate (0.08s)
+    audit_test.go:156: 5 files, want 4
+    audit_test.go:190: 300 records written, the last 61 kept in 4 files of at most 1000 bytes: 3233 bytes, the cap 4000
+--- FAIL: TestRotateFailClosed (0.01s)
+    audit_test.go:220: a rotation that failed: err <nil>
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.330s
+FAIL
+
+## a shift although path is gone
+# sed -e 's/os.Lstat(l.path); err == nil {/os.Lstat(l.path); err == nil || errors.Is(err, fs.ErrNotExist) {/' internal/audit/audit.go
+# 126c126
+# < 	if _, err := os.Lstat(l.path); err == nil {
+# ---
+# > 	if _, err := os.Lstat(l.path); err == nil || errors.Is(err, fs.ErrNotExist) {
+# go test -count=1 -run 'TestRotate' ./internal/audit/
+--- FAIL: TestRotateFailClosed (0.01s)
+    audit_test.go:237: with path gone: path.2 "{\"i\":2,\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"ts\":\"2026-12-01T03:18:12.805Z\",\"type\":\"t\"}\n", path.1 "", path "{\"i\":5,\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"ts\":\"2026-12-01T03:18:12.811Z\",\"type\":\"t\"}\n"
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.287s
+FAIL
+
+## a failed rotation that still writes
+# sed -e 's/return err \/\/ the line went nowhere/_ = err \/\/ the line went nowhere/' internal/audit/audit.go
+# 109c109
+# < 			return err // the line went nowhere: the caller refuses, as for any write that fails
+# ---
+# > 			_ = err // the line went nowhere: the caller refuses, as for any write that fails
+# go test -count=1 -run 'TestRotate' ./internal/audit/
+--- FAIL: TestRotateFailClosed (0.00s)
+    audit_test.go:220: a rotation that failed: err <nil>
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.254s
+FAIL
+
+## a rotation only once past the cap
+# sed -e 's/l.size+int64(len(b)) > l.max/l.size > l.max/' internal/audit/audit.go
+# 107c107
+# < 	if l.max > 0 && l.size > 0 && l.size+int64(len(b)) > l.max {
+# ---
+# > 	if l.max > 0 && l.size > 0 && l.size > l.max {
+# go test -count=1 -run 'TestRotate' ./internal/audit/
+--- FAIL: TestRotate (0.03s)
+    audit_test.go:170: audit.jsonl.3: 1007 bytes, mode -rw-------
+    audit_test.go:170: audit.jsonl.2: 1007 bytes, mode -rw-------
+    audit_test.go:170: audit.jsonl.1: 1007 bytes, mode -rw-------
+    audit_test.go:190: 300 records written, the last 67 kept in 4 files of at most 1000 bytes: 3551 bytes, the cap 4000
+--- FAIL: TestRotateFailClosed (0.00s)
+    audit_test.go:214: before: path.1 "", path "{\"i\":1,\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"ts\":\"2026-12-01T03:18:14.623Z\",\"type\":\"t\"}\n{\"i\":2,\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"ts\":\"2026-12-01T03:18:14.623Z\",\"type\":\"t\"}\n"
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.315s
+FAIL
+
+## Open counts no bytes already in the file
+# sed -e 's/size: n, max: maxBytes/size: 0 * n, max: maxBytes/' internal/audit/audit.go
+# 45c45
+# < 	return &Log{w: f, c: f, now: time.Now, path: path, size: n, max: maxBytes, keep: keep}, nil
+# ---
+# > 	return &Log{w: f, c: f, now: time.Now, path: path, size: 0 * n, max: maxBytes, keep: keep}, nil
+# go test -count=1 -run 'TestRotate' ./internal/audit/
+--- FAIL: TestRotate (0.01s)
+    audit_test.go:156: 1 files, want 4
+    audit_test.go:167: stat $TMPDIR/TestRotate3081030129/001/audit.jsonl.3: no such file or directory
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.209s
+FAIL
+
+## Close leaves rotation on
+# sed -e '/^[[:space:]]*l\.max = 0$/d' internal/audit/audit.go
+# 187d186
+# < 	l.max = 0
+# go test -count=1 -run 'TestRotate' ./internal/audit/
+--- FAIL: TestRotate (0.05s)
+    audit_test.go:153: a write after Close rotated the log and wrote
+    audit_test.go:170: audit.jsonl: 1054 bytes, mode -rw-------
+    audit_test.go:184: record 43 of the kept ones is 0, want 300: a line is missing or out of order
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.254s
+FAIL
+
+## the config floor off by one
+# sed -e 's/m < 1<<20 ||/m <= 1<<20 ||/' internal/config/config.go
+# 165c165
+# < 	if m := f.AuditMaxBytes; m != 0 && (m < 1<<20 || m > 1<<30) {
+# ---
+# > 	if m := f.AuditMaxBytes; m != 0 && (m <= 1<<20 || m > 1<<30) {
+# go test -count=1 -run 'TestParse' ./internal/config/
+--- FAIL: TestParse (0.00s)
+    config_test.go:67: audit rotation at its least: config: audit_max_bytes: 1048576: want 0 (no rotation) or 1048576 to 1073741824
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/config	0.211s
+FAIL
+
+## keep accepted without a max
+# sed -e 's/(k == 0) != (f.AuditMaxBytes == 0)/k == 0 \&\& f.AuditMaxBytes != 0/' internal/config/config.go
+# 168c168
+# < 	if k := f.AuditKeep; k < 0 || k > 1000 || (k == 0) != (f.AuditMaxBytes == 0) {
+# ---
+# > 	if k := f.AuditKeep; k < 0 || k > 1000 || k == 0 && f.AuditMaxBytes != 0 {
+# go test -count=1 -run 'TestParse' ./internal/config/
+--- FAIL: TestParseRefuses (0.00s)
+    config_test.go:112: audit_keep alone: accepted
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/config	0.221s
+FAIL

@@ -4,9 +4,11 @@
 // reply). A CLI's first turn gets a tool call (see toolTurn), so a recorded corpus holds a tool turn of each CLI.
 // Test fixture: never shipped.
 //
-//	fake-upstream -listen 127.0.0.1:18129 -keys anthropic=K1,openai=K2 -log requests.jsonl [-record bodies.jsonl]
+//	fake-upstream -listen 127.0.0.1:18129 -keys anthropic=K1,openai=K2 -log requests.jsonl [-record bodies.jsonl] [-placeholder P]
 //
 // -record keeps what the CLIs sent, auth headers left out, for the replay corpus (go run ./cmd/replay-record).
+// -placeholder P, the session's placeholder key, marks each log line with whether its request carried P: in a header
+// (an auth header too), the URL or the body. The log never holds P.
 //
 // Adapted from agentbox hack/keys-gate/upstream (github.com/dbabi/agentbox, Apache-2.0, same owner): plain HTTP
 // instead of TLS from a test CA, a log file instead of a control path, the vendor told by path.
@@ -40,6 +42,8 @@ type state struct {
 	log    *os.File
 	record *os.File
 	seq    int
+
+	placeholder string // -placeholder: each log line says whether its request carried it
 }
 
 func main() {
@@ -47,11 +51,12 @@ func main() {
 	keys := flag.String("keys", "", "vendor=key,... accepted")
 	logf := flag.String("log", "", "append one JSON line per request: path, vendor, key verdict, header names")
 	record := flag.String("record", "", "append every request, body included and auth headers left out, to this file")
+	placeholder := flag.String("placeholder", "", "the session's placeholder key: each log line says whether the request carried it")
 	flag.Parse()
 	if ap, err := netip.ParseAddrPort(*listen); err != nil || !ap.Addr().IsLoopback() {
 		log.Fatalf("%s: must be a loopback address:port", *listen)
 	}
-	s := &state{keys: map[string][]string{}}
+	s := &state{keys: map[string][]string{}, placeholder: *placeholder}
 	for _, kv := range strings.Split(*keys, ",") {
 		if v, k, ok := strings.Cut(kv, "="); ok {
 			s.keys[v] = append(s.keys[v], k)
@@ -96,10 +101,18 @@ func (s *state) vendor() http.Handler {
 		e := map[string]any{"method": r.Method, "path": p, "query": r.URL.RawQuery, "vendor": vendor, "auth": auth, "mode": mode,
 			"beta": r.Header.Values("anthropic-beta"), "authorization": r.Header.Get("Authorization") != "", "len": len(body),
 			"sha256": hex.EncodeToString(sum[:]), "headers": names(r.Header)}
+		if s.placeholder != "" {
+			e["placeholder"] = s.carries(r, body)
+		}
 		s.mu.Lock()
 		s.seq++
 		e["n"] = s.seq
 		line, _ := json.Marshal(e)
+		// the log never holds the placeholder, even in a field the request chose (the query, a beta): a minted key is all
+		// bytes that JSON keeps as they are
+		if s.placeholder != "" {
+			line = bytes.ReplaceAll(line, []byte(s.placeholder), []byte("<placeholder>"))
+		}
 		if s.log != nil {
 			s.log.Write(append(line, '\n'))
 		}
@@ -129,6 +142,23 @@ func orNull(b []byte) []byte {
 	}
 	q, _ := json.Marshal(string(b))
 	return q
+}
+
+// carries reports whether r holds the placeholder anywhere a gateway could put it: the host, the path and query, any
+// header value (the auth headers too, which the record leaves out) or the body. Raw only: the e2e run's claim is that no
+// request carried the session key.
+func (s *state) carries(r *http.Request, body []byte) bool {
+	if strings.Contains(r.Host, s.placeholder) || strings.Contains(r.RequestURI, s.placeholder) || bytes.Contains(body, []byte(s.placeholder)) {
+		return true
+	}
+	for _, vs := range r.Header {
+		for _, v := range vs {
+			if strings.Contains(v, s.placeholder) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func names(h http.Header) []string {
@@ -245,16 +275,17 @@ func (s *state) reply(w http.ResponseWriter, r *http.Request, vendor, p string, 
 }
 
 // call is the tool call a CLI's turn gets: its name, its namespace (Codex), and its arguments (JSON, or a custom
-// tool's raw input).
+// tool's raw input). search is a client tool_search's call, whose arguments are a JSON object.
 type call struct {
 	name, namespace, args string
-	custom                bool
+	custom, search        bool
 }
 
 // toolTurn is the tool call for a streamed CLI request that offers the tools below and has no output of that call
-// yet: Claude Code's Bash, after a thinking block with a signature; Codex 0.171's custom exec (code mode), then its
-// function wait, or, for a Codex with plain function tools, exec_command, shell_command or shell. The CLI runs each
-// (or refuses it) and sends the output back, so its next request holds the tool_use, tool_result and thinking, or the
+// yet: Claude Code's Bash, after a thinking block with a signature; for a Codex that offers a client tool_search, a
+// search over its deferred tools first (#63); Codex 0.171's custom exec (code mode), then its function wait, or, for
+// a Codex with plain function tools, exec_command, shell_command or shell. The CLI runs each (or refuses it) and
+// sends the output back, so its next request holds the tool_use, tool_result and thinking, or the tool_search_call,
 // custom_tool_call, function_call and their outputs. It is nil for anything else: the gate's own requests get text.
 func toolTurn(vendor, p string, body []byte, mode string) *call {
 	var req struct {
@@ -292,18 +323,21 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 			all = append(all, it.Tools)
 		}
 		var found []call
+		search := false
 		var walk func(ts []json.RawMessage, ns string)
 		walk = func(ts []json.RawMessage, ns string) {
 			for _, t := range ts {
 				var d struct {
-					Type, Name string
-					Tools      []json.RawMessage
+					Type, Name, Execution string
+					Tools                 []json.RawMessage
 				}
 				if json.Unmarshal(t, &d) != nil {
 					continue
 				}
 				if d.Type == "namespace" {
 					walk(d.Tools, d.Name)
+				} else if d.Type == "tool_search" {
+					search = search || d.Execution == "client"
 				} else {
 					found = append(found, call{name: d.Name, namespace: ns, custom: d.Type == "custom"})
 				}
@@ -315,6 +349,9 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 		var in bytes.Buffer
 		json.Compact(&in, req.Input)
 		ran := func(kind string) bool { return strings.Contains(in.String(), `"type":"`+kind+`"`) }
+		if search && !ran("tool_search_output") {
+			return &call{search: true, args: `{"query":"spawn agent","limit":1}`}
+		}
 		pick := func(name string, custom bool, args string) *call {
 			for _, f := range found {
 				if f.name == name && f.custom == custom {
@@ -452,6 +489,13 @@ func (s *state) responses(w http.ResponseWriter, model string, stream bool, n in
 		e.event(name, v)
 	}
 	ev("response.created", map[string]any{"response": resp("in_progress", []any{}, nil)})
+	if tool != nil && tool.search { // the item whole, as Codex's own tests send it: its arguments are no delta's text
+		ts := map[string]any{"id": "tsc_gate", "type": "tool_search_call", "status": "completed", "call_id": "call_gate_search",
+			"execution": "client", "arguments": json.RawMessage(tool.args)}
+		ev("response.output_item.done", map[string]any{"output_index": 0, "item": ts})
+		ev("response.completed", map[string]any{"response": resp("completed", []any{ts}, usage)})
+		return
+	}
 	if tool != nil {
 		typ, field, delta := "function_call", "arguments", "response.function_call_arguments"
 		if tool.custom {

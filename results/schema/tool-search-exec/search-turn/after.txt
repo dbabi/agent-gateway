@@ -1,0 +1,39 @@
+# go test -count=1 -run 'TestClientToolSearch|TestReplay' -v ./internal/schema/
+# go test -count=1 -run 'TestSearchTurn' -v ./cmd/fake-upstream/
+# after (#63): the stand-in answers a Codex that offers a client tool_search with a tool_search_call first, and the
+# command once the search's output is back. A Responses function or custom tool may say defer_loading, a boolean. The
+# replay corpus was recorded again by scripts/e2e-cli.sh -record with that stand-in and schema
+# (results/e2e-cli/20261201T002643Z/: both CLIs exit 0, all 5 upstream requests carry the injected key), and holds
+# Codex's search turn, as Codex 0.172.0 sent it: a tool_search_call and a tool_search_output, each with
+# "execution":"client", the output holding the multi_agent_v1 namespace of deferred tools. TestReplay requires both
+# items, and every corpus request passes the default policy. The search items with no execution are still refused.
+# Fake ids only; the corpus strings are scrubbed to "x".
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 38.28 32.66 43.96
+
+=== RUN   TestReplayTurn2
+--- PASS: TestReplayTurn2 (0.00s)
+=== RUN   TestClientToolSearch
+    policy_test.go:348: no execution at /input/0/execution, under []: refused, {What:field Ptr:/input/0/execution Name: Wording:input.0.execution: Field required Limit:0}
+    policy_test.go:348: no execution at /input/0/execution, under [tool_search]: refused, {What:field Ptr:/input/0/execution Name: Wording:input.0.execution: Field required Limit:0}
+    policy_test.go:348: no execution at /input/1/execution, under []: refused, {What:field Ptr:/input/1/execution Name: Wording:input.1.execution: Field required Limit:0}
+    policy_test.go:348: no execution at /input/1/execution, under [tool_search]: refused, {What:field Ptr:/input/1/execution Name: Wording:input.1.execution: Field required Limit:0}
+--- PASS: TestClientToolSearch (0.00s)
+=== RUN   TestReplay
+--- PASS: TestReplay (0.01s)
+=== RUN   TestReplayPins
+--- PASS: TestReplayPins (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/schema	0.289s
+
+=== RUN   TestSearchTurn
+--- PASS: TestSearchTurn (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/cmd/fake-upstream	1.258s
+
+# the corpus: each request's CLI and its input item types (Codex); Claude Code's blocks by message
+# for f in internal/schema/testdata/replay/*.json; do jq -c "[.cli, ([.body.input[]?.type] | select(length>0)) // [.body.messages[]?.content | if type==\"array\" then map(.type) else \"text\" end]]" $f; done
+01-claude-cli.json ["claude-cli 2.1.333",[["text","text"],["text"]]]
+02-claude-cli.json ["claude-cli 2.1.333",[["text","text"],"text",["thinking","tool_use"],["tool_result"]]]
+03-codex_exec.json ["codex_exec 0.172.0",["message","message","message","message"]]
+04-codex_exec.json ["codex_exec 0.172.0",["message","message","message","message","tool_search_call","tool_search_output"]]
+05-codex_exec.json ["codex_exec 0.172.0",["message","message","message","message","tool_search_call","tool_search_output","function_call","function_call_output"]]

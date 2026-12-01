@@ -17,7 +17,7 @@ This page lists every field, with its type, its default and the check that refus
 | The config file and the checks on this page | Built, with unit tests in [internal/config/config_test.go](../../internal/config/config_test.go). [Testing](Testing.md) has the results. |
 | Changing the config while the gateway runs | Not built. A change takes effect at the next start. Reload on `SIGHUP` is planned ([#17](https://github.com/dbabi/agent-gateway/issues/17)). |
 | A policy per session | Not built. One policy applies to every session. Planned ([#16](https://github.com/dbabi/agent-gateway/issues/16)). |
-| Sessions added while the gateway runs, with a time limit | Not built. Sessions live in the config file. Planned ([#15](https://github.com/dbabi/agent-gateway/issues/15)). |
+| Sessions added while the gateway runs, with a time limit | Built, on Linux: the [admin socket](#the-admin-socket) adds, revokes and lists sessions, each with an optional TTL ([#15](https://github.com/dbabi/agent-gateway/issues/15)). Added sessions live in memory only. |
 
 ## Write and check a config
 
@@ -58,7 +58,7 @@ Run the steps below in that directory, on the machine that will run the gateway.
    ```
 
 [Getting Started](Getting-Started.md) then points Claude Code and Codex at the gateway, and adds the proxy.
-The [README](../../README.md#config) shows a config with every top-level field except `unsafe_test_hosts`. It shows only some of the fields inside them.
+The [README](../../README.md#config) shows a config with every top-level field except `deny_prefixes` and `unsafe_test_hosts`. It shows only some of the fields inside them.
 [examples/docker/gw.json](../../examples/docker/gw.json) is the config the Docker quickstart uses.
 
 ### What `check` tells you
@@ -77,20 +77,25 @@ Open bug: this check misses a stray `}` or `]` after the object, and anything th
 
 | Field | Type | Default | What it sets |
 |---|---|---|---|
-| `listen` | list of strings | none: at least one is required | Where the model API listens. The model API is the set of HTTP endpoints for model requests, under `/anthropic` and `/openai`. |
+| `listen` | list of strings | none: at least one is required, unless `admin_listen` is set | Where the model API listens. The model API is the set of HTTP endpoints for model requests, under `/anthropic` and `/openai`. |
 | `proxy_listen` | list of strings | `[]`: no proxy | Where the CONNECT proxy listens |
 | `socket_mode` | string | `"0600"` | The file mode of each Unix socket |
 | `audit_log` | string | none: required | The path of the audit log |
+| `audit_max_bytes` | integer | `0`: the log never rotates | The most bytes one audit file holds before the log rotates |
+| `audit_keep` | integer | `0`, and 1 to 1000 with `audit_max_bytes` | How many old audit files the log keeps |
 | `upstreams` | object | `{}` | Each vendor's base URL, and where its real key is |
-| `sessions` | list of objects | none: at least one is required | Each agent session's key and canaries |
+| `sessions` | list of objects | none: at least one is required, unless `admin_listen` is set | Each agent session's key and canaries |
+| `admin_listen` | string | `""`: no admin socket | The [admin socket](#the-admin-socket), `unix:/path`, which adds, revokes and lists sessions at run time |
+| `admin_uids` | list of numbers | none: at least one is required with `admin_listen` | The uids that may use the admin socket |
 | `policy` | object | everything closed | What a request may use beyond the closed schemas |
 | `caps` | object | see [caps](#caps) | Size, time and connection caps |
 | `proxy` | object | `{"allow": [], "require_session": true}` | The proxy's allowlist, and whether a CONNECT needs a session key |
+| `deny_prefixes` | list of strings | `[]` | More networks that no DNS answer may be in, such as `168.63.129.16/32`. See [`deny_prefixes`](#deny_prefixes). |
 | `unsafe_test_hosts` | object | `{}` | For tests only: host names answered with loopback addresses |
 
 ## Listeners: `listen` and `proxy_listen`
 
-`listen` holds the model API's listeners. It needs at least one: `config: listen: at least one listener is required`.
+`listen` holds the model API's listeners. It needs at least one, unless `admin_listen` is set: `config: listen: at least one listener is required`.
 `proxy_listen` holds the proxy's listeners. With none, the proxy does not run, and the `proxy` field changes nothing at run time.
 But `check` and `serve` still check each entry in `proxy.allow`, and a bad one fails the config.
 
@@ -154,12 +159,38 @@ The path of the audit log. It is required: `config: audit_log is required`.
 
 - The log is one JSON object per line, and the gateway only appends to it.
 - `serve` creates the file with mode 0600 if it is missing. The directory must exist, or `serve` stops with `agent-gateway: audit log: open /var/lib/agent-gateway/audit.jsonl: no such file or directory`.
-- The log checks each record for the real keys, the session keys and the canaries. A record that holds one, raw or JSON-escaped, is written as an `audit_redacted` line instead. So is a record that holds a session key or canary in a form the canary scan finds: split by other bytes, such as the `/` of a JSON pointer, in base64 or in hex. A real key gets that check too if all its bytes are in `A-Z a-z 0-9 _ -`. A real key shorter than 8 bytes is not checked.
+- The log checks each record for the real keys, the session keys and the canaries. That includes the key and canaries of each session the [admin socket](#the-admin-socket) adds, from just before the add until its tomb is dropped: an hour after the session ends, or sooner past 128 tombs. A record that holds one, raw or JSON-escaped, is written as an `audit_redacted` line instead. So is a record that holds a session key or canary in a form the canary scan finds: split by other bytes, such as the `/` of a JSON pointer, in base64 or in hex. A real key gets that check too if all its bytes are in `A-Z a-z 0-9 _ -`. A real key shorter than 8 bytes is not checked.
 - A refusal's `ptr` or `name` that the same check finds a value in is left out, of the record, of the `DENY` line and of the reply. So the refusal keeps its record, with its session.
 - If the gateway cannot write the record of a request it would forward, it refuses the request with 503 `audit_unavailable`. The proxy does the same for a tunnel.
 - A refusal made before a session is known, 404 `endpoint` or 401 `session`, closes its connection. The first 10 each second get a record each. Past that, one record a second counts the rest: `{"decision":"deny","suppressed":n,"type":"llm"}`. A refusal of a known session always gets its own record.
 - Keep the log where agents cannot read or write it. The README's Docker quickstart keeps it in a volume that only the gateway mounts.
-- The gateway does not rotate the log. Reopening it on `SIGHUP`, for rotation, is planned ([#19](https://github.com/dbabi/agent-gateway/issues/19)).
+- With `audit_max_bytes` and `audit_keep` set, the gateway rotates the log itself: see below. Without them, the log grows without limit. Reopening it on `SIGHUP`, so that another tool such as logrotate can rotate it, is planned ([#19](https://github.com/dbabi/agent-gateway/issues/19)).
+
+### `audit_max_bytes` and `audit_keep`
+
+The log rotates by size ([#85](https://github.com/dbabi/agent-gateway/issues/85)).
+Set both fields, or neither.
+
+- Before a record that would take the file past `audit_max_bytes`, the gateway moves the files aside. `<audit_log>.<audit_keep>`, the oldest, is dropped. Each other old file moves up one number, and `<audit_log>` itself becomes `<audit_log>.1`. The record then goes into a new `<audit_log>`.
+- So the files hold at most (`audit_keep` + 1) × `audit_max_bytes` bytes. A record longer than `audit_max_bytes` goes alone into a file of its own, which can be that much longer. With `"audit_max_bytes": 67108864, "audit_keep": 8`, the log takes at most 576 MiB.
+- Each record goes whole into one file. To read the records in order, read `<audit_log>.<audit_keep>` down to `<audit_log>.1`, then `<audit_log>`.
+- Every file has mode 0600.
+- If a rename or the new file's open fails, the record goes into no file, and the request it was for gets 503 `audit_unavailable`, as on a full disk. The next record tries the rotation again.
+- Each rotation writes one line to stderr: `audit: rotated <audit_log>`. When it drops the oldest file, the line ends `; dropped the oldest file, <audit_log>.<audit_keep>, <n> bytes`. A rotation that fails writes none.
+- At start, the gateway counts the bytes already in `<audit_log>`, so a restart does not reset the cap.
+- `check` checks both values. It does not open the log.
+
+| Rule | Error |
+|---|---|
+| `audit_max_bytes` is 0, or 1048576 (1 MiB) to 1073741824 (1 GiB). Below 1 MiB, the log would rotate every few records, and each rotation renames every old file while every request waits. | `config: audit_max_bytes: 100: want 0 (no rotation) or 1048576 to 1073741824` |
+| `audit_keep` is 1 to 1000 with `audit_max_bytes`, and 0 without it. 0 with a size could mean "keep no old file", and a count with no size bounds nothing. | `config: audit_keep: 0: want 1 to 1000 with audit_max_bytes, and 0 without` |
+
+Limits:
+
+- The log rotates by size only. It does not compress old files, sync them to disk, or rotate by age.
+- Lowering `audit_keep` leaves the old files past the new count where they are. Remove them by hand.
+- Do not let logrotate or another tool rotate the same file. The gateway keeps writing to the file it opened, and only its own rotation opens a new one. A reopen on `SIGHUP` is [#19](https://github.com/dbabi/agent-gateway/issues/19).
+- A flood of refusals turns the files over and drops the oldest records, the `start` record too. A client with no key can make such a flood: each proxy 407 `proxy_auth` gets a record of its own, of about 100 bytes, with no rate bound, unlike the model API's 404 and 401. On a busy shared host, 30,000 of them took 1.9 to 3.1 s, so 576 MiB turns over in about 6 to 10 minutes ([results/audit/rotation/](../../results/audit/rotation/)). The stderr lines above are then the only trace of what was dropped. Without rotation, the same flood fills the disk, and every allowed request gets 503 `audit_unavailable`.
 
 ## `upstreams`
 
@@ -197,12 +228,13 @@ The names are `anthropic` and `openai`. Any other name is refused: `config: upst
 
 - The gateway adds the vendor's own path to `base_url`: `/v1/messages`, `/v1/messages/count_tokens`, `/v1/responses`, `/v1/chat/completions` or `/v1/models`.
 - So leave `/v1` out of `base_url`. With `https://api.openai.com/v1`, a request for `/v1/models` goes to `/v1/v1/models`.
-- Each time the gateway opens a new connection to the host, it resolves the host itself, with a final dot, so the system's DNS search domains never answer for it. Every answer must be a public address, and the gateway connects only to those addresses. A request on a connection that is already open does no new lookup.
-- A host on a private network therefore fails: each request gets 502 `upstream`.
+- Each time the gateway opens a new connection to the host, it resolves the host itself, with a final dot, so the system's DNS search domains never answer for it. Every answer must be a public address, not one of the box's own or in one of its networks, and in no prefix of [`deny_prefixes`](#deny_prefixes). The gateway connects only to those addresses. A request on a connection that is already open does no new lookup.
+- A host on a private network therefore fails, and so does a host in the box's own network: each request gets 502 `upstream`.
 
 ## `sessions`
 
-Each entry is one agent session. At least one is required: `config: sessions: at least one session is required`.
+Each entry is one agent session. At least one is required, unless `admin_listen` is set: `config: sessions: at least one session is required`.
+A session in the config file lives as long as the gateway runs. The [admin socket](#the-admin-socket) can't revoke it, and its name is taken for an added session.
 
 | Field | Type | Default | What it is |
 |---|---|---|---|
@@ -245,6 +277,88 @@ The scanner finds a canary raw, split by bytes outside `A-Z a-z 0-9 _ -`, split 
 [Security Model](Security-Model.md) lists its limits.
 
 A request is scanned before its beta and schema refusals. So a canary anywhere in it, even as a JSON key name or a beta, gets 403 `canary`, and the audit record says `canary`.
+
+## The admin socket
+
+`admin_listen` adds a Unix socket where a caller adds, revokes and lists sessions while the gateway runs ([#15](https://github.com/dbabi/agent-gateway/issues/15)).
+warmpool registers one session per microVM on it.
+
+```json
+"admin_listen": "unix:/run/agent-gateway/admin.sock",
+"admin_uids": [0]
+```
+
+| Rule | Error |
+|---|---|
+| `admin_listen` is `unix:` and an absolute path | `config: admin_listen: "127.0.0.1:18122": want unix:/path: the admin socket checks its peer's uid, which only a Unix socket has`, or `config: admin_listen: "unix:admin.sock": a Unix socket needs an absolute path` |
+| `admin_uids` lists at least one uid. There is no default, so a missing list fails closed. | `config: admin_uids: at least one uid is required with admin_listen` |
+| No entry in `listen` or `proxy_listen` is the admin socket's path, compared as [listeners](#listeners-listen-and-proxy_listen) are. Two listeners can't bind one socket. | `config: listen: "unix:/run/agent-gateway/admin.sock": /run/agent-gateway/admin.sock is already a listener` |
+| Each uid is a number from 0 to 4294967295 | `config: json: cannot unmarshal number -1 into File.admin_uids.0 of type uint32` |
+
+- With `admin_listen` set, `listen` and `sessions` may be empty. `check` then adds `, an admin socket` to its line: `config ok: 0 listeners, 0 proxy listeners, 0 proxy entries, an admin socket`.
+- The socket is always mode 0600, whatever `socket_mode` says: a group that may use the model API may not add sessions. `serve` binds it after the other listeners, with the same checks for a file already at the path, and removes it when it stops.
+- Each connection's peer uid comes from `SO_PEERCRED`, so the admin socket works on Linux only. A peer whose uid is not in `admin_uids` gets no reply: the gateway logs `admin: refused peer uid 1000 (want one of [0])` and closes the connection. So does a peer whose uid can't be read, with `admin: refused a peer: <error>`. Elsewhere every peer is refused that way: `admin: refused a peer: SO_PEERCRED: Linux only` ([results/session/admin-socket/darwin-serve.txt](../../results/session/admin-socket/darwin-serve.txt)).
+- A connection carries one JSON object per line each way, up to 64 KiB a line. A longer line, or EOF, ends the connection. There is no idle timeout, so a caller may keep one connection open.
+- A request with an unknown field, or with more than one object on its line, gets `bad request`. The reply never quotes the request.
+- Added sessions live in memory only. After a restart, the gateway has only the config file's sessions, and the caller adds its own again.
+
+### Calls and replies
+
+Every reply has `"ok"`. An error reply also has `"error"`, which names a session by its name and a value by its place (0 is the key, 1 the first canary), never by the value itself.
+
+| Request | Reply |
+|---|---|
+| `{"op":"hello"}` | `{"features":["admin","body_shares","own_addrs"],"ok":true,"proto":1,"test_hosts":0,"version":"dev"}`. `features` lists what this gateway offers: the admin socket, a share of the body slots for each session (#29) and the refusal of the box's own addresses (#83). `test_hosts` counts the `unsafe_test_hosts` names, so a caller can refuse a test gateway. |
+| `{"op":"session.add","name":"wp-0123456789ab","key":"<key>","canaries":[],"ttl_s":0}` | `{"ok":true}`. `canaries` and `ttl_s` may be left out. The same name with the same key and canaries again gets `{"ok":true}` too, and changes nothing, its expiry included. |
+| `{"op":"session.revoke","name":"wp-0123456789ab"}` | `{"ok":true}`, also for a name that is unknown or already ended |
+| `{"op":"session.list"}` | `{"ok":true,"sessions":[{"expires":"2026-12-01T00:00:00.000Z","name":"t-1"},{"name":"wp-0123456789ab"}]}`: the live sessions the admin socket added, sorted by name, with `expires` only for one with a TTL. Never a key, a canary or an ended session. `[]` when there are none. |
+
+The caller picks the key. warmpool mints its own in the same shape as `agent-gateway mint`, and adds the same key again after a gateway restart, since its microVMs still hold it.
+
+| Error | Cause |
+|---|---|
+| `bad request` | The line is not one JSON object with known fields |
+| `unknown op` | `op` is none of the four |
+| `the gateway is stopping` | `serve` is shutting down |
+| `ttl_s: want 0 (no expiry) to 2592000` | `ttl_s` is below 0 or past 30 days |
+| `a session name is 1 to 48 of a-z, 0-9 and -` | The name breaks `^[a-z0-9-]{1,48}$` |
+| `session wp-1: the name is taken` | A live session has that name, with another key or other canaries, or the name is in the config file. A name whose TTL ran out stays taken until the sweep a second later ends it. |
+| `session wp-1: value 0 is not 24 to 512 URL-safe characters (mint one with agent-gateway mint)` | A key or canary breaks the [sessions](#sessions) rule |
+| `session wp-1: value 1 is used twice` | The value is used twice in the request, or a live session or a tomb holds it (see below) |
+| `session wp-1: value 0 is a real upstream key` | The value is an upstream's real key |
+| `session cfg is in the config file` | A revoke of a config session |
+
+### TTL, revoke and tombs
+
+- `ttl_s` 0 means no expiry, for a caller that revokes. Otherwise the session ends `ttl_s` seconds after its add.
+- A key is refused from the moment its session is revoked, or its TTL runs out. It then gets what an unknown key gets: 401 `session` on the model API, 407 `proxy_auth` on the proxy, with the record those write.
+- Requests and tunnels already in flight run to their end.
+- Once a second, a sweep ends each session whose TTL ran out, with a `session_expire` record.
+- An ended session leaves a tomb for an hour. While it lasts, its key and canaries stay forbidden in the audit log, and no new session may use them (`is used twice`). Its name is free at once.
+- At most 128 tombs are kept: past that, the oldest goes first. Each forbidden value costs every audit record about 3.5 µs ([results/audit/forbid-count/bench.txt](../../results/audit/forbid-count/bench.txt)).
+- Once its tomb is gone, an ended key may reach a record again, and an add may use it again.
+
+### Records
+
+| Record | When |
+|---|---|
+| `{"session":"wp-0123456789ab","ttl_s":0,"type":"session_add","uid":0}` | A new session. A repeated add writes none, so a caller that adds everything again after it reconnects writes nothing. |
+| `{"session":"wp-0123456789ab","type":"session_revoke","uid":0}` | A revoke that ended a session |
+| `{"session":"t-1","type":"session_expire"}` | The sweep ended a session whose TTL ran out |
+
+Each record also has `ts`. The start record has `"admin": true` when the admin socket is on. If a record can't be written, the gateway logs `admin: audit: <error>` and still acks the call. A refused peer gets a log line only, no record.
+
+### Try it
+
+On Linux, as a uid in `admin_uids`, with OpenBSD netcat (`-N` closes the connection once the input ends):
+
+```sh
+KEY=$(./agent-gateway mint)
+printf '%s\n' '{"op":"hello"}' "{\"op\":\"session.add\",\"name\":\"agent-2\",\"key\":\"$KEY\",\"ttl_s\":3600}" '{"op":"session.list"}' |
+  nc -NU /run/agent-gateway/admin.sock
+```
+
+Each line gets its reply line. `agent-2` can then use `$KEY` for an hour.
 
 ## `policy`
 
@@ -430,7 +544,7 @@ Each entry is a host name and a port, such as `registry.npmjs.org:443`.
 
 At each CONNECT:
 
-- The proxy resolves the name itself. If any answer is not a public address, it refuses the whole name.
+- The proxy resolves the name itself. If any answer is not a public address, is one of the box's own or in one of its networks, or is in [`deny_prefixes`](#deny_prefixes), it refuses the whole name.
 - It looks up the name with a final dot, such as `registry.npmjs.org.`, so the system's DNS search domains never answer for it.
 - It connects only to the addresses it checked. A name that changes its answer after the check is never reached at the new address.
 - After the 200, the tunnel's first record must be a TLS ClientHello whose server name (SNI) is the CONNECT host, within 10 s, or `caps.proxy_idle_s` if that is shorter. Case does not matter. If the server answers with a HelloRetryRequest, the second ClientHello is checked the same way. So every entry must be a TLS port: plain HTTP or SSH inside a tunnel is refused.
@@ -444,7 +558,7 @@ Each refusal carries an `Agent-Gateway-Denial: code=<code>` header:
 | 407 `proxy_auth` | No known session key, while `require_session` is `true` |
 | 403 `not_allowlisted` | The target is not in `allow` |
 | 403 `llm_vendor` | The target is a vendor API host |
-| 403 `non_public` | An answer for the name is not a public address |
+| 403 `non_public` | An answer for the name is not a public address, is one of the box's own or in one of its networks, or is in [`deny_prefixes`](#deny_prefixes) |
 | 403 `sni_mismatch` | The tunnel's first record is not a TLS ClientHello for the host. This one comes inside the tunnel, after the 200, so a TLS client sees only a failed handshake. [How It Works](How-It-Works.md#first-record-the-tls-server-name) lists its `what` values. |
 | 429 `session_conns`, 503 `too_many_conns` | A cap. See [caps](#caps). |
 
@@ -456,6 +570,42 @@ The proxy cannot see the HTTP `Host` header inside the TLS session. A CDN that r
 - `false`: a CONNECT with no key, or a wrong one, is served. Any local process that can reach a proxy listener can then use the proxy.
 - With `false`, a CONNECT with no key has an empty session in its audit record. `session_conns` does not apply to it. It takes its slot from `max_conns` more that only such connections share, so they can't take a session's.
 - When `proxy_listen` has an entry, `false` logs `WARNING proxy.require_session is false: any local process may use the proxy`.
+
+## `deny_prefixes`
+
+More networks that no DNS answer may be in.
+The proxy uses it, and so do the gateway's own connections to the vendors.
+
+```json
+"deny_prefixes": ["168.63.129.16/32"]
+```
+
+Without this field, every DNS answer still gets two checks:
+
+- It must be a public address: loopback, private, link-local and the other special-purpose ranges are refused. [How It Works](How-It-Works.md#dns-check-of-every-answer) lists them.
+- It must not be the box's own: an address on one of its interfaces, or in the network of one of its global addresses, is refused. An IPv6 network counts as at least its /64. The gateway reads its interfaces again at each lookup.
+
+List here what those miss, such as:
+
+- a public address that no agent should reach, such as Azure's platform address `168.63.129.16`;
+- the box's own public address when it is on none of its interfaces, as behind the 1:1 NAT of most cloud VMs;
+- a network that the box reaches through an on-link route, with no address of its own in it.
+
+The rules:
+
+- Each entry is an IPv4 or IPv6 prefix of any length, `/0` included, with no bits set past its length.
+- Write an IPv4 network as IPv4. The gateway checks an IPv4-mapped answer as IPv4, so a prefix such as `::ffff:168.63.129.16/128` would match nothing. It is refused.
+- A NAT64 or 6to4 answer whose IPv4 address is in a listed prefix is refused too.
+- A name with an answer in a listed prefix gets 403 `non_public` from the proxy. A vendor request to such a host gets 502 `upstream`. The address, and the check that refused it, go only to stderr.
+- Names in `unsafe_test_hosts` get no check, this one included.
+
+| Entry | Error |
+|---|---|
+| `168.63.129.16` | `config: deny_prefixes: netip.ParsePrefix("168.63.129.16"): no '/'` |
+| `168.63.129.16/24` | `config: deny_prefixes: "168.63.129.16/24" has bits set past /24` |
+| `::ffff:168.63.129.16/128` | `config: deny_prefixes: "::ffff:168.63.129.16/128" is IPv4-mapped: write an IPv4 prefix as IPv4` |
+
+[DECISIONS.md](../../DECISIONS.md) item 43 says why, and what the check of the box's own addresses misses.
 
 ## `unsafe_test_hosts`
 

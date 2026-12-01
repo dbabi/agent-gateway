@@ -1,0 +1,9 @@
+# bash results/audit/rotation/flood.sh BINARY   (BINARY from go build ./cmd/agent-gateway)
+# before: cmd/agent-gateway built at 31ba4c1, this branch before the review fix. rotate() logs nothing.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 65.61 63.18 56.54
+replies: 407 30000 
+30000 CONNECTs with no key, 8 clients at once, in 1886 ms: 15907 a second
+audit.jsonl.1: 1048560 bytes, 10280 records: 10280 proxy_auth, 0 start, 0 stop
+audit.jsonl: 963030 bytes, 9442 records: 9441 proxy_auth, 0 start, 1 stop
+the start record: in neither file
+serve's stderr, lines about the audit log (0):

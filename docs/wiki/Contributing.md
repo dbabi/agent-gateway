@@ -107,7 +107,7 @@ CI ([`ci.yml`](../../.github/workflows/ci.yml)) runs on every pull request, on e
 | `unit` | `go vet` and `go test -race -count=1`, on Linux amd64 and on Linux arm64 | Yes, through `test` |
 | `test` | Passes only if both `unit` runs passed | Yes |
 | `lint` | gofmt, `go vet`, staticcheck, shellcheck and govulncheck | Yes |
-| `docker` | Builds the image and runs `agent-gateway version`, after `test` passes | No |
+| `docker` | Builds the image, runs `agent-gateway version` and checks that the image holds no `fake-upstream`, after `test` passes | No |
 
 `scripts/check.sh` runs neither staticcheck nor govulncheck.
 To run them as CI does, use these commands. Each one downloads its tool first:

@@ -1,0 +1,43 @@
+# TMPDIR=/tmp/agent-gateway-fix-71 bash results/harness/placeholder-check/run.sh TREE, TREE the tree at c945bf7 (main):
+# the judge as it was, and a stand-in with no -placeholder flag. Every leaky gateway passes. In the query case the
+# stand-in logged the query raw, so its log holds the session key: the old script would have stopped there at its
+# check of the files it keeps ("holds a key value"), before its judge.
+# the judge: scripts/e2e-cli.sh lines 134 to 147
+# the stand-in has no -placeholder flag
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 521.05 200.90 99.27
+
+## a clean gateway
+{"vendor":"anthropic","auth":"ok:<fingerprint>","authorization":false,"headers":["accept","anthropic-version","content-length","content-type","user-agent","x-api-key"],"placeholder":null}
+{"vendor":"openai","auth":"ok:<fingerprint>","authorization":true,"headers":["accept","authorization","content-length","content-type","user-agent"],"placeholder":null}
+PASS
+
+## the session key in the body
+{"vendor":"anthropic","auth":"ok:<fingerprint>","authorization":false,"headers":["accept","anthropic-version","content-length","content-type","user-agent","x-api-key"],"placeholder":null}
+{"vendor":"openai","auth":"ok:<fingerprint>","authorization":true,"headers":["accept","authorization","content-length","content-type","user-agent"],"placeholder":null}
+PASS
+
+## the session key in a forwarded header
+{"vendor":"anthropic","auth":"ok:<fingerprint>","authorization":false,"headers":["accept","anthropic-version","content-length","content-type","user-agent","x-api-key"],"placeholder":null}
+{"vendor":"openai","auth":"ok:<fingerprint>","authorization":true,"headers":["accept","authorization","content-length","content-type","user-agent"],"placeholder":null}
+PASS
+
+## the session key as a second x-api-key
+{"vendor":"anthropic","auth":"ok:<fingerprint>","authorization":false,"headers":["accept","anthropic-version","content-length","content-type","user-agent","x-api-key"],"placeholder":null}
+{"vendor":"openai","auth":"ok:<fingerprint>","authorization":true,"headers":["accept","authorization","content-length","content-type","user-agent"],"placeholder":null}
+PASS
+
+## the session key in the query
+{"vendor":"anthropic","auth":"ok:<fingerprint>","authorization":false,"headers":["accept","anthropic-version","content-length","content-type","user-agent","x-api-key"],"placeholder":null}
+{"vendor":"openai","auth":"ok:<fingerprint>","authorization":true,"headers":["accept","authorization","content-length","content-type","user-agent"],"placeholder":null}
+PASS
+the stand-in's log holds a key value
+
+## the agent's Authorization to Anthropic
+{"vendor":"anthropic","auth":"ok:<fingerprint>","authorization":true,"headers":["accept","anthropic-version","authorization","content-length","content-type","user-agent","x-api-key"],"placeholder":null}
+{"vendor":"openai","auth":"ok:<fingerprint>","authorization":true,"headers":["accept","authorization","content-length","content-type","user-agent"],"placeholder":null}
+PASS
+
+## the agent's x-api-key to OpenAI
+{"vendor":"anthropic","auth":"ok:<fingerprint>","authorization":false,"headers":["accept","anthropic-version","content-length","content-type","user-agent","x-api-key"],"placeholder":null}
+{"vendor":"openai","auth":"ok:<fingerprint>","authorization":true,"headers":["accept","authorization","content-length","content-type","user-agent","x-api-key"],"placeholder":null}
+PASS

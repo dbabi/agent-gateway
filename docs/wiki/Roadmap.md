@@ -41,7 +41,7 @@ How the gate was checked:
 |---|---|---|
 | Both CLIs through the gateway | Claude Code and Codex, unmodified, each ran a turn with a tool call. The stand-in upstream found the real key on every request. | [results/e2e-cli/](../../results/e2e-cli/) |
 | Request shapes recorded | The replay corpus. Every `go test` checks it against the default policy. | [internal/schema/testdata/replay/](../../internal/schema/testdata/replay/) |
-| Tests for every schema refusal, cap and canary case | `scripts/check.sh`: gofmt, go vet, `go test -race` and shellcheck. The audit later found three paths that no test runs ([#68](https://github.com/dbabi/agent-gateway/issues/68)). | [results/check-20261130.txt](../../results/check-20261130.txt) |
+| Tests for every schema refusal, cap and canary case | `scripts/check.sh`: gofmt, go vet, `go test -race` and shellcheck. The audit later found three paths that no test ran. Each has a test now ([#68](https://github.com/dbabi/agent-gateway/issues/68), [results/gateway/cap-coverage/](../../results/gateway/cap-coverage/)). | [results/check-20261130.txt](../../results/check-20261130.txt) |
 | The README quickstart next to Docker | In a Lima VM, Claude Code in a `--network none` container reached the stand-in upstream only through the gateway's sockets. | [results/docker-quickstart/](../../results/docker-quickstart/) |
 
 Every run used fake keys and stand-in upstreams. [Testing](Testing.md) explains each run. A run with real keys is [#21](https://github.com/dbabi/agent-gateway/issues/21), in milestone 6. The first code audit later found holes in these checks. Milestone 2 fixes them.
@@ -106,16 +106,16 @@ The first code audit found 44 problems in v0: 12 high priority, 18 medium and 14
 | [#59](https://github.com/dbabi/agent-gateway/issues/59) | Gateway | Both vendors' beta headers go to either vendor, and only the target vendor's header is checked. |
 | [#60](https://github.com/dbabi/agent-gateway/issues/60) | Gateway | A body read error that is not a cap gets 200 OK, with no body and no audit record. |
 | [#61](https://github.com/dbabi/agent-gateway/issues/61) | Tests | The reply tests skip OpenAI replies, reads that end mid-line, upstream breaks and canaries in headers. |
-| [#62](https://github.com/dbabi/agent-gateway/issues/62) | Tests | `FuzzValidate` checks a rule that its own policy breaks, and it never fuzzes the default policy. |
-| [#63](https://github.com/dbabi/agent-gateway/issues/63) | Schemas | `tool_search_call` and `tool_search_output` items pass without `execution`. No recorded Codex search turn pins their shape. |
+| [#62](https://github.com/dbabi/agent-gateway/issues/62) | Tests | **Fixed.** `FuzzValidate` checked a rule that its own policy broke, and it never fuzzed the default policy. Now it fuzzes the default policy, and checks, with walks of its own, that what passes holds no URL key and nothing of a server tool or MCP. A second target allows every family and checks only the fields refused whatever their value. Both start from the replay corpus and the bodies of `TestValidate`, `TestPolicyOpens`, `TestClientToolSearch`, `TestReplayTurn2` and `TestToolChoice`. |
+| [#63](https://github.com/dbabi/agent-gateway/issues/63) | Schemas | **Fixed.** `tool_search_call` and `tool_search_output` items passed without `execution`, and no recorded Codex turn pinned their shape. Now an item with no `execution` is refused, whatever the policy, so under the default policy only Codex's own `"execution": "client"` passes. The stand-in answers Codex with a client search first, so the replay corpus holds both items as Codex sends them, and `TestReplay` requires them. Codex sends the tools a search found with `defer_loading`, which a Responses tool may now say. |
 | [#64](https://github.com/dbabi/agent-gateway/issues/64) | Proxy | **Fixed.** DNS lookups used the unrooted name, so a search domain from `resolv.conf` could answer for an allowlisted host or a vendor. Now the name is looked up with a final dot, so the resolver tries it alone. |
 | [#65](https://github.com/dbabi/agent-gateway/issues/65) | Config | **Fixed.** The same listener path or address could appear twice. `check` passed it, and `serve` then failed. Now a listener named twice, in one list or across both, is refused, also as another spelling of the same path or an IPv4-mapped form of the same address. |
 | [#66](https://github.com/dbabi/agent-gateway/issues/66) | Config | **Fixed.** `check` accepted configs that cannot serve: a socket mode with no owner write, an IP literal in `base_url`, a socket path that is too long, or an empty model list. Now `check` refuses each, with its reason. |
 | [#67](https://github.com/dbabi/agent-gateway/issues/67) | Tests | `TestCaps` skips its read-timeout check whenever the client gets a transport error. |
-| [#68](https://github.com/dbabi/agent-gateway/issues/68) | Docs | STATUS.md says every cap is tested. No test runs the value-count cap, fills the body slots, or runs the proxy's refusal when the audit log is down. |
-| [#69](https://github.com/dbabi/agent-gateway/issues/69) | Docker image | The gateway image also ships `fake-upstream`, so it is not the one static binary that README.md describes. |
+| [#68](https://github.com/dbabi/agent-gateway/issues/68) | Docs | **Fixed.** STATUS.md said every cap was tested, but no test ran the value-count cap, filled the body slots, or ran the proxy's refusal when the audit log is down. Now a test runs each: a body of 262,145 JSON values gets `400 field`, a second body waits for the one body slot until the first is read, and a CONNECT whose audit record fails gets `503 audit_unavailable` and no tunnel. |
+| [#69](https://github.com/dbabi/agent-gateway/issues/69) | Docker image | **Fixed.** The gateway image also shipped `fake-upstream`, so it was not the one static binary that README.md describes, and its 5.4 MB was the size of both. Now the image holds the gateway alone, the stand-in has a build target of its own (`--target fake-upstream`), and CI checks the image's files. README.md gives the binary's size on disk. |
 | [#70](https://github.com/dbabi/agent-gateway/issues/70) | Tests | **Fixed.** The "no sessions" case in `TestParseRefuses` was refused for an unknown field, so it never tested the sessions check. Now it empties the sessions list and nothing else, and every case checks that its error is its own check's. |
-| [#71](https://github.com/dbabi/agent-gateway/issues/71) | Scripts | `scripts/e2e-cli.sh` does not check the README.md claim that no upstream request carried the session key. |
+| [#71](https://github.com/dbabi/agent-gateway/issues/71) | Scripts | **Fixed.** `scripts/e2e-cli.sh` did not check the README.md claim that no upstream request carried the session key. Now the stand-in flags each request that carried it in a header, the URL or the body, and never logs it, and the script fails on a flagged request, on the key in a recorded request, or on a vendor's request with the other vendor's auth header. |
 
 ## 3. Fast checks, fuzzing and CI e2e
 
@@ -135,11 +135,11 @@ Status: planned. [Milestone 3 on GitHub](https://github.com/dbabi/agent-gateway/
 
 Status: planned. [Milestone 4 on GitHub](https://github.com/dbabi/agent-gateway/milestone/4)
 
-> Gate: a session minted over the admin socket works until its TTL and is refused after it and after a revoke; a per-session policy opens a server tool for one session only; a config reload keeps live streams.
+> Gate: a session added over the admin socket works until its TTL and is refused after it and after a revoke; a per-session policy opens a server tool for one session only; a config reload keeps live streams.
 
 | Issue | What it adds |
 |---|---|
-| [#15](https://github.com/dbabi/agent-gateway/issues/15) | Short-lived session keys. A private admin Unix socket offers `session.mint` (name, TTL, decoys), `session.revoke` and `session.list`. Today sessions live in the config file, so a new session needs a config edit and a restart. |
+| [#15](https://github.com/dbabi/agent-gateway/issues/15) | **Fixed.** Sessions added at run time. A private admin Unix socket (Linux, callers by uid) offers `session.add` (name, the caller's key, canaries, an optional TTL), `session.revoke` and `session.list`, so a new session needs no config edit and no restart ([results/session/admin-socket/](../../results/session/admin-socket/)). |
 | [#16](https://github.com/dbabi/agent-gateway/issues/16) | A policy per session, so one agent can use `web_search` while another cannot. Today one policy applies to every session. |
 | [#17](https://github.com/dbabi/agent-gateway/issues/17) | `SIGHUP` reloads the sessions, policy, caps and proxy allowlist. A bad config is refused, and the old one stays. Today a config change needs a restart, which cuts every live stream and tunnel. |
 
@@ -152,8 +152,9 @@ Status: planned. [Milestone 5 on GitHub](https://github.com/dbabi/agent-gateway/
 | Issue | What it adds |
 |---|---|
 | [#18](https://github.com/dbabi/agent-gateway/issues/18) | Prometheus metrics on a Unix socket or loopback: requests, refusals by reason (`what`), upstream status and latency, reply bytes, open tunnels and waits for a slot. No label holds a key, a canary or a request value. Today the audit log is the only signal. |
-| [#19](https://github.com/dbabi/agent-gateway/issues/19) | `SIGHUP` reopens the audit log, so logrotate can rotate it with no lost line. Today the log grows without limit. |
+| [#19](https://github.com/dbabi/agent-gateway/issues/19) | `SIGHUP` reopens the audit log, so logrotate can rotate it with no lost line. Today only the gateway's own rotation by size ([#85](https://github.com/dbabi/agent-gateway/issues/85)) bounds the log. Without `audit_max_bytes`, it grows without limit. |
 | [#20](https://github.com/dbabi/agent-gateway/issues/20) | Each audit record carries the hash of the record before it, so an edit, a deletion or a truncation shows. A new `agent-gateway audit verify` command reports the first break. |
+| [#85](https://github.com/dbabi/agent-gateway/issues/85) | **Fixed.** The audit log only grew, so a full disk refused every allowed request with 503 `audit_unavailable`. Now the log rotates under `audit_max_bytes` and `audit_keep`, and its files hold at most (`audit_keep` + 1) × `audit_max_bytes`. A rotation that fails refuses the request, as a full disk does. |
 
 ## 6. Real vendors and first release
 

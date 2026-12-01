@@ -206,7 +206,7 @@ Each decision, and why. Newest last.
 34. **A socket file is replaced only if a dial to it is refused** (#52). `bind` removed any socket at its path, so a
     second `serve` with the same config took the running gateway's path, and when its TCP port was taken, its close
     unlinked the path: the first gateway ran on with no way in and no error. Now `bind` dials the file first. A
-    listener that answers is `is in use`, and so was a repeated path in one config, until the config refused it (42).
+    listener that answers is `is in use`, and so was a repeated path in one config, until the config refused it (49).
     Only a refused dial, or a file gone meanwhile, lets it replace the file; any other dial error, such as `EACCES`,
     stops `serve`, since it can't tell. `serve` binds every listener before it serves any. A lock file would also stop
     two `serve`s started at once on one stale socket from both replacing it, and see through macOS refusing a dial
@@ -273,7 +273,122 @@ Each decision, and why. Newest last.
     whole (37), so each batch that goes out, and the rest at the stream's end, is now checked first with its JSON
     escapes decoded once and twice, by the reflect matcher and a canary scanner, as a buffered reply is. It needs no
     hold-back of its own: no byte goes out before its event is checked, and a JSON escape never spans two lines.
-41. **A name is looked up rooted** (#64). `Addrs` asked the resolver for the host as written, and a resolver applies
+41. **The gateway image holds the gateway alone** (#69). The Dockerfile copied `fake-upstream` into the final stage, so
+    the image was not the one static binary README.md names, and its 5.4 MB (Docker's figure) covered both binaries.
+    Now the stand-in has a stage of its own, `fake-upstream`, which holds it alone and runs as uid 10001, so it can
+    log into the gateway's audit volume as before. The default target, the last stage, holds the gateway, the CA
+    roots and its two directories. The build stage still builds both, so a default build compiles a stand-in it does
+    not ship. CI's docker job lists the image's files and fails if `fake-upstream` is one of them. On disk the
+    gateway is 6.8 MB for linux/arm64 and 7.3 MB for amd64 (`results/docker/image-contents/`).
+42. **The e2e run checks the session key upstream itself** (#71). README.md says no upstream request carried the
+    placeholder, but the script checked only the stand-in's key verdict, so the claim rested on the gateway's own canary
+    scan, the code under test. Now the stand-in, which sees every byte, gets the session key (`-placeholder`) and logs
+    for each request whether it carried it raw: in any header value, the auth headers included, which its record leaves
+    out, the host, the path and query, or the body. Its log never holds the key: where a request put it in a field the
+    log copies, such as the query, the line has `<placeholder>`. The script fails on a request so flagged, or with no
+    flag at all, on the key in a recorded request, and on an Anthropic request with `Authorization` or an OpenAI one with
+    `x-api-key`. Limit: only the raw key counts, and a header name is not read (net/http changes its case).
+
+## 2026-11-30: what warmpool's egress needs
+
+43. **The audit log rotates under `audit_max_bytes` and `audit_keep`** (#85). The log only grew. Once its disk filled,
+    every write failed, so every model request and tunnel the gateway allows got `503 audit_unavailable`. #28 bounds
+    only the model API's refusals made before a session is known, its 404s and 401s: not the proxy's 407s, and not the
+    log. Now, with both fields set, a line that would take the file past `audit_max_bytes` first moves the files aside,
+    under the log's lock: `<audit_log>.<keep-1>` is renamed onto `.<keep>`, which drops the oldest, and so on down to
+    `<audit_log>`, which becomes `.1`, and a new file is opened. So each line goes whole into one file, and the files
+    hold at most (`audit_keep`+1) × `audit_max_bytes`, unless one line alone is longer. A rename or open that fails
+    fails the write: the line goes nowhere, an allow record's caller refuses with the 503 as on a full disk, and the
+    next write tries again. A path already gone, after a rotation whose open failed or a removal by hand, moves no file,
+    so a retry drops no old one. Each shift logs one stderr line, `audit: rotated <audit_log>`, which ends `; dropped
+    the oldest file, <audit_log>.<keep>, <n> bytes` when the shift drops one. A restart counts the bytes already in the
+    file. Both fields default to 0, no rotation, as before. `audit_max_bytes` is 1 MiB to 1 GiB, the byte caps' most:
+    below 1 MiB, a rotation every few records would rename up to 1000 old files under the lock that every request waits
+    on. `audit_keep` is 1 to 1000 with it and 0 without: a keep of 0 could mean "keep none", and a keep alone bounds
+    nothing. warmpool's 64 MiB and 8 take at most 576 MiB of its 1 GiB audit filesystem (`results/audit/rotation/`).
+    Limits: by size only, with no compression and no fsync. Files past a lowered `audit_keep` stay. No outside rotator,
+    such as logrotate, may rotate the same file, since a reopen on `SIGHUP` (#19) is still open. A flood of refusals
+    turns the kept files over, and a client with no key can make one: each proxy 407 to a CONNECT with no key gets a
+    record of its own, with no rate bound. Here 30,000 of them took 1.9 to 3.1 s, and the `start` record was then in
+    neither file of a 1 MiB × 1 log (`results/audit/rotation/flood-*.txt`). At about 100 bytes a record, 576 MiB holds
+    about 5.9 million: 6 to 10 minutes at those rates, or about 2 days for one warmpool session, whose relay takes 32
+    new connections a second. Without rotation, the same flood fills the disk, so the 503 above, and keeps every record.
+    With it, the stderr line is the only trace of what was dropped. A quota on the proxy's refusals with no session,
+    like the one #28 put on the model API's, is a follow-up. warmpool's `deny_bounds` also needs a denial bound per
+    session socket, which needs per-session sockets first, so `hello` (#15) lists it only with both.
+
+44. **An answer that is the box's own, in one of its networks or in `deny_prefixes` is refused** (#83). Only the
+    special-purpose ranges were refused. On a box with a public address, a name that resolved to that address reached
+    the box's own services, one that resolved to another address on its LAN reached that host, and Azure's platform
+    address 168.63.129.16, which is public, passed. Now an answer that `CheckAddr` passes gets a check of the box
+    itself, as agentbox's resolver does: it is refused if it is one of the box's interface addresses (`own_address`), or
+    in the network of a global one (`own_prefix`), where an IPv6 network counts as at least its /64, so a DHCPv6 /128
+    still covers its LAN. It is also refused if it is in a prefix of the new top-level `deny_prefixes`, which is empty
+    by default. The IPv4 address that a NAT64 or 6to4 answer carries gets the same checks (`wraps <IPv4> <check>`). The
+    interfaces are read at each lookup that finds addresses, never from a cache, since SLAAC, DHCP and VPNs change them.
+    If they cannot be read, the name is refused (on the proxy, 502 `resolve_failed` with `what=unavailable`). The
+    refusal is the proxy's 403 `non_public`, or a vendor request's 502 `upstream`, as before
+    (`results/egress/own-addrs/`). The address and the check's name go to stderr only: never into the reply, where they
+    would tell an agent the box's addresses, nor into the audit record, whose `what` the reply repeats.
+    `unsafe_test_hosts` names still get no check. warmpool's design calls this G5, and #15's `hello` is to list it as
+    the feature `own_addrs`. Limits: an address that reaches the box but is on none of its interfaces passes, such as
+    its public address behind the 1:1 NAT of most cloud VMs. So does a network that the box reaches through an on-link
+    route with no address of its own in it: agentbox's resolver also checks each answer's route, through netlink (Linux
+    only), and that was left out. List both in `deny_prefixes`. A `base_url` host in one of the box's own networks is
+    refused too, and so is every answer under a NAT64 prefix taken from the box's own /64.
+
+45. **Sessions are added, revoked and listed at run time over an admin socket** (#15). Sessions could live only in the
+    config file, so a new agent session needed a config edit and a restart, which cut every live stream and tunnel.
+    Now `admin_listen` (`unix:/path`) takes one JSON request per line and answers each with one line: `hello` (proto 1,
+    the version, `features` and the number of test hosts), `session.add{name, key, canaries, ttl_s}`,
+    `session.revoke{name}` and `session.list`. A peer's `SO_PEERCRED` uid must be in `admin_uids`, which has no
+    default, and any other peer gets no reply. The socket is always 0600, whatever `socket_mode` says. The caller
+    picks the key, as warmpool's egress design asks: warmpool adds the same key again after a gateway restart, while
+    its microVMs still hold it, where a minted key would be lost. An added key and its canaries get the config's checks,
+    and none may be a real key or a value of a live session or a tomb. The same name with the same key and canaries
+    again is a no-op ack, so a caller's resync after it reconnects writes nothing; another key for a live name is an
+    error. A name is `^[a-z0-9-]{1,48}$`, in one name space with the config's sessions. `ttl_s` runs from 0 (no expiry,
+    for a caller that revokes) to 30 days. `Find` returns only a live session, under a read lock, so a key is refused
+    from the instant of its revoke or TTL, before any sweep. A sweep a second ends each session past its TTL, with a
+    `session_expire` record. An ended session leaves a tomb that keeps its values taken, and forbidden in the audit
+    log, for an hour, with at most 128 tombs, the oldest dropped first. Each forbidden value costs every record about
+    3.5 µs, so 128 tombs and 64 live sessions cost about 0.7 ms a record, where the 256 first planned would cost about
+    1.1 ms (`results/audit/forbid-count/bench.txt`). `audit.Forbid` now counts: the admin socket forbids an add's
+    values before the session can be found and undoes that when the add is refused or a no-op, and `Unforbid` frees a
+    value only once every Forbid of it is undone, so an add refused for another session's value never frees it. The
+    log's check also returns at once for text under 8 bytes, which no forbidden value fits: `deny` asks it about empty
+    fields on every refusal, which would otherwise cost 3 scans of every value. Each session's share of the body slots
+    is now made at its first request (`Session.Share`): made once in `Handler`, the shares missed every session added
+    later, whose requests all waited out the slot wait for 503 `body_slots`. `listen` and `sessions` may be empty when
+    `admin_listen` is set. New records: `session_add`, `session_revoke` and `session_expire`, and `admin` on the start
+    record. Evidence: `results/session/admin-socket/` (#15's tests, six mutants each caught, `TestAddedSession` before
+    and after, and a macOS run that refuses every peer) and the e2e run `results/e2e-cli/20261201T041459Z/`, after the merge with #83 and #85. Limits:
+    Linux only, for `SO_PEERCRED`. Added sessions and tombs live in memory only, so after a restart the caller adds its
+    sessions again. Requests and tunnels already in flight on the shared listeners outlive a revoke (#82). An ended
+    key's refusal is the plain 401 `session` or 407 `proxy_auth`, under the quota of 10 records a second (21). Once its
+    tomb is gone, a dead key may reach a record, and an add may use it again. A config session can't be revoked.
+
+## 2026-11-30: fixes from the first audit
+
+46. **A tool search item says who ran the search** (#63). A `tool_search_call` or `tool_search_output` input item had
+    its `execution` checked only when it had one, so an item with none passed the default policy, while a
+    `tool_search` tools entry passes as the client's only with `"execution":"client"` (14). OpenAI's SDK makes the
+    field optional in an input item, and an item that does not say who ran the search is the vendor's to read. Now an
+    item with no `execution` is refused, 400 `field` ("Field required"), whatever the policy; with `tool_search`
+    allowed, one may still say `server` (26). Codex 0.172.0 always sends it: its protocol's `ToolSearchCall` and
+    `ToolSearchOutput` hold `execution: String`, never skipped, and the replay corpus holds both as it sent them (47).
+47. **The stand-in answers Codex with a client tool search first, and a Responses tool may say `defer_loading`** (#63).
+    No recorded Codex turn ran a search, so the `tool_search_call` and `tool_search_output` schemas were never checked
+    against what Codex sends after one: the stand-in answered every Codex turn with a command. Now a streamed Responses
+    request that offers `{"type":"tool_search","execution":"client"}`, and holds no `tool_search_output` yet, gets a
+    `tool_search_call` of the stand-in's own, whole in one `response.output_item.done`, as Codex's own tests send it.
+    The next turn gets the command, as before. Codex 0.172.0 runs the search over its deferred tools and sends back
+    what it found: a namespace whose tools each say `"defer_loading": true`. The gateway refused that, 400 `field`, and
+    Codex exited 1 (`results/e2e-cli/20261201T002529Z-codex-defer_loading-refused/`). Now a Responses `function` or
+    `custom` tool may say `defer_loading`, a boolean, wherever a tools list sits. It only tells the vendor to load the
+    tool once a search finds it, and that search is Codex's own, or a server tool the policy must allow. The corpus,
+    recorded again from the run that then passed, holds Codex's search turn, and `TestReplay` requires both items.
+48. **A name is looked up rooted** (#64). `Addrs` asked the resolver for the host as written, and a resolver applies
     its resolv.conf search list to a name with no final dot: Go's tries `<name>.<search domain>` after the name with
     the default `ndots:1`, and before it with `ndots:5`, the Kubernetes default. So a search domain's wildcard could
     answer for an allowlisted host or a vendor: for a name that does not exist, or with `ndots:5` for any name, with a
@@ -283,7 +398,7 @@ Each decision, and why. Newest last.
     it. `Fixed` (`unsafe_test_hosts`) is still looked up by the name as written. With Go's own resolver and a
     resolv.conf that has a search list, the bare name was asked under a search domain, and is not now
     (`results/egress/rooted-dns/`).
-42. **A listener named twice is refused** (#65). `listen` and `proxy_listen` were parsed apart, with no check for a
+49. **A listener named twice is refused** (#65). `listen` and `proxy_listen` were parsed apart, with no check for a
     repeat, so `check` said `config ok` for a Unix path or a TCP address named twice, in one list or across both, and
     `serve` then stopped at its bind: `is in use` (34), or `address already in use`. Now every listener of both lists
     is compared, and a repeat is refused with both forms named. An address is compared and bound unmapped, with no
@@ -292,11 +407,13 @@ Each decision, and why. Newest last.
     before it applies `..`, so with `/opt/bin` a link to `/app/bin`, `/opt/bin/../run/gw.sock` is
     `/app/run/gw.sock`, while its cleaned form, which this fix bound at first, is `/opt/run/gw.sock`. A path that holds
     a NUL is refused: a bind reads it only up to the NUL. Port 0 is never a repeat: each such listener gets a port of
-    its own. Limit: two names of one file through a symlink or a `..`, or in two cases or two Unicode normalization
-    forms on a file system that ignores both, as macOS's APFS does by default, pass, and the second bind stops `serve`
-    with `is in use`. Folding case on macOS would refuse two files on a volume that keeps case apart
+    its own. The admin socket (45), which binds after the others, is compared too: a listener at its path passed
+    `check`, and `serve` stopped at the admin socket's bind (`results/config/dup-listeners/admin-socket.txt`). Limit:
+    two names of one file through a symlink or a `..`, or in two cases or two Unicode normalization forms on a file
+    system that ignores both, as macOS's APFS does by default, pass, and the second bind stops `serve` with
+    `is in use`. Folding case on macOS would refuse two files on a volume that keeps case apart
     (`results/config/dup-listeners/`).
-43. **`check` refuses a config that cannot serve** (#66). Four configs passed `check`, then failed every client. A
+50. **`check` refuses a config that cannot serve** (#66). Four configs passed `check`, then failed every client. A
     `socket_mode` with no owner write, such as `0400`, or with group bits but no group write, such as `0640`, locked
     out the clients it named: a connect to a Unix socket needs write permission on it. An IP literal as `base_url` got
     502 for every request, since the pinned dialer dials only names (9), and so did one with a port and no host name,
@@ -304,9 +421,9 @@ Each decision, and why. Newest last.
     host to ASCII before it dials, so fullwidth digits (`https://１２７.０.０.１:9`) reached the dialer as an IP
     literal, and `https://.` asked DNS for the root. A `base_url` host now follows `proxy.allow`'s rule: ASCII
     letters, digits and hyphens, two labels or more, the last not all digits. A final dot may root it, and the dialer
-    keeps the dot (41). A socket path as long as `sun_path` failed its bind, which puts a NUL after the path: past 103
+    keeps the dot (48). A socket path as long as `sun_path` failed its bind, which puts a NUL after the path: past 103
     bytes on macOS, 107 on Linux, the size `syscall` gives less one. The path is measured as written, the form that
-    binds (42). A `policy.models` that named no model of a vendor in `upstreams` refused every request: `{}` replaced
+    binds (49). A `policy.models` that named no model of a vendor in `upstreams` refused every request: `{}` replaced
     the built-in list with nothing, and a vendor with no upstream gets 502 `upstream_key` whatever its models. Each is
     now refused, with its reason. `{}` is not read as the built-in list: a list that names nothing is more likely a
     mistake than a choice. A vendor may still be shut out with an empty list, while another names a model

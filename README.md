@@ -19,13 +19,16 @@ gateway over a Unix socket or loopback. The gateway:
   by bytes outside `A-Za-z0-9_-`, split across lines numbered as `cat -n` numbers them, in the text column of an `xxd`
   or `hexdump -C` dump, in base64 or hex, or behind JSON escapes. A reply that carries one is refused or cut.
 - **runs a CONNECT proxy for package registries.** It has a host:port allowlist and resolves DNS in-process. Every
-  answer must be a public address, or the whole name is refused. It dials only the checked addresses (no rebinding),
-  never forwards to LLM vendors, and never terminates TLS. A tunnel must open with a TLS ClientHello whose server
-  name (SNI) is the CONNECT host, and so must the second one a server may ask for, so a CDN that routes by SNI serves
-  that host only.
+  answer must be a public address, and none may be the box's own, in one of its networks or in `deny_prefixes`, or
+  the whole name is refused. It dials only the checked addresses (no rebinding), never forwards to LLM vendors, and
+  never terminates TLS. A tunnel must open with a TLS ClientHello whose server name (SNI) is the CONNECT host, and so
+  must the second one a server may ask for, so a CDN that routes by SNI serves that host only.
+- **adds and revokes sessions at run time** over an admin Unix socket (Linux), for callers whose uid it lists. A
+  revoked key, or one past its TTL, is refused at once.
 
-It ships as one static binary (5.4 MB image) with one JSON config file and one JSON-lines audit log. A record never
-holds a secret: the log refuses to write any line that holds a configured key or canary.
+It ships as one static binary with one JSON config file and one JSON-lines audit log, which rotates at a size you
+set. The binary is 6.8 MB on disk for linux/arm64 ([results/docker/image-contents/](results/docker/image-contents/)).
+A record never holds a secret: the log refuses to write any line that holds a configured or added key or canary.
 
 Status: v0. All of the above is tested and measured on loopback with fake keys and stand-in upstreams. It has not
 been run against the real vendors. See [STATUS.md](STATUS.md) and [DECISIONS.md](DECISIONS.md).
@@ -78,9 +81,9 @@ Every command and its output are under [results/](results/).
 
 | What | Result | Where |
 |---|---|---|
-| Claude Code 2.1.332 and Codex 0.172.0, unmodified, each run a turn with a tool call through the gateway against a stand-in that checks the injected key | both exit 0. All 4 upstream requests carried the real key (checked by fingerprint), and none carried the placeholder. Claude Code sent 4 unknown betas, got the vendor-style 400 for each, and retried without them. | [results/e2e-cli/](results/e2e-cli/) |
+| Claude Code 2.1.332 and Codex 0.172.0, unmodified, each run a turn with a tool call through the gateway against a stand-in that checks the injected key | both exit 0. All 4 upstream requests carried the real key (checked by fingerprint), and none the other vendor's auth header. The script now also fails if the stand-in saw the placeholder in any request ([#71](https://github.com/dbabi/agent-gateway/issues/71)), a check these runs predate. Claude Code sent 4 unknown betas, got the vendor-style 400 for each, and retried without them. | [results/e2e-cli/](results/e2e-cli/), [results/harness/placeholder-check/](results/harness/placeholder-check/) |
 | The same CLIs' request shapes, scrubbed of text | replay corpus of 4 requests, checked against the default policy on every `go test` | [internal/schema/testdata/replay/](internal/schema/testdata/replay/) |
-| Docker quickstart in a Lima VM (Ubuntu 24.04, Docker 29.1.3): Claude Code in a `--network none` container | exit 0 in 0.73 s for a tool turn. Proxy: allowlisted host 200, unlisted 403, LLM vendor 403, no session key 407. Direct egress fails (curl exit 6). Canary in a prompt 403, URL image 403. This run predates the SNI check (#36), which changed the proxy probes, so it is due a re-run. | [results/docker-quickstart/](results/docker-quickstart/) |
+| Docker quickstart in a Lima VM (Ubuntu 24.04, Docker 29.1.3): Claude Code in a `--network none` container | exit 0 in 0.73 s for a tool turn. Proxy: allowlisted host 200, unlisted 403, LLM vendor 403, no session key 407. Direct egress fails (curl exit 6). Canary in a prompt 403, URL image 403. This run predates the SNI check (#36), which changed the proxy probes, and the stand-in's own image (#69), so it is due a re-run. | [results/docker-quickstart/](results/docker-quickstart/) |
 | Gateway overhead and scan cost (`go test -bench`, M5 Pro, a host shared with other VMs at load average 36 to 63, so treat these as upper bounds) | a small request: 211 to 302 µs through the gateway vs 104 to 172 µs straight to the stand-in, so about 0.1 ms added. Request checks (schema plus canary scans) run at about 24 MB/s: 0.36 ms for 8 KiB, 45 ms for 1 MiB, 0.7 s for 16 MiB. A body that still holds an escape after one JSON decode, as this one does, now gets a third scan ([#32](https://github.com/dbabi/agent-gateway/issues/32)), at about two thirds of that speed. The canary scanner is the bottleneck (see STATUS.md). | [results/bench/](results/bench/), [results/gateway/double-escape/bench.txt](results/gateway/double-escape/bench.txt) |
 
 The first e2e run found that Codex 0.172 sends `{"type":"tool_search","execution":"client"}`, a search Codex runs
@@ -97,6 +100,7 @@ One JSON file. Unknown fields are refused, and real keys never go in it: each up
   "proxy_listen": ["unix:/run/agent-gateway/proxy.sock"],
   "socket_mode": "0660",
   "audit_log": "/var/lib/agent-gateway/audit.jsonl",
+  "audit_max_bytes": 67108864, "audit_keep": 8,
   "upstreams": {
     "anthropic": {"key_env": "ANTHROPIC_API_KEY"},
     "openai": {"key_file": "/run/secrets/openai"}
@@ -111,6 +115,10 @@ One JSON file. Unknown fields are refused, and real keys never go in it: each up
 A listener must be a Unix socket or a loopback IP literal. The config refuses `0.0.0.0`, LAN addresses and even
 `localhost` (what a name resolves to is not the config's to decide). `unsafe_test_hosts` maps names to loopback for
 stand-in upstreams in tests. Never use it in production.
+
+`"admin_listen": "unix:/path"` with `"admin_uids": [0]` adds the admin socket (mode 0600 always), where a caller whose
+uid is listed adds, revokes and lists sessions, one JSON line each way; with it, `listen` and `sessions` may be empty
+([Configuration](docs/wiki/Configuration.md#the-admin-socket)).
 
 Endpoints: `POST /anthropic/v1/messages[?beta=true]`, `POST /anthropic/v1/messages/count_tokens`,
 `HEAD /anthropic/api/hello`, `POST /openai/v1/responses`, `POST /openai/v1/chat/completions`, `GET /openai/v1/models`.
@@ -148,7 +156,7 @@ Each project below was checked against its README on 2026-11-29.
 ## Layout
 
 ```
-cmd/agent-gateway   the binary: serve, check, mint, forward, version
+cmd/agent-gateway   the binary: serve, check, mint, forward, version; the admin socket
 cmd/fake-upstream   the vendors' stand-in for tests (never shipped in production)
 internal/schema     closed request schemas, policy, betas, model allowlist, replay corpus
 internal/gateway    the model-API handler: auth, caps, canaries, key injection, reply checks

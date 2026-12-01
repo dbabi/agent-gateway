@@ -1,0 +1,14 @@
+# go test -count=1 -run 'TestAddedSession$' -v ./internal/gateway/
+# after the fix (#15): each session's share of the body slots is made at its first request (Session.Share), so a
+# session the admin socket adds after Handler gets one; once revoked, its key gets 401 session and a deny record
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 26.20 32.72 49.35
+=== RUN   TestAddedSession
+    gateway_test.go:842: the added session's request: 200 in 2ms
+--- PASS: TestAddedSession (0.00s)
+PASS
+ok  	github.com/dbabi/agent-gateway/internal/gateway	0.582s
+
+# the body-slot tests together, 20 times, with the race detector:
+# go test -race -count=20 -run 'TestAddedSession$|TestSessionRequests$|TestBodySlotWait$|TestBodySlotReleasedOnPanic$|TestCrossSessionBodySlots$' ./internal/gateway/
+ok  	github.com/dbabi/agent-gateway/internal/gateway	78.637s
+# load averages after: 21.90 29.74 46.72

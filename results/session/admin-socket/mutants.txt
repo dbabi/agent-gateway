@@ -1,0 +1,99 @@
+# Mutants of the code #15's tests cover, each applied to a fresh copy of this branch, then the test that should catch it.
+# Each diff is the branch's file (<) against the mutant (>). Lines the gateway logs are left out.
+# Apple M5 Pro, go1.26.11 darwin/arm64, load averages 88.16 58.58 52.39
+
+## no Forbid at add: an added key can reach a record, as the field refusal's ptr
+# cmd/agent-gateway/admin.go: 132d131
+# < 		a.al.Forbid(s.Secrets()...)
+# go test -count=1 -run 'TestAdmin$' ./cmd/agent-gateway/
+--- FAIL: TestAdmin (0.02s)
+    admin_test.go:266: wp-1's refusal holds wp-2's key
+    admin_test.go:295: the audit log holds a key
+    admin_test.go:315: the field refusal's record: session "wp-1", ptr true, want wp-1 and no ptr
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	0.648s
+FAIL
+
+## Find that ignores the TTL: a key past it is found until a Sweep ends its session
+# internal/session/session.go: 173c173
+# < 	if s == nil || subtle.ConstantTimeCompare([]byte(s.Key), []byte(k)) != 1 || !st.live(s) {
+# ---
+# > 	if s == nil || subtle.ConstantTimeCompare([]byte(s.Key), []byte(k)) != 1 || st.by[s.Name] != s {
+# go test -count=1 -run 'TestStoreTTL$' ./internal/session/
+--- FAIL: TestStoreTTL (0.00s)
+    session_test.go:203: at its expiry, before a Sweep, the key was found or listed
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/session	0.496s
+FAIL
+
+## Add that accepts a tombstoned value: a revoked key or canary comes back at once
+# internal/session/session.go: 136c136
+# < 		if seen[v] || st.vals[sha256.Sum256([]byte(v))] != nil {
+# ---
+# > 		if h := st.vals[sha256.Sum256([]byte(v))]; seen[v] || h != nil && st.by[h.Name] == h {
+# go test -count=1 -run 'TestStoreRevoke$' ./internal/session/
+--- FAIL: TestStoreRevoke (0.00s)
+    session_test.go:170: an add that reuses a revoked value: true <nil>, want used twice
+    session_test.go:170: an add that reuses a revoked value: false session wp-3: the name is taken, want used twice
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/session	0.277s
+FAIL
+
+## a Forbid set without counts: one holder's Unforbid frees a value another holder forbids
+# internal/audit/audit.go: 63c63
+# < 		f.n++
+# ---
+# > 		f.n = 1
+# go test -count=1 -run 'TestUnforbid$' ./internal/audit/
+--- FAIL: TestUnforbid (0.00s)
+    audit_test.go:98: one holder's Unforbid freed a value another holder forbids
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/audit	0.366s
+FAIL
+
+## a skipped peer check: any peer that can reach the socket gets replies
+# cmd/agent-gateway/admin.go: 75c75
+# < 	if err != nil { // uid means nothing then: log the error alone
+# ---
+# > 	if false && err != nil { // uid means nothing then: log the error alone
+# 79c79
+# < 	if !slices.Contains(a.uids, uid) {
+# ---
+# > 	if false && !slices.Contains(a.uids, uid) {
+# go test -count=1 -run 'TestAdminPeer$' ./cmd/agent-gateway/
+--- FAIL: TestAdminPeer (10.01s)
+    admin_test.go:395: a uid outside admin_uids: 74 reply bytes, read unix ->/tmp/agent-gateway-test-1792547708/admin.sock: i/o timeout; want the connection closed with none
+    admin_test.go:395: a peer error: 74 reply bytes, read unix ->/tmp/agent-gateway-test-1792547708/admin.sock: i/o timeout; want the connection closed with none
+FAIL
+FAIL	github.com/dbabi/agent-gateway/cmd/agent-gateway	10.679s
+FAIL
+
+## the share made in Handler (gateway.go as at 6e5aaa8): a session added later has none
+# internal/gateway/gateway.go: 69c69,70
+# < 	bodies chan struct{} // the body slots; each session's share of them is its own (share)
+# ---
+# > 	bodies chan struct{}                      // the body slots
+# > 	shares map[*session.Session]chan struct{} // each session's share of them
+# 99c100,106
+# < 	s.once.Do(func() { s.bodies = make(chan struct{}, max(s.Caps.MaxBodies, 1)) })
+# ---
+# > 	s.once.Do(func() {
+# > 		s.bodies = make(chan struct{}, max(s.Caps.MaxBodies, 1))
+# > 		s.shares = map[*session.Session]chan struct{}{}
+# > 		for _, ss := range s.Sessions.All() {
+# > 			s.shares[ss] = make(chan struct{}, max(s.Caps.MaxBodies/2, 1))
+# > 		}
+# > 	})
+# 105c112
+# < 	return ss.Share(max(s.Caps.MaxBodies/2, 1))
+# ---
+# > 	return s.shares[ss]
+# go test -count=1 -run 'TestAddedSession$' ./internal/gateway/
+--- FAIL: TestAddedSession (5.00s)
+    gateway_test.go:842: the added session's request: 503 body_slots in 5.003s
+    gateway_test.go:844: the added session's request: 503 body_slots in 5.003s, want 200 within 1 s
+FAIL
+FAIL	github.com/dbabi/agent-gateway/internal/gateway	5.377s
+FAIL
+
+# load averages after: 93.55 65.00 55.12
