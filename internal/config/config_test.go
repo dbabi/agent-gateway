@@ -77,6 +77,7 @@ func TestParse(t *testing.T) {
 func TestParseRefuses(t *testing.T) {
 	for name, k := range map[string]struct{ old, new, want string }{
 		"an unknown field":         {`"audit_log"`, `"audt_log":"x","audit_log"`, `json: unknown field "audt_log"`},
+		"no listener":              {`"listen":["unix:/tmp/gw.sock","127.0.0.1:18120","[::1]:18120"]`, `"listen":[]`, `listen: at least one listener is required`},
 		"a public listener":        {`"127.0.0.1:18120"`, `"0.0.0.0:18120"`, `listen: "0.0.0.0:18120": want unix:/path or a loopback`},
 		"a LAN listener":           {`"127.0.0.1:18120"`, `"192.168.1.5:18120"`, `listen: "192.168.1.5:18120": want unix:/path or a loopback`},
 		"localhost by name":        {`"127.0.0.1:18120"`, `"localhost:18120"`, `listen: "localhost:18120": want unix:/path or a loopback`},
@@ -90,11 +91,15 @@ func TestParseRefuses(t *testing.T) {
 		"two key sources":          {`{"key_env":"A_KEY"}`, `{"key_env":"A_KEY","key_file":"/x"}`, `upstreams.anthropic: key_env or key_file, not both`},
 		"a missing key file":       {`{"key_env":"A_KEY"}`, `{"key_file":"/nonexistent/key"}`, `upstreams.anthropic.key_file: open /nonexistent/key`},
 		"a test host off loopback": {`["127.0.0.1"]`, `["10.0.0.1"]`, `unsafe_test_hosts: stand-in.test: "10.0.0.1" is not a loopback address`},
+		"localhost as a test host": {`"unsafe_test_hosts":{`, `"unsafe_test_hosts":{"localhost":["127.0.0.1"],`, `unsafe_test_hosts: "localhost" is no host name`},
 		"no sessions":              {sessions(), `"sessions":[]`, `sessions: at least one session is required`},
 		"a short session key":      {k2, "short", `sessions: session two: value 0 is not 24 to 512 URL-safe characters`},
 		"a duplicate session":      {`"name":"two"`, `"name":"one"`, `sessions: session 1: a unique name is required`},
 		"an unknown server tool":   {`["web_search"]`, `["web_crawl"]`, `policy.server_tools: "web_crawl": want one of`},
 		"mcp in server_tools":      {`["web_search"]`, `["mcp"]`, `policy.server_tools: "mcp": want one of`}, // #35: only mcp_servers opens MCP
+		// each models case also names a model that serves, so no other check refuses it
+		"an unknown models vendor": {`"policy":{`, `"policy":{"models":{"anthropic":{"claude-opus-5-5":32000},"gemini":{"gemini-3-pro":65536}},`, `policy.models: "gemini": only anthropic and openai`},
+		"a model of 0 max tokens":  {`"policy":{`, `"policy":{"models":{"anthropic":{"claude-opus-5-5":32000,"claude-haiku-4-5":0}},`, `policy.models.anthropic.claude-haiku-4-5: max output tokens must be at least 1`},
 		"a vendor on the proxy":    {`"registry.npmjs.org:443"`, `"api.openai.com:443"`, `proxy.allow: api.openai.com:443: the vendors' APIs go through the gateway`},
 		"an IP on the proxy":       {`"registry.npmjs.org:443"`, `"1.2.3.4:443"`, `proxy.allow: "1.2.3.4:443": host is an IP address`},
 		"a negative cap":           {`"max_body_bytes":1024`, `"max_body_bytes":-1`, `caps.max_body_bytes: -1: want 0 (the default) to`},
